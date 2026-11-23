@@ -1,0 +1,36 @@
+# 易吃（Eatzy）后端 systemd 单元文件（适配 4GB 腾讯云主机，内存软硬隔离防拖垮整机）
+# 放置位置：/etc/systemd/system/eatzy.service
+# 启用命令：sudo systemctl daemon-reload && sudo systemctl enable --now eatzy
+
+[Unit]
+Description=Eatzy (易吃) NestJS API & WebSocket Server
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=eatzy
+Group=eatzy
+WorkingDirectory=/opt/eatzy/apps/server
+EnvironmentFile=/etc/eatzy/server.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /opt/eatzy/apps/server/dist/main.js
+Restart=always
+RestartSec=3
+
+# 4GB 内存主机硬上限保护（docs/01 §11 R5）
+MemoryHigh=450M
+MemoryMax=600M
+
+# 进程安全收敛
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/data/eatzy/uploads
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=eatzy
+
+[Install]
+WantedBy=multi-user.target
