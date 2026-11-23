@@ -1,0 +1,214 @@
+/**
+ * P11 我的订单（食客视角）：本人历史点单的跟踪页。
+ * 状态机与驳回理由都按 @eatzy/shared 的 ItemStatus / OrderStatus 直接渲染，
+ * 不做二次翻译，避免「已驳回」和「被拒绝」两种说法并存。
+ */
+import { useRouter } from 'expo-router';
+import { useMemo } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { MEAL_TYPE_LABELS } from '@eatzy/shared';
+
+import {
+  Button,
+  Card,
+  EmptyState,
+  ItemStatusTag,
+  OrderStatusTag,
+  TabScaffold,
+} from '../../src/components';
+import { mealSlotLabel } from '../../src/services/mock-data';
+import { useAppStore } from '../../src/store/useAppStore';
+import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+
+export default function OrdersScreen() {
+  const router = useRouter();
+  const ordersByFamily = useAppStore((state) => state.ordersByFamily);
+  const activeFamilyId = useAppStore((state) => state.activeFamilyId);
+  const userId = useAppStore((state) => state.user?.id ?? null);
+  const showToast = useAppStore((state) => state.showToast);
+
+  const myOrders = useMemo(() => {
+    if (!activeFamilyId || !userId) {
+      return [];
+    }
+    const list = ordersByFamily[activeFamilyId] ?? [];
+    return list
+      .filter((order) => order.items.some((item) => item.requesterId === userId))
+      .sort((a, b) => (a.mealDate === b.mealDate ? (a.updatedAt < b.updatedAt ? 1 : -1) : a.mealDate < b.mealDate ? 1 : -1));
+  }, [activeFamilyId, ordersByFamily, userId]);
+
+  return (
+    <TabScaffold
+      title="我的订单"
+      subtitle={myOrders.length > 0 ? `${myOrders.length} 个餐次点过菜` : '还没点过菜'}
+    >
+      {myOrders.length === 0 ? (
+        <EmptyState
+          illustration="empty-orders"
+          title="还没有点过菜"
+          description="挑几道想吃的，提交后大厨会在「厨房」里看到。"
+          actionLabel="去点餐"
+          onAction={() => router.replace('/(tabs)/diner')}
+        />
+      ) : (
+        myOrders.map((order) => {
+          const myItems = order.items.filter((item) => item.requesterId === userId);
+          const pendingCount = myItems.filter((item) => item.status === 'PENDING').length;
+          return (
+            <Card key={order.id} padding={space.md} style={styles.orderCard}>
+              <View style={styles.orderHeader}>
+                <View style={styles.orderHeaderText}>
+                  <Text style={styles.orderTitle}>
+                    {mealSlotLabel(order.mealDate, order.mealType)}
+                  </Text>
+                  <Text style={[typography.caption, styles.orderMeta]}>
+                    {MEAL_TYPE_LABELS[order.mealType]} · 我点了 {myItems.length} 道
+                    {pendingCount > 0 ? ` · ${pendingCount} 道等大厨点头` : ''}
+                  </Text>
+                </View>
+                <OrderStatusTag status={order.status} />
+              </View>
+
+              <View style={styles.items}>
+                {myItems.map((item) => (
+                  <View key={item.id} style={styles.itemRow}>
+                    <View style={styles.itemMain}>
+                      <Text style={styles.itemName}>
+                        {item.dishName}
+                        <Text style={styles.itemQty}> ×{item.quantity}</Text>
+                      </Text>
+                      {item.remark ? (
+                        <Text style={[typography.caption, styles.itemRemark]}>
+                          备注：{item.remark}
+                        </Text>
+                      ) : null}
+                      {item.status === 'REJECTED' && item.rejectReason ? (
+                        <Text style={[typography.caption, styles.rejectReason]}>
+                          大厨说：{item.rejectReason}
+                        </Text>
+                      ) : null}
+                      {item.status === 'ADJUSTED' ? (
+                        <Text style={[typography.caption, styles.adjusted]}>
+                          大厨微调成 ×{item.adjustment?.newQuantity ?? item.quantity}
+                          {item.adjustment?.newRemark ? ` · ${item.adjustment.newRemark}` : ''}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <ItemStatusTag status={item.status} />
+                  </View>
+                ))}
+              </View>
+
+              {order.note ? (
+                <View style={styles.noteBox}>
+                  <Text style={[typography.caption, styles.noteText]}>捎给大厨的话：{order.note}</Text>
+                </View>
+              ) : null}
+
+              {order.status === 'OPEN' || order.status === 'LOCKED' ? (
+                <Button
+                  label="再加两道"
+                  variant="secondary"
+                  size="sm"
+                  onPress={() => {
+                    router.replace('/(tabs)/diner');
+                  }}
+                />
+              ) : null}
+
+              {order.status === 'APPROVED' ? (
+                <Text style={[typography.caption, styles.approvedHint]}>
+                  开火啦，今晚等着吃就好。
+                </Text>
+              ) : null}
+
+              {order.status === 'COMPLETED' ? (
+                <Button
+                  label="给这道菜留句复盘"
+                  variant="ghost"
+                  size="sm"
+                  onPress={() => showToast('复盘入口在菜库的菜品详情里（Wave 3）', 'info')}
+                />
+              ) : null}
+            </Card>
+          );
+        })
+      )}
+    </TabScaffold>
+  );
+}
+
+const styles = StyleSheet.create({
+  orderCard: {
+    gap: space.sm,
+  },
+  orderHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: space.xs,
+  },
+  orderHeaderText: {
+    flex: 1,
+    gap: 1,
+  },
+  orderTitle: {
+    fontFamily: fonts.brand,
+    fontSize: 18,
+    lineHeight: 25,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  orderMeta: {
+    color: colors.inkMuted,
+  },
+  items: {
+    gap: space.xs,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.sm,
+  },
+  itemRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: space.xs,
+  },
+  itemMain: {
+    flex: 1,
+    gap: 1,
+  },
+  itemName: {
+    fontFamily: fonts.body,
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  itemQty: {
+    fontFamily: fonts.num,
+    fontSize: 13,
+    color: colors.inkSoft,
+    fontWeight: '400',
+  },
+  itemRemark: {
+    color: colors.inkMuted,
+  },
+  rejectReason: {
+    color: colors.cinnabar,
+  },
+  adjusted: {
+    color: colors.inkSoft,
+  },
+  noteBox: {
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+  },
+  noteText: {
+    color: colors.inkSoft,
+  },
+  approvedHint: {
+    color: colors.moss,
+  },
+});

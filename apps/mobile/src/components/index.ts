@@ -1,0 +1,39 @@
+/**
+ * 新中式通用组件库统一出口。
+ * 页面只从这里 import，组件内部实现（尤其色值）保持可整体替换。
+ */
+export {
+  EatzyIllustration,
+  type EatzyIllustrationProps,
+  type IllustrationName,
+} from './Illustrations';
+export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from './Button';
+export { Card, CardTitle, type CardProps, type CardTitleProps } from './Card';
+export {
+  DishStatusTag,
+  ItemStatusTag,
+  OrderStatusTag,
+  TagBadge,
+  type BadgeSize,
+  type BadgeTone,
+  type TagBadgeProps,
+} from './TagBadge';
+export { EmptyState, type EmptyStateProps } from './EmptyState';
+export {
+  Skeleton,
+  SkeletonCardBlock,
+  SkeletonDishGrid,
+  SkeletonList,
+  type SkeletonProps,
+} from './Skeleton';
+export {
+  FamilyHeaderCapsule,
+  type FamilyCapsuleFamily,
+  type FamilyHeaderCapsuleProps,
+} from './FamilyHeaderCapsule';
+export { FloatingCartBar, type FloatingCartBarProps } from './FloatingCartBar';
+export { Toast, ToastHost, type ToastProps } from './Toast';
+export { OfflineBanner, type OfflineBannerProps } from './OfflineBanner';
+export { FormField, type FormFieldProps } from './FormField';
+export { ConsentRow, type ConsentRowProps } from './ConsentRow';
+export { TabScaffold, type TabScaffoldProps } from './TabScaffold';

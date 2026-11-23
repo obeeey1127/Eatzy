@@ -1,0 +1,449 @@
+/**
+ * 类型安全 API Client。
+ *
+ * 三个设计目标：
+ *  1) 全部走 @eatzy/shared 的 API_ROUTES + Zod 契约，路由/字段改名立刻编译报错；
+ *  2) EXPO_PUBLIC_USE_MOCK !== 'false' 时默认 Mock：Wave 3 写页面时不需要后端起来；
+ *  3) 401 静默刷新（并发去重）+ Bearer 注入，Wave 4 切真接口只改 EXPO_PUBLIC_API_URL。
+ */
+import {
+  API_ROUTES,
+  ApiErrorResponseSchema,
+  ERROR_CODES,
+  ERROR_HTTP_STATUS,
+  ERROR_MESSAGES,
+  AuthMeResponseSchema,
+  AuthSessionResponseSchema,
+  DishDetailSchema,
+  DishListResponseSchema,
+  DishReviewsResponseSchema,
+  FamilyListResponseSchema,
+  FamilyMemberSchema,
+  FamilyMembersResponseSchema,
+  FamilySchema,
+  InviteCodeResponseSchema,
+  JoinFamilyResponseSchema,
+  LeaveFamilyResponseSchema,
+  MealOrderSchema,
+  OrderListResponseSchema,
+  CreateOrAppendOrderResponseSchema,
+  ApproveOrderResponseSchema,
+  ShoppingListResponseSchema,
+  ShoppingListItemSchema,
+  TokenPairSchema,
+  type ApiErrorResponse,
+  type ErrorCode,
+  type InviteCodeResponse,
+  type TokenPair,
+} from '@eatzy/shared';
+import { z } from 'zod';
+
+import { EXPO_PUBLIC_API_URL, USE_MOCK_BY_DEFAULT } from './env';
+import { createMockTransport } from './mock-transport';
+
+export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+
+export type QueryValue = string | number | boolean | null | undefined;
+
+export interface ApiRequestConfig {
+  method?: HttpMethod;
+  body?: unknown;
+  query?: Record<string, QueryValue>;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  /** 登录/注册类接口不携带 Bearer，也不触发 401 刷新 */
+  anonymous?: boolean;
+  /** refresh 接口自身使用，避免递归刷新 */
+  skipAuthRefresh?: boolean;
+}
+
+/** Mock 模式下被请求的路由，业务层不感知 */
+export interface MockRequest {
+  method: HttpMethod;
+  route: string;
+  body: unknown;
+  query: Record<string, QueryValue>;
+}
+
+export type MockTransport = (request: MockRequest) => Promise<unknown>;
+
+export interface ApiClientConfig {
+  baseUrl: string;
+  useMock: boolean;
+  mockTransport: MockTransport | null;
+  getAccessToken: () => string | null;
+  getRefreshToken: () => string | null;
+  onTokensRefreshed: (tokens: TokenPair) => void;
+  onSessionExpired: () => void;
+  onUnauthorized?: () => void;
+}
+
+const config: ApiClientConfig = {
+  baseUrl: EXPO_PUBLIC_API_URL.replace(/\/+$/, ''),
+  useMock: USE_MOCK_BY_DEFAULT,
+  // 默认就接上 Mock：没有后端时端点层也能跑通，Wave 4 设 EXPO_PUBLIC_USE_MOCK=false 即切真接口
+  mockTransport: USE_MOCK_BY_DEFAULT ? createMockTransport() : null,
+  getAccessToken: () => null,
+  getRefreshToken: () => null,
+  onTokensRefreshed: () => undefined,
+  onSessionExpired: () => undefined,
+  onUnauthorized: () => undefined,
+};
+
+export class ApiError extends Error {
+  readonly code: ErrorCode;
+  readonly status: number;
+  readonly details?: Record<string, unknown>;
+
+  constructor(code: ErrorCode, message?: string, status?: number, details?: Record<string, unknown>) {
+    super(message && message.trim().length > 0 ? message : ERROR_MESSAGES[code]);
+    this.name = 'ApiError';
+    this.code = code;
+    this.status = status ?? ERROR_HTTP_STATUS[code];
+    this.details = details;
+  }
+
+  /** 直接给 UI 用的人话（服务端 message 优先，缺省用共享错误码文案） */
+  get friendly(): string {
+    return this.message.length > 0 ? this.message : ERROR_MESSAGES[this.code];
+  }
+
+  toJSON(): ApiErrorResponse {
+    return { code: this.code, message: this.message, details: this.details };
+  }
+}
+
+/** 启动时由 store 注入取 token / 刷 token / 掉登录的分支，避免 client 反向依赖 store */
+export function configureApiClient(patch: Partial<ApiClientConfig>): void {
+  if (patch.baseUrl !== undefined) {
+    config.baseUrl = patch.baseUrl.replace(/\/+$/, '');
+  }
+  if (patch.useMock !== undefined) {
+    config.useMock = patch.useMock;
+  }
+  if (patch.mockTransport !== undefined) {
+    config.mockTransport = patch.mockTransport;
+  }
+  if (patch.getAccessToken) {
+    config.getAccessToken = patch.getAccessToken;
+  }
+  if (patch.getRefreshToken) {
+    config.getRefreshToken = patch.getRefreshToken;
+  }
+  if (patch.onTokensRefreshed) {
+    config.onTokensRefreshed = patch.onTokensRefreshed;
+  }
+  if (patch.onSessionExpired) {
+    config.onSessionExpired = patch.onSessionExpired;
+  }
+  if (patch.onUnauthorized) {
+    config.onUnauthorized = patch.onUnauthorized;
+  }
+}
+
+export function getApiClientConfig(): Readonly<ApiClientConfig> {
+  return config;
+}
+
+export function isMockMode(): boolean {
+  return config.useMock;
+}
+
+export function setMockTransport(transport: MockTransport | null): void {
+  config.mockTransport = transport;
+}
+
+export function buildUrl(route: string, query?: Record<string, QueryValue>): string {
+  const search = Object.entries(query ?? {})
+    .filter(([, value]) => value !== undefined && value !== null && value !== '')
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
+    .join('&');
+  const path = `${config.baseUrl}${route}`;
+  return search.length > 0 ? `${path}?${search}` : path;
+}
+
+function parseError(status: number, raw: string): ApiError {
+  if (raw.trim().length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      const result = ApiErrorResponseSchema.safeParse(parsed);
+      if (result.success) {
+        return new ApiError(
+          result.data.code,
+          result.data.message,
+          status,
+          result.data.details as Record<string, unknown> | undefined,
+        );
+      }
+    } catch {
+      // 非 JSON 的错误体（网关 HTML 等）走下方兜底
+    }
+  }
+  const fallbackCode: ErrorCode =
+    status === 401 ? ERROR_CODES.AUTH_UNAUTHORIZED : ERROR_CODES.INTERNAL_ERROR;
+  return new ApiError(fallbackCode, ERROR_MESSAGES[fallbackCode], status);
+}
+
+let refreshInFlight: Promise<TokenPair | null> | null = null;
+
+async function refreshTokens(): Promise<TokenPair | null> {
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
+  const refreshToken = config.getRefreshToken();
+  if (!refreshToken) {
+    config.onSessionExpired();
+    return null;
+  }
+  refreshInFlight = (async () => {
+    try {
+      const pair = await performRequest<TokenPair>(
+        API_ROUTES.auth.refresh,
+        { method: 'POST', body: { refreshToken }, anonymous: true, skipAuthRefresh: true },
+        TokenPairSchema,
+        false,
+      );
+      config.onTokensRefreshed(pair);
+      return pair;
+    } catch {
+      config.onSessionExpired();
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
+async function performRequest<T>(
+  route: string,
+  requestConfig: ApiRequestConfig,
+  schema: z.ZodType<T>,
+  allowRefresh: boolean,
+  isRetry = false,
+): Promise<T> {
+  const method = requestConfig.method ?? 'GET';
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...requestConfig.headers,
+  };
+  if (requestConfig.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const accessToken = requestConfig.anonymous ? null : config.getAccessToken();
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(route, requestConfig.query), {
+      method,
+      headers,
+      body: requestConfig.body === undefined ? undefined : JSON.stringify(requestConfig.body),
+      signal: requestConfig.signal,
+    });
+  } catch {
+    throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '网络不太好，稍后再试一次', 0);
+  }
+
+  // 401 静默刷新：只重试一次，且 refresh 请求自身不再触发刷新
+  if (
+    response.status === 401 &&
+    allowRefresh &&
+    !requestConfig.skipAuthRefresh &&
+    !requestConfig.anonymous &&
+    !isRetry
+  ) {
+    config.onUnauthorized?.();
+    const refreshed = await refreshTokens();
+    if (refreshed) {
+      return performRequest(route, requestConfig, schema, false, true);
+    }
+  }
+
+  const raw = await response.text();
+  if (!response.ok) {
+    throw parseError(response.status, raw);
+  }
+  if (raw.trim().length === 0) {
+    throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '服务端没有返回内容');
+  }
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '服务端返回格式异常');
+  }
+
+  const parsed = schema.safeParse(payload);
+  if (!parsed.success) {
+    throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '服务端返回数据与约定不一致', response.status, {
+      issues: parsed.error.issues,
+    });
+  }
+  return parsed.data;
+}
+
+/** 通用请求：Mock 模式直接交给注入的 transport，真机模式走 fetch */
+export async function request<T>(
+  route: string,
+  schema: z.ZodType<T>,
+  requestConfig: ApiRequestConfig = {},
+): Promise<T> {
+  if (config.useMock) {
+    if (!config.mockTransport) {
+      throw new ApiError(ERROR_CODES.INTERNAL_ERROR, 'Mock 模式还没接上数据源，请稍后再试');
+    }
+    let payload: unknown;
+    try {
+      payload = await config.mockTransport({
+        method: requestConfig.method ?? 'GET',
+        route,
+        body: requestConfig.body ?? null,
+        query: requestConfig.query ?? {},
+      });
+    } catch (error) {
+      // Mock 也要走与真接口一致的失败路径：transport 抛出的错误码原样转成 ApiError
+      const carried = error as { code?: ErrorCode; message?: string };
+      if (carried.code) {
+        throw new ApiError(carried.code, carried.message);
+      }
+      throw error;
+    }
+    const parsed = schema.safeParse(payload);
+    if (!parsed.success) {
+      throw new ApiError(ERROR_CODES.INTERNAL_ERROR, 'Mock 数据与契约不一致', 200, {
+        issues: parsed.error.issues,
+        route,
+      });
+    }
+    return parsed.data;
+  }
+  return performRequest(route, requestConfig, schema, true);
+}
+
+export const api = {
+  get: <T>(route: string, schema: z.ZodType<T>, requestConfig?: Omit<ApiRequestConfig, 'method'>) =>
+    request(route, schema, { ...requestConfig, method: 'GET' }),
+  post: <T>(
+    route: string,
+    schema: z.ZodType<T>,
+    body?: unknown,
+    requestConfig?: Omit<ApiRequestConfig, 'method' | 'body'>,
+  ) => request(route, schema, { ...requestConfig, method: 'POST', body }),
+  patch: <T>(
+    route: string,
+    schema: z.ZodType<T>,
+    body?: unknown,
+    requestConfig?: Omit<ApiRequestConfig, 'method' | 'body'>,
+  ) => request(route, schema, { ...requestConfig, method: 'PATCH', body }),
+  delete: <T>(
+    route: string,
+    schema: z.ZodType<T>,
+    requestConfig?: Omit<ApiRequestConfig, 'method'>,
+  ) => request(route, schema, { ...requestConfig, method: 'DELETE' }),
+};
+
+/**
+ * 端点层：只收录 @eatzy/shared 已固化响应契约的接口。
+ * 契约里未定义响应的接口（如 O4 改单项数量）统一用 request<unknown> 调，避免我在这里编造字段。
+ */
+export const authApi = {
+  register: (body: {
+    email: string;
+    password: string;
+    nickname?: string;
+    deviceName?: string;
+  }) =>
+    api.post(API_ROUTES.auth.register, AuthSessionResponseSchema, body, { anonymous: true }),
+  login: (body: { email: string; password: string; deviceName?: string }) =>
+    api.post(API_ROUTES.auth.login, AuthSessionResponseSchema, body, { anonymous: true }),
+  loginWithApple: (body: {
+    identityToken: string;
+    authorizationCode?: string;
+    nickname?: string;
+    deviceName?: string;
+  }) => api.post(API_ROUTES.auth.loginApple, AuthSessionResponseSchema, body, { anonymous: true }),
+  me: () => api.get(API_ROUTES.auth.me, AuthMeResponseSchema),
+  logout: (refreshToken?: string) =>
+    request(API_ROUTES.auth.logout, z.unknown(), { method: 'POST', body: { refreshToken } }),
+  passwordReset: (email: string) =>
+    request(API_ROUTES.auth.passwordReset, z.unknown(), { method: 'POST', body: { email }, anonymous: true }),
+};
+
+export const familyApi = {
+  list: () => api.get(API_ROUTES.families.list, FamilyListResponseSchema),
+  create: (name: string) => api.post(API_ROUTES.families.create, FamilySchema, { name }),
+  join: (code: string) => api.post(API_ROUTES.families.join, JoinFamilyResponseSchema, { code }),
+  createInviteCode: (familyId: string) =>
+    api.post<InviteCodeResponse>(API_ROUTES.families.inviteCodes(familyId), InviteCodeResponseSchema, {
+      maxUses: 20,
+      expiresInDays: 30,
+      revokePrevious: true,
+    }),
+  members: (familyId: string) =>
+    api.get(API_ROUTES.families.members(familyId), FamilyMembersResponseSchema),
+  updateMemberRole: (familyId: string, userId: string, role: 'CHEF' | 'DINER') =>
+    api.patch(API_ROUTES.families.member(familyId, userId), FamilyMemberSchema, { role }),
+  leave: (familyId: string) =>
+    api.post(API_ROUTES.families.leave(familyId), LeaveFamilyResponseSchema),
+};
+
+export const dishApi = {
+  list: (familyId: string, query?: { category?: string; status?: string; q?: string }) =>
+    api.get(API_ROUTES.dishes.list(familyId), DishListResponseSchema, { query }),
+  create: (familyId: string, body: unknown) =>
+    api.post(API_ROUTES.dishes.create(familyId), DishDetailSchema, body),
+  detail: (familyId: string, dishId: string) =>
+    api.get(API_ROUTES.dishes.detail(familyId, dishId), DishDetailSchema),
+  update: (familyId: string, dishId: string, body: unknown) =>
+    api.patch(API_ROUTES.dishes.detail(familyId, dishId), DishDetailSchema, body),
+  reviews: (familyId: string, dishId: string) =>
+    api.get(API_ROUTES.dishes.reviews(familyId, dishId), DishReviewsResponseSchema),
+};
+
+export const orderApi = {
+  list: (familyId: string, query?: { date?: string; mealType?: string }) =>
+    api.get(API_ROUTES.orders.list(familyId), OrderListResponseSchema, { query }),
+  createOrAppend: (familyId: string, body: unknown) =>
+    api.post(API_ROUTES.orders.create(familyId), CreateOrAppendOrderResponseSchema, body),
+  detail: (familyId: string, orderId: string) =>
+    api.get(API_ROUTES.orders.detail(familyId, orderId), MealOrderSchema),
+  decideItem: (familyId: string, orderId: string, itemId: string, body: unknown) =>
+    api.post(API_ROUTES.orders.itemDecision(familyId, orderId, itemId), MealOrderSchema, body),
+  lock: (familyId: string, orderId: string) =>
+    api.post(API_ROUTES.orders.lock(familyId, orderId), MealOrderSchema),
+  approve: (familyId: string, orderId: string) =>
+    api.post(API_ROUTES.orders.approve(familyId, orderId), ApproveOrderResponseSchema),
+  complete: (familyId: string, orderId: string) =>
+    api.post(API_ROUTES.orders.complete(familyId, orderId), MealOrderSchema),
+  shoppingList: (familyId: string, orderId: string) =>
+    api.get(API_ROUTES.orders.shoppingList(familyId, orderId), ShoppingListResponseSchema),
+  toggleShoppingItem: (familyId: string, orderId: string, itemId: string, isBought: boolean) =>
+    api.patch(
+      API_ROUTES.orders.shoppingListItem(familyId, orderId, itemId),
+      ShoppingListItemSchema,
+      { isBought },
+    ),
+  addManualShoppingItem: (
+    familyId: string,
+    orderId: string,
+    body: { name: string; displayText: string; category?: string },
+  ) =>
+    api.post(
+      API_ROUTES.orders.shoppingListItems(familyId, orderId),
+      ShoppingListItemSchema,
+      body,
+    ),
+  createReview: (familyId: string, orderId: string, body: { dishId: string; content: string }) =>
+    request(API_ROUTES.orders.reviews(familyId, orderId), z.unknown(), {
+      method: 'POST',
+      body,
+    }),
+};
+
+export const systemApi = {
+  healthz: () => api.get(API_ROUTES.system.healthz, z.object({ status: z.literal('ok') })),
+};

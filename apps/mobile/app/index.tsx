@@ -1,51 +1,87 @@
-import { SafeAreaView, StyleSheet, Text, View } from 'react-native';
-import { API_ROUTES, DISH_STATUS_LABELS } from '@eatzy/shared';
+/**
+ * 路由分发入口（P00 后的分流闸门）：
+ *   未看引导 → /onboarding
+ *   未登录   → /auth/login
+ *   无家庭   → /family/setup
+ *   就绪     → /(tabs)/diner
+ * 只有这里做「去哪」的判断，页面内部不再各自猜登录态。
+ */
+import { Redirect } from 'expo-router';
+import { useEffect, useRef } from 'react';
+import { Animated, Image, StyleSheet, Text, View } from 'react-native';
 
-export default function HomePlaceholder() {
+import { BRAND } from '../src/content/onboarding';
+import { useAppStore } from '../src/store/useAppStore';
+import { colors, fonts, space, typography } from '../src/theme/tokens';
+
+function BrandSplash() {
+  const opacity = useRef(new Animated.Value(0)).current;
+  const lift = useRef(new Animated.Value(8)).current;
+
+  useEffect(() => {
+    Animated.parallel([
+      Animated.timing(opacity, { toValue: 1, duration: 420, useNativeDriver: true }),
+      Animated.timing(lift, { toValue: 0, duration: 420, useNativeDriver: true }),
+    ]).start();
+  }, [lift, opacity]);
+
   return (
-    <SafeAreaView style={styles.root}>
-      <View style={styles.card}>
-        <Text style={styles.title}>易吃 · Eatzy</Text>
-        <Text style={styles.subtitle}>
-          {DISH_STATUS_LABELS.CAN_COOK} / {DISH_STATUS_LABELS.WANT_TO_TRY}
-        </Text>
-        <Text style={styles.meta}>Health endpoint: {API_ROUTES.system.healthz}</Text>
-      </View>
-    </SafeAreaView>
+    <View style={styles.splash}>
+      <Animated.View style={{ opacity, transform: [{ translateY: lift }] }}>
+        <Image
+          source={require('../assets/brand-logo.jpeg')}
+          style={styles.logo}
+          resizeMode="cover"
+          accessibilityLabel="易吃 Eatzy 品牌标志"
+        />
+      </Animated.View>
+      <Text style={[typography.display, styles.brandName]}>{BRAND.nameZh}</Text>
+      <Text style={[typography.caption, styles.tagline]}>{BRAND.tagline}</Text>
+    </View>
   );
 }
 
+export default function Index() {
+  const isHydrated = useAppStore((state) => state.isHydrated);
+  const hasSeenOnboarding = useAppStore((state) => state.hasSeenOnboarding);
+  const isAuthenticated = useAppStore((state) => state.isAuthenticated);
+  const activeFamilyId = useAppStore((state) => state.activeFamilyId);
+  const families = useAppStore((state) => state.families);
+
+  if (!isHydrated) {
+    return <BrandSplash />;
+  }
+  if (!hasSeenOnboarding) {
+    return <Redirect href="/onboarding" />;
+  }
+  if (!isAuthenticated) {
+    return <Redirect href="/auth/login" />;
+  }
+  if (families.length === 0 || !activeFamilyId) {
+    return <Redirect href="/family/setup" />;
+  }
+  return <Redirect href="/(tabs)/diner" />;
+}
+
 const styles = StyleSheet.create({
-  root: {
+  splash: {
     flex: 1,
-    backgroundColor: '#F6F0E2',
+    backgroundColor: colors.bg,
+    alignItems: 'center',
     justifyContent: 'center',
-    alignItems: 'center',
-    padding: 24,
+    gap: space.sm,
   },
-  card: {
-    width: '100%',
-    backgroundColor: '#FFFDF6',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#E9E1D2',
-    padding: 24,
-    alignItems: 'center',
-    gap: 8,
+  logo: {
+    width: 112,
+    height: 112,
+    borderRadius: 24,
+    marginBottom: space.xs,
   },
-  title: {
-    fontSize: 28,
-    fontWeight: '700',
-    color: '#1C1C26',
+  brandName: {
+    fontFamily: fonts.brand,
+    letterSpacing: 4,
   },
-  subtitle: {
-    fontSize: 15,
-    color: '#B93B26',
-    fontWeight: '600',
-  },
-  meta: {
-    fontSize: 12,
-    color: '#8C857A',
-    marginTop: 8,
+  tagline: {
+    letterSpacing: 1,
   },
 });
