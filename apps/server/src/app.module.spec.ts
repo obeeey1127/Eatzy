@@ -12,6 +12,14 @@ import { FamilyGuard } from './common/guards/family.guard';
 import { ChefGuard } from './common/guards/chef.guard';
 import { REPOSITORIES } from './db/repositories/ports';
 import { APP_CONFIG } from './common/config/app-config';
+import { DishesService } from './dishes/dishes.service';
+import { OrdersService } from './orders/orders.service';
+import { DevicesService } from './devices/devices.service';
+import { IngredientMergeService } from './ingredients/ingredient-merge.service';
+import { RealtimeGateway } from './realtime/realtime.gateway';
+import { RealtimeService } from './realtime/realtime.service';
+import { PushDispatcherService } from './realtime/push-dispatcher.service';
+import { ImageProcessingService } from './uploads/storage.service';
 
 /**
  * 依赖注入装配冒烟测试：确保生产模块图能真实实例化
@@ -40,5 +48,15 @@ describe('AppModule wiring', () => {
     expect(app.get(ChefGuard)).toBeInstanceOf(ChefGuard);
     expect(app.get(REPOSITORIES)).toBeDefined();
     expect(app.get(APP_CONFIG).nodeEnv).toBe('test');
+
+    // Wave 3 新增模块全部可解析（WP-C4 / C5 / C6 / C7）。
+    expect(app.get(IngredientMergeService)).toBeInstanceOf(IngredientMergeService);
+    expect(app.get(DishesService)).toBeInstanceOf(DishesService);
+    expect(app.get(OrdersService)).toBeInstanceOf(OrdersService);
+    expect(app.get(ImageProcessingService)).toBeInstanceOf(ImageProcessingService);
+    expect(app.get(DevicesService)).toBeInstanceOf(DevicesService);
+    expect(app.get(RealtimeService)).toBeInstanceOf(RealtimeService);
+    expect(app.get(RealtimeGateway)).toBeInstanceOf(RealtimeGateway);
+    expect(app.get(PushDispatcherService)).toBeInstanceOf(PushDispatcherService);
   });
 });

@@ -22,9 +22,9 @@ const UUID_RE =
  * 安全红线：
  * 1. familyId **只**来自 URL 路径参数（`:familyId` 或 `:fid`），永不读取 body/query；
  * 2. familyId 必须是合法 UUID，否则 `E1001`；
- * 3. 家庭不存在 → `E2001`（不泄露存在性）；
- * 4. 家庭已休眠（deleted_at 非空）→ `E2006`；
- * 5. 非 `status='active'` 成员 → `E2001`。
+ * 3. 非 `status='active'` 成员 / 家庭不存在 → `E2001`（不泄露存在性）；
+ * 4. **先成员后家庭**：只有确认是本家庭活跃成员，才检查家庭是否休眠
+ *    （`deleted_at` 非空 → `E2006`），避免外人探测休眠家庭的存在。
  *
  * 校验通过后注入 `req.familyMembership`，Service 层必须使用其中的 familyId
  * 作为唯一隔离条件。
@@ -53,10 +53,8 @@ export class FamilyGuard implements CanActivate {
     }
     const familyId = rawFamilyId.toLowerCase();
 
-    const family = await this.repos.families.findById(familyId);
-    if (!family) throw new AppException(ERROR_CODES.FAMILY_NOT_MEMBER);
-    if (family.deletedAt) throw new AppException(ERROR_CODES.FAMILY_DORMANT);
-
+    // 先校验成员身份：非活跃成员统一 E2001，避免外人借响应差异探测
+    // 某个家庭是否存在 / 是否已休眠（E2006 只对真实成员暴露）。
     const membership = await this.repos.familyMembers.findMembership(
       familyId,
       user.id,
@@ -64,6 +62,10 @@ export class FamilyGuard implements CanActivate {
     if (!membership || membership.status !== 'active') {
       throw new AppException(ERROR_CODES.FAMILY_NOT_MEMBER);
     }
+
+    const family = await this.repos.families.findById(familyId);
+    if (!family) throw new AppException(ERROR_CODES.FAMILY_NOT_MEMBER);
+    if (family.deletedAt) throw new AppException(ERROR_CODES.FAMILY_DORMANT);
 
     const ctx: FamilyMembershipContext = {
       familyId,

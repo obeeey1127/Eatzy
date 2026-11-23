@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import type {
+import {
+  UniqueSlotConflictError,
+  type CookingReviewRecord,
+  CookingReviewRepository,
   DeleteAuditRepository,
+  DevicePushTokenRecord,
   DevicePushTokenRepository,
+  DishIngredientRecord,
+  DishIngredientRepository,
+  DishRecord,
   DishRepository,
   ExternalIdentityRepository,
   FamilyMemberRecord,
@@ -10,9 +17,15 @@ import type {
   FamilyRepository,
   InviteCodeRecord,
   InviteCodeRepository,
+  MealOrderRecord,
+  MealOrderRepository,
+  OrderItemRecord,
+  OrderItemRepository,
   RefreshTokenRecord,
   RefreshTokenRepository,
   Repositories,
+  ShoppingListRecord,
+  ShoppingListRepository,
   UserRecord,
   UserRepository,
 } from './ports';
@@ -49,7 +62,13 @@ interface InMemoryState {
     metadata: unknown;
     createdAt: Date;
   }[];
-  pushTokens: { userId: string; deviceId: string }[];
+  pushTokens: DevicePushTokenRecord[];
+  dishes: DishRecord[];
+  dishIngredients: DishIngredientRecord[];
+  cookingReviews: CookingReviewRecord[];
+  mealOrders: MealOrderRecord[];
+  orderItems: OrderItemRecord[];
+  shoppingListItems: ShoppingListRecord[];
 }
 
 /** 深拷贝并保留 Date 实例（JSON 序列化会把 Date 变成字符串）。 */
@@ -88,6 +107,12 @@ export function createInMemoryRepositories(
     inviteCodes: [],
     deleteAudit: [],
     pushTokens: [],
+    dishes: [],
+    dishIngredients: [],
+    cookingReviews: [],
+    mealOrders: [],
+    orderItems: [],
+    shoppingListItems: [],
     ...seed,
   };
 
@@ -262,6 +287,29 @@ export function createInMemoryRepositories(
   const devicePushTokens: DevicePushTokenRepository = {
     async deleteAllForUser(userId) {
       state.pushTokens = state.pushTokens.filter((t) => t.userId !== userId);
+    },
+    async upsert(input) {
+      const existing = state.pushTokens.find(
+        (t) => t.userId === input.userId && t.deviceId === input.deviceId,
+      );
+      if (existing) {
+        existing.provider = input.provider;
+        existing.token = input.token;
+        existing.platform = input.platform;
+        existing.updatedAt = now();
+        return clone(existing);
+      }
+      const row: DevicePushTokenRecord = {
+        id: randomUUID(),
+        userId: input.userId,
+        deviceId: input.deviceId,
+        provider: input.provider,
+        token: input.token,
+        platform: input.platform,
+        updatedAt: now(),
+      };
+      state.pushTokens.push(row);
+      return clone(row);
     },
   };
 
@@ -448,8 +496,462 @@ export function createInMemoryRepositories(
   };
 
   const dishes: DishRepository = {
-    async findByIdInFamily() {
-      return null;
+    async findByIdInFamily(familyId, dishId) {
+      const row = state.dishes.find(
+        (d) =>
+          d.familyId === familyId && d.id === dishId && d.deletedAt === null,
+      );
+      return row ? clone(row) : null;
+    },
+    async list(familyId, filters) {
+      let rows = state.dishes.filter(
+        (d) => d.familyId === familyId && d.deletedAt === null,
+      );
+      if (filters.category) {
+        rows = rows.filter((d) => d.category === filters.category);
+      }
+      if (filters.status) rows = rows.filter((d) => d.status === filters.status);
+      const q = filters.q?.trim().toLowerCase();
+      if (q) {
+        const matchingDishIds = new Set(
+          state.dishIngredients
+            .filter(
+              (i) =>
+                i.nameNormalized.includes(q) ||
+                i.displayName.toLowerCase().includes(q),
+            )
+            .map((i) => i.dishId),
+        );
+        rows = rows.filter(
+          (d) =>
+            d.name.toLowerCase().includes(q) || matchingDishIds.has(d.id),
+        );
+      }
+      const total = rows.length;
+      rows = [...rows].sort(
+        (a, b) => b.updatedAt.getTime() - a.updatedAt.getTime(),
+      );
+      const start = (filters.page - 1) * filters.pageSize;
+      return {
+        rows: rows.slice(start, start + filters.pageSize).map(clone),
+        total,
+      };
+    },
+    async create(input) {
+      const at = now();
+      const row: DishRecord = {
+        id: randomUUID(),
+        familyId: input.familyId,
+        name: input.name,
+        coverUrl: input.coverUrl,
+        category: input.category,
+        status: input.status,
+        prepTimeMinutes: input.prepTimeMinutes,
+        myNotes: input.myNotes,
+        externalLinks: input.externalLinks ?? [],
+        sourceType: 'MANUAL',
+        successCookCount: 0,
+        createdBy: input.createdBy,
+        deletedAt: null,
+        createdAt: at,
+        updatedAt: at,
+      };
+      state.dishes.push(row);
+      return clone(row);
+    },
+    async update(familyId, dishId, patch) {
+      const row = state.dishes.find(
+        (d) =>
+          d.familyId === familyId && d.id === dishId && d.deletedAt === null,
+      );
+      if (!row) return null;
+      if (patch.name !== undefined) row.name = patch.name;
+      if (patch.coverUrl !== undefined) row.coverUrl = patch.coverUrl;
+      if (patch.category !== undefined) row.category = patch.category;
+      if (patch.status !== undefined) row.status = patch.status;
+      if (patch.prepTimeMinutes !== undefined) {
+        row.prepTimeMinutes = patch.prepTimeMinutes;
+      }
+      if (patch.myNotes !== undefined) row.myNotes = patch.myNotes;
+      if (patch.externalLinks !== undefined) {
+        row.externalLinks = patch.externalLinks;
+      }
+      row.updatedAt = now();
+      return clone(row);
+    },
+    async softDelete(familyId, dishId, at) {
+      const row = state.dishes.find(
+        (d) =>
+          d.familyId === familyId && d.id === dishId && d.deletedAt === null,
+      );
+      if (!row) return false;
+      row.deletedAt = at;
+      row.updatedAt = at;
+      return true;
+    },
+    async incrementCookCount(familyId, dishId) {
+      const row = state.dishes.find(
+        (d) => d.familyId === familyId && d.id === dishId,
+      );
+      if (row) row.successCookCount += 1;
+    },
+    async appendNote(familyId, dishId, note) {
+      const row = state.dishes.find(
+        (d) => d.familyId === familyId && d.id === dishId,
+      );
+      if (!row) return;
+      row.myNotes = row.myNotes ? `${note}\n${row.myNotes}` : note;
+      row.updatedAt = now();
+    },
+    async listAuthorNames(familyId) {
+      const map = new Map<string, string>();
+      for (const dish of state.dishes) {
+        if (dish.familyId !== familyId) continue;
+        const user = state.users.find((u) => u.id === dish.createdBy);
+        map.set(dish.id, user?.nickname ?? '已注销用户');
+      }
+      return map;
+    },
+  };
+
+  const dishIngredients: DishIngredientRepository = {
+    async listForDish(dishId) {
+      return state.dishIngredients
+        .filter((i) => i.dishId === dishId)
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map(clone);
+    },
+    async replaceForDish(dishId, rows) {
+      state.dishIngredients = state.dishIngredients.filter(
+        (i) => i.dishId !== dishId,
+      );
+      const created = rows.map((r) => {
+        const rec: DishIngredientRecord = {
+          ...r,
+          id: randomUUID(),
+          dishId,
+          createdAt: now(),
+        };
+        state.dishIngredients.push(rec);
+        return rec;
+      });
+      return created.map(clone);
+    },
+    async listForFamily(familyId) {
+      const dishIds = new Set(
+        state.dishes
+          .filter((d) => d.familyId === familyId && d.deletedAt === null)
+          .map((d) => d.id),
+      );
+      return state.dishIngredients
+        .filter((i) => dishIds.has(i.dishId))
+        .map(clone);
+    },
+  };
+
+  const cookingReviews: CookingReviewRepository = {
+    async listForDish(familyId, dishId, limit) {
+      let rows = state.cookingReviews
+        .filter((r) => r.familyId === familyId && r.dishId === dishId)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      if (limit !== undefined) rows = rows.slice(0, limit);
+      return rows.map((review) => {
+        const user = state.users.find((u) => u.id === review.authorId);
+        return {
+          review: clone(review),
+          authorName:
+            user && user.status === 'active' ? user.nickname : '已注销用户',
+        };
+      });
+    },
+    async create(input) {
+      const row: CookingReviewRecord = {
+        id: randomUUID(),
+        familyId: input.familyId,
+        dishId: input.dishId,
+        orderId: input.orderId,
+        authorId: input.authorId,
+        content: input.content,
+        createdAt: now(),
+      };
+      state.cookingReviews.push(row);
+      return clone(row);
+    },
+  };
+
+  const mealOrders: MealOrderRepository = {
+    async findActiveBySlot(familyId, mealDate, mealType) {
+      const row = state.mealOrders.find(
+        (o) =>
+          o.familyId === familyId &&
+          o.mealDate === mealDate &&
+          o.mealType === mealType &&
+          o.status !== 'CANCELLED',
+      );
+      return row ? clone(row) : null;
+    },
+    async findAnyBySlot(familyId, mealDate, mealType) {
+      return state.mealOrders
+        .filter(
+          (o) =>
+            o.familyId === familyId &&
+            o.mealDate === mealDate &&
+            o.mealType === mealType,
+        )
+        .map(clone);
+    },
+    async findByIdInFamily(familyId, orderId) {
+      const row = state.mealOrders.find(
+        (o) => o.familyId === familyId && o.id === orderId,
+      );
+      return row ? clone(row) : null;
+    },
+    async list(familyId, filters) {
+      return state.mealOrders
+        .filter(
+          (o) =>
+            o.familyId === familyId &&
+            (filters.date === undefined || o.mealDate === filters.date) &&
+            (filters.mealType === undefined ||
+              o.mealType === filters.mealType),
+        )
+        .sort((a, b) =>
+          a.mealDate === b.mealDate
+            ? a.createdAt.getTime() - b.createdAt.getTime()
+            : b.mealDate.localeCompare(a.mealDate),
+        )
+        .map(clone);
+    },
+    async create(input) {
+      const at = now();
+      const row: MealOrderRecord = {
+        id: randomUUID(),
+        familyId: input.familyId,
+        mealDate: input.mealDate,
+        mealType: input.mealType,
+        status: 'OPEN',
+        note: input.note,
+        lockedBy: null,
+        lockedAt: null,
+        approvedAt: null,
+        completedAt: null,
+        version: 0,
+        createdAt: at,
+        updatedAt: at,
+      };
+      // 模拟部分唯一索引：同一 (family,date,type) 非 CANCELLED 唯一。
+      const conflict = state.mealOrders.find(
+        (o) =>
+          o.familyId === row.familyId &&
+          o.mealDate === row.mealDate &&
+          o.mealType === row.mealType &&
+          o.status !== 'CANCELLED',
+      );
+      if (conflict) {
+        throw new UniqueSlotConflictError('23505');
+      }
+      state.mealOrders.push(row);
+      return clone(row);
+    },
+    async updateNote(familyId, orderId, note) {
+      const row = state.mealOrders.find(
+        (o) => o.familyId === familyId && o.id === orderId,
+      );
+      if (!row) return;
+      row.note = note;
+      row.updatedAt = now();
+    },
+    async transition(familyId, orderId, input) {
+      const row = state.mealOrders.find(
+        (o) => o.familyId === familyId && o.id === orderId,
+      );
+      if (!row) return null;
+      if (row.status !== input.from || row.version !== input.version) {
+        return null;
+      }
+      row.status = input.to;
+      row.version += 1;
+      if (input.lockedBy !== undefined) row.lockedBy = input.lockedBy;
+      if (input.lockedAt !== undefined) row.lockedAt = input.lockedAt;
+      if (input.approvedAt !== undefined) row.approvedAt = input.approvedAt;
+      if (input.completedAt !== undefined) row.completedAt = input.completedAt;
+      row.updatedAt = now();
+      return clone(row);
+    },
+  };
+
+  const orderItems: OrderItemRepository = {
+    async listForOrder(orderId) {
+      return state.orderItems
+        .filter((i) => i.orderId === orderId)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .map((i) => {
+          const user = state.users.find((u) => u.id === i.requesterId);
+          return {
+            ...clone(i),
+            requesterName:
+              user && user.status === 'active' ? user.nickname : '已注销用户',
+          };
+        });
+    },
+    async findByIdInFamily(familyId, itemId) {
+      const row = state.orderItems.find(
+        (i) => i.familyId === familyId && i.id === itemId,
+      );
+      return row ? clone(row) : null;
+    },
+    async createMany(rows) {
+      const at = now();
+      const created = rows.map((r) => {
+        const rec: OrderItemRecord = {
+          id: randomUUID(),
+          orderId: r.orderId,
+          familyId: r.familyId,
+          requesterId: r.requesterId,
+          dishId: r.dishId,
+          dishName: r.dishName,
+          quantity: r.quantity,
+          remark: r.remark,
+          status: 'PENDING',
+          rejectReason: null,
+          adjustment: null,
+          decidedBy: null,
+          decidedAt: null,
+          createdAt: at,
+          updatedAt: at,
+        };
+        state.orderItems.push(rec);
+        return rec;
+      });
+      return created.map(clone);
+    },
+    async updatePending(input) {
+      const row = state.orderItems.find(
+        (i) =>
+          i.familyId === input.familyId &&
+          i.orderId === input.orderId &&
+          i.id === input.itemId &&
+          i.requesterId === input.requesterId &&
+          i.status === 'PENDING',
+      );
+      if (!row) return null;
+      if (input.quantity !== undefined) row.quantity = input.quantity;
+      if (input.remark !== undefined) row.remark = input.remark;
+      row.updatedAt = now();
+      return clone(row);
+    },
+    async decide(input) {
+      const row = state.orderItems.find(
+        (i) =>
+          i.familyId === input.familyId &&
+          i.orderId === input.orderId &&
+          i.id === input.itemId &&
+          i.status === 'PENDING',
+      );
+      if (!row) return null;
+      row.status = input.status;
+      row.decidedBy = input.decidedBy;
+      row.decidedAt = input.decidedAt;
+      row.rejectReason = input.rejectReason;
+      row.adjustment = input.adjustment;
+      if (input.quantity !== undefined) row.quantity = input.quantity;
+      if (input.remark !== undefined) row.remark = input.remark;
+      if (input.dishId !== undefined) row.dishId = input.dishId;
+      if (input.dishName !== undefined) row.dishName = input.dishName;
+      row.updatedAt = now();
+      return clone(row);
+    },
+    async deletePending(input) {
+      const idx = state.orderItems.findIndex(
+        (i) =>
+          i.familyId === input.familyId &&
+          i.orderId === input.orderId &&
+          i.id === input.itemId &&
+          i.requesterId === input.requesterId &&
+          i.status === 'PENDING',
+      );
+      if (idx < 0) return false;
+      state.orderItems.splice(idx, 1);
+      return true;
+    },
+    async countPending(orderId) {
+      return state.orderItems.filter(
+        (i) => i.orderId === orderId && i.status === 'PENDING',
+      ).length;
+    },
+    async countActive(orderId) {
+      return state.orderItems.filter(
+        (i) =>
+          i.orderId === orderId &&
+          (i.status === 'CONFIRMED' || i.status === 'ADJUSTED'),
+      ).length;
+    },
+  };
+
+  const shoppingList: ShoppingListRepository = {
+    async listForOrder(orderId) {
+      return state.shoppingListItems
+        .filter((i) => i.orderId === orderId)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .map(clone);
+    },
+    async findByIdInFamily(familyId, itemId) {
+      const row = state.shoppingListItems.find(
+        (i) => i.familyId === familyId && i.id === itemId,
+      );
+      return row ? clone(row) : null;
+    },
+    async deleteAutoForOrder(orderId) {
+      state.shoppingListItems = state.shoppingListItems.filter(
+        (i) => i.orderId !== orderId || i.isManual,
+      );
+    },
+    async createMany(rows) {
+      const at = now();
+      const created = rows.map((r) => {
+        const rec: ShoppingListRecord = {
+          id: randomUUID(),
+          orderId: r.orderId,
+          familyId: r.familyId,
+          nameNormalized: r.nameNormalized,
+          displayText: r.displayText,
+          displayParts: r.displayParts,
+          totalAmount: r.totalAmount,
+          unit: r.unit,
+          unitGroup: r.unitGroup,
+          category: r.category,
+          isPantryStaple: r.isPantryStaple,
+          isManual: r.isManual,
+          sources: r.sources,
+          isBought: r.isBought ?? false,
+          createdAt: at,
+          updatedAt: at,
+        };
+        state.shoppingListItems.push(rec);
+        return rec;
+      });
+      return created.map(clone);
+    },
+    async setBought(familyId, orderId, itemId, isBought) {
+      const row = state.shoppingListItems.find(
+        (i) =>
+          i.familyId === familyId && i.orderId === orderId && i.id === itemId,
+      );
+      if (!row) return null;
+      row.isBought = isBought;
+      row.updatedAt = now();
+      return clone(row);
+    },
+    async create(input) {
+      const at = now();
+      const rec: ShoppingListRecord = {
+        ...input,
+        id: randomUUID(),
+        createdAt: at,
+        updatedAt: at,
+      };
+      state.shoppingListItems.push(rec);
+      return clone(rec);
     },
   };
 
@@ -464,6 +966,11 @@ export function createInMemoryRepositories(
     inviteCodes,
     deleteAudit,
     dishes,
+    dishIngredients,
+    cookingReviews,
+    mealOrders,
+    orderItems,
+    shoppingList,
     async transaction<T>(fn: (tx: Repositories) => Promise<T>): Promise<T> {
       // 内存实现无需真实事务：直接复用同一份状态（测试中断言最终一致性）。
       return fn(repos);

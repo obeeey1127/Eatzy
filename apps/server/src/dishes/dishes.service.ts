@@ -1,0 +1,265 @@
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  ERROR_CODES,
+  type CreateDishRequest,
+  type CookingReviewItem,
+  type DishDetail,
+  type DishIngredient,
+  type DishListQuery,
+  type DishListResponse,
+  type DishReviewsResponse,
+  type DishSummary,
+  type UpdateDishRequest,
+} from '@eatzy/shared';
+import { AppException } from '../common/app-exception';
+import { CLOCK, type Clock } from '../common/clock';
+import {
+  REPOSITORIES,
+  type CookingReviewWithAuthor,
+  type DishIngredientRecord,
+  type DishRecord,
+  type Repositories,
+} from '../db/repositories/ports';
+import { IngredientMergeService } from '../ingredients/ingredient-merge.service';
+import { RealtimeService } from '../realtime/realtime.service';
+import type { ExternalLink } from '@eatzy/shared';
+
+const RECENT_REVIEW_LIMIT = 5;
+
+@Injectable()
+export class DishesService {
+  constructor(
+    @Inject(REPOSITORIES) private readonly repos: Repositories,
+    @Inject(CLOCK) private readonly clock: Clock,
+    private readonly merge: IngredientMergeService,
+    private readonly realtime: RealtimeService,
+  ) {}
+
+  // ============ D1 列表 ============
+  async list(familyId: string, query: DishListQuery): Promise<DishListResponse> {
+    const { rows, total } = await this.repos.dishes.list(familyId, {
+      category: query.category,
+      status: query.status,
+      q: query.q,
+      page: query.page,
+      pageSize: query.pageSize,
+    });
+    return {
+      items: rows.map((d) => this.toSummary(d)),
+      page: query.page,
+      pageSize: query.pageSize,
+      total,
+    };
+  }
+
+  // ============ D2 新建 ============
+  async create(input: {
+    familyId: string;
+    userId: string;
+    userName: string;
+    body: CreateDishRequest;
+  }): Promise<DishDetail> {
+    const ingredientRows = this.normalizeIngredients(input.body.ingredients);
+
+    const dish = await this.repos.transaction(async (tx) => {
+      const created = await tx.dishes.create({
+        familyId: input.familyId,
+        name: input.body.name,
+        coverUrl: input.body.coverUrl ?? null,
+        category: input.body.category,
+        status: input.body.status,
+        prepTimeMinutes: input.body.prepTimeMinutes ?? null,
+        myNotes: input.body.myNotes ?? null,
+        externalLinks: input.body.externalLinks ?? [],
+        createdBy: input.userId,
+      });
+      if (ingredientRows.length > 0) {
+        await tx.dishIngredients.replaceForDish(created.id, ingredientRows);
+      }
+      return created;
+    });
+
+    this.realtime.dishCreated(input.familyId, {
+      dishId: dish.id,
+      name: dish.name,
+      byName: input.userName,
+    });
+
+    return this.detail(input.familyId, dish.id);
+  }
+
+  // ============ D3 详情 ============
+  async detail(familyId: string, dishId: string): Promise<DishDetail> {
+    const dish = await this.requireDish(familyId, dishId);
+    const [ingredients, reviews] = await Promise.all([
+      this.repos.dishIngredients.listForDish(dishId),
+      this.repos.cookingReviews.listForDish(
+        familyId,
+        dishId,
+        RECENT_REVIEW_LIMIT,
+      ),
+    ]);
+    return {
+      ...this.toSummary(dish),
+      ingredients: ingredients.map(toIngredientDto),
+      recentReviews: reviews.map((r) => this.toReviewDto(r)),
+    };
+  }
+
+  // ============ D4 编辑 ============
+  async update(input: {
+    familyId: string;
+    userId: string;
+    userName: string;
+    dishId: string;
+    body: UpdateDishRequest;
+  }): Promise<DishDetail> {
+    const existing = await this.requireDish(input.familyId, input.dishId);
+    void existing;
+
+    const ingredientRows =
+      input.body.ingredients !== undefined
+        ? this.normalizeIngredients(input.body.ingredients)
+        : null;
+
+    await this.repos.transaction(async (tx) => {
+      const updated = await tx.dishes.update(input.familyId, input.dishId, {
+        ...(input.body.name !== undefined ? { name: input.body.name } : {}),
+        ...(input.body.coverUrl !== undefined
+          ? { coverUrl: input.body.coverUrl }
+          : {}),
+        ...(input.body.category !== undefined
+          ? { category: input.body.category }
+          : {}),
+        ...(input.body.status !== undefined
+          ? { status: input.body.status }
+          : {}),
+        ...(input.body.prepTimeMinutes !== undefined
+          ? { prepTimeMinutes: input.body.prepTimeMinutes }
+          : {}),
+        ...(input.body.myNotes !== undefined
+          ? { myNotes: input.body.myNotes }
+          : {}),
+        ...(input.body.externalLinks !== undefined
+          ? { externalLinks: input.body.externalLinks }
+          : {}),
+      });
+      if (!updated) throw new AppException(ERROR_CODES.DISH_NOT_FOUND);
+      if (ingredientRows !== null) {
+        await tx.dishIngredients.replaceForDish(input.dishId, ingredientRows);
+      }
+    });
+
+    const detail = await this.detail(input.familyId, input.dishId);
+    this.realtime.dishUpdated(input.familyId, {
+      dishId: detail.id,
+      name: detail.name,
+      byName: input.userName,
+    });
+    return detail;
+  }
+
+  // ============ D5 软删除 ============
+  async remove(input: {
+    familyId: string;
+    dishId: string;
+  }): Promise<{ deleted: true }> {
+    await this.requireDish(input.familyId, input.dishId);
+    const ok = await this.repos.dishes.softDelete(
+      input.familyId,
+      input.dishId,
+      this.clock.now(),
+    );
+    if (!ok) throw new AppException(ERROR_CODES.DISH_NOT_FOUND);
+    return { deleted: true };
+  }
+
+  // ============ D6 复盘时间线 ============
+  async reviews(familyId: string, dishId: string): Promise<DishReviewsResponse> {
+    await this.requireDish(familyId, dishId);
+    const rows = await this.repos.cookingReviews.listForDish(familyId, dishId);
+    return { reviews: rows.map((r) => this.toReviewDto(r)) };
+  }
+
+  // ============ 内部 ============
+  async requireDish(familyId: string, dishId: string): Promise<DishRecord> {
+    const dish = await this.repos.dishes.findByIdInFamily(familyId, dishId);
+    if (!dish) throw new AppException(ERROR_CODES.DISH_NOT_FOUND);
+    return dish;
+  }
+
+  private normalizeIngredients(
+    inputs: CreateDishRequest['ingredients'],
+  ): Omit<DishIngredientRecord, 'id' | 'dishId' | 'createdAt'>[] {
+    return inputs.map((input, index) => {
+      const normalized = this.merge.normalizeIngredient({
+        displayName: input.displayName,
+        amount: input.amount ?? null,
+        unit: input.unit ?? null,
+      });
+      if (normalized.nameNormalized.length === 0) {
+        throw new AppException(
+          ERROR_CODES.DISH_INGREDIENT_INVALID,
+          '配料名不能为空',
+          { index },
+        );
+      }
+      return {
+        nameNormalized: normalized.nameNormalized,
+        displayName: normalized.displayName,
+        amount: normalized.amount,
+        unit: normalized.unit,
+        unitGroup: normalized.unitGroup,
+        category: input.category,
+        isPantryStaple: input.isPantryStaple,
+        sortOrder: input.sortOrder ?? index,
+      };
+    });
+  }
+
+  private toSummary(dish: DishRecord): DishSummary {
+    return {
+      id: dish.id,
+      familyId: dish.familyId,
+      name: dish.name,
+      coverUrl: dish.coverUrl,
+      category: dish.category,
+      status: dish.status,
+      prepTimeMinutes: dish.prepTimeMinutes,
+      myNotes: dish.myNotes,
+      externalLinks: (dish.externalLinks as ExternalLink[] | null) ?? [],
+      sourceType: dish.sourceType as DishSummary['sourceType'],
+      successCookCount: dish.successCookCount,
+      createdBy: dish.createdBy,
+      createdAt: dish.createdAt.toISOString(),
+      updatedAt: dish.updatedAt.toISOString(),
+    };
+  }
+
+  private toReviewDto(row: CookingReviewWithAuthor): CookingReviewItem {
+    return {
+      id: row.review.id,
+      dishId: row.review.dishId,
+      orderId: row.review.orderId,
+      authorId: row.review.authorId,
+      authorName: row.authorName ?? '已注销用户',
+      content: row.review.content,
+      createdAt: row.review.createdAt.toISOString(),
+    };
+  }
+}
+
+export function toIngredientDto(row: DishIngredientRecord): DishIngredient {
+  return {
+    id: row.id,
+    dishId: row.dishId,
+    nameNormalized: row.nameNormalized,
+    displayName: row.displayName,
+    amount: row.amount === null ? null : Number.parseFloat(row.amount),
+    unit: row.unit,
+    unitGroup: (row.unitGroup as DishIngredient['unitGroup']) ?? null,
+    category: row.category,
+    isPantryStaple: row.isPantryStaple,
+    sortOrder: row.sortOrder,
+  };
+}

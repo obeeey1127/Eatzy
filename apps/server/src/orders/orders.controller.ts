@@ -1,0 +1,264 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  Patch,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  AddManualShoppingItemRequestSchema,
+  CreateCookingReviewRequestSchema,
+  CreateOrAppendOrderRequestSchema,
+  OrderItemDecisionRequestSchema,
+  OrderQuerySchema,
+  ToggleShoppingItemRequestSchema,
+  UpdateOrderItemRequestSchema,
+  UuidSchema,
+  type AddManualShoppingItemRequest,
+  type ApproveOrderResponse,
+  type CreateCookingReviewRequest,
+  type CreateOrAppendOrderRequest,
+  type CreateOrAppendOrderResponse,
+  type MealOrder,
+  type OrderItem,
+  type OrderItemDecisionRequest,
+  type OrderListResponse,
+  type OrderQuery,
+  type ShoppingListItem,
+  type ShoppingListResponse,
+  type ToggleShoppingItemRequest,
+  type UpdateOrderItemRequest,
+} from '@eatzy/shared';
+import { OrdersService } from './orders.service';
+import { FamilyGuard } from '../common/guards/family.guard';
+import { ChefGuard } from '../common/guards/chef.guard';
+import { CurrentFamily } from '../common/decorators/current-family.decorator';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
+import type {
+  AuthenticatedUser,
+  FamilyMembershipContext,
+} from '../common/types/request-context';
+
+@Controller('families/:familyId/orders')
+export class OrdersController {
+  constructor(private readonly orders: OrdersService) {}
+
+  // O1
+  @Get()
+  @UseGuards(FamilyGuard)
+  list(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @Query(new ZodValidationPipe(OrderQuerySchema)) query: OrderQuery,
+  ): Promise<OrderListResponse> {
+    return this.orders.list(ctx.familyId, query);
+  }
+
+  // O2
+  @Post()
+  @HttpCode(200)
+  @UseGuards(FamilyGuard)
+  createOrAppend(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(CreateOrAppendOrderRequestSchema))
+    body: CreateOrAppendOrderRequest,
+  ): Promise<CreateOrAppendOrderResponse> {
+    return this.orders.createOrAppend({
+      familyId: ctx.familyId,
+      userId: user.id,
+      userName: user.nickname,
+      body,
+    });
+  }
+
+  // O3
+  @Get(':orderId')
+  @UseGuards(FamilyGuard)
+  detail(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+  ): Promise<MealOrder> {
+    return this.orders.detail(ctx.familyId, orderId);
+  }
+
+  // O4
+  @Patch(':orderId/items/:itemId')
+  @UseGuards(FamilyGuard)
+  updateItem(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+    @Param('itemId', new ZodValidationPipe(UuidSchema)) itemId: string,
+    @Body(new ZodValidationPipe(UpdateOrderItemRequestSchema))
+    body: UpdateOrderItemRequest,
+  ): Promise<OrderItem> {
+    return this.orders.updateItem({
+      familyId: ctx.familyId,
+      userId: user.id,
+      orderId,
+      itemId,
+      body,
+    });
+  }
+
+  // O5
+  @Delete(':orderId/items/:itemId')
+  @HttpCode(200)
+  @UseGuards(FamilyGuard)
+  removeItem(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+    @Param('itemId', new ZodValidationPipe(UuidSchema)) itemId: string,
+  ): Promise<{ removed: true; orderCancelled: boolean }> {
+    return this.orders.removeItem({
+      familyId: ctx.familyId,
+      userId: user.id,
+      orderId,
+      itemId,
+    });
+  }
+
+  // O6
+  @Post(':orderId/items/:itemId/decision')
+  @HttpCode(200)
+  @UseGuards(ChefGuard)
+  decideItem(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+    @Param('itemId', new ZodValidationPipe(UuidSchema)) itemId: string,
+    @Body(new ZodValidationPipe(OrderItemDecisionRequestSchema))
+    body: OrderItemDecisionRequest,
+  ): Promise<OrderItem> {
+    return this.orders.decideItem({
+      familyId: ctx.familyId,
+      chefId: user.id,
+      chefName: user.nickname,
+      orderId,
+      itemId,
+      body,
+    });
+  }
+
+  // O7
+  @Post(':orderId/lock')
+  @HttpCode(200)
+  @UseGuards(ChefGuard)
+  lock(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+  ): Promise<MealOrder> {
+    return this.orders.lock({
+      familyId: ctx.familyId,
+      chefId: user.id,
+      chefName: user.nickname,
+      orderId,
+    });
+  }
+
+  // O8
+  @Post(':orderId/approve')
+  @HttpCode(200)
+  @UseGuards(ChefGuard)
+  approve(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+  ): Promise<ApproveOrderResponse> {
+    return this.orders.approve({ familyId: ctx.familyId, orderId });
+  }
+
+  // O9
+  @Post(':orderId/unlock')
+  @HttpCode(200)
+  @UseGuards(ChefGuard)
+  unlock(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+  ): Promise<MealOrder> {
+    return this.orders.unlock({
+      familyId: ctx.familyId,
+      chefName: user.nickname,
+      orderId,
+    });
+  }
+
+  // O10
+  @Post(':orderId/complete')
+  @HttpCode(200)
+  @UseGuards(ChefGuard)
+  complete(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+  ): Promise<MealOrder> {
+    return this.orders.complete({ familyId: ctx.familyId, orderId });
+  }
+
+  // O11
+  @Get(':orderId/shopping-list')
+  @UseGuards(FamilyGuard)
+  shoppingList(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+  ): Promise<ShoppingListResponse> {
+    return this.orders.shoppingList(ctx.familyId, orderId);
+  }
+
+  // O12
+  @Patch(':orderId/shopping-list/items/:itemId')
+  @UseGuards(ChefGuard)
+  toggleShoppingItem(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+    @Param('itemId', new ZodValidationPipe(UuidSchema)) itemId: string,
+    @Body(new ZodValidationPipe(ToggleShoppingItemRequestSchema))
+    body: ToggleShoppingItemRequest,
+  ): Promise<ShoppingListItem> {
+    return this.orders.toggleShoppingItem({
+      familyId: ctx.familyId,
+      orderId,
+      itemId,
+      isBought: body.isBought,
+    });
+  }
+
+  // O13
+  @Post(':orderId/shopping-list/items')
+  @HttpCode(201)
+  @UseGuards(ChefGuard)
+  addManualItem(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+    @Body(new ZodValidationPipe(AddManualShoppingItemRequestSchema))
+    body: AddManualShoppingItemRequest,
+  ): Promise<ShoppingListItem> {
+    return this.orders.addManualItem({ familyId: ctx.familyId, orderId, body });
+  }
+
+  // O14
+  @Post(':orderId/reviews')
+  @HttpCode(201)
+  @UseGuards(ChefGuard)
+  createReview(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+    @Body(new ZodValidationPipe(CreateCookingReviewRequestSchema))
+    body: CreateCookingReviewRequest,
+  ): Promise<{ id: string; dishId: string; createdAt: string }> {
+    return this.orders.createReview({
+      familyId: ctx.familyId,
+      userId: user.id,
+      orderId,
+      body,
+    });
+  }
+}

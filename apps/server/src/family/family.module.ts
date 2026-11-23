@@ -7,8 +7,10 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { FamilyGuard } from '../common/guards/family.guard';
 import { ChefGuard } from '../common/guards/chef.guard';
 import { TokenService } from '../auth/token.service';
+import { RealtimeModule } from '../realtime/realtime.module';
 
 @Module({
+  imports: [RealtimeModule],
   controllers: [FamilyController],
   providers: [
     FamilyService,

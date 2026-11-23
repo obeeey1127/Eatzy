@@ -161,7 +161,7 @@ describe('FamilyGuard — 多家庭硬隔离', () => {
     );
   });
 
-  it('blocks a dormant family (deleted_at set) with E2006', async () => {
+  it('blocks a dormant family (deleted_at set) with E2006 for a real member', async () => {
     const { h, diner, familyA, guards } = await seed();
     await h.repos.families.setDormant(familyA.id, new Date());
     const { ctx } = httpContext({
@@ -169,6 +169,17 @@ describe('FamilyGuard — 多家庭硬隔离', () => {
       params: { familyId: familyA.id },
     });
     await expectAppError(guards.family.canActivate(ctx), ERROR_CODES.FAMILY_DORMANT);
+  });
+
+  it('returns E2001 (not E2006) to a non-member probing a dormant family', async () => {
+    const { h, outsider, familyA, guards } = await seed();
+    await h.repos.families.setDormant(familyA.id, new Date());
+    const { ctx } = httpContext({
+      headers: bearer(outsider.tokens.accessToken),
+      params: { familyId: familyA.id },
+    });
+    // 非成员不应通过错误码差异得知「该家庭存在且已休眠」。
+    await expectAppError(guards.family.canActivate(ctx), ERROR_CODES.FAMILY_NOT_MEMBER);
   });
 
   it('blocks a member who has left (status=left) with E2001', async () => {

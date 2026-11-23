@@ -1,22 +1,46 @@
-import { and, asc, count, eq, isNotNull, isNull, lte, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+} from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import * as schema from '../schema';
 import {
+  cookingReviews,
   credentials,
   deleteAuditLogs,
   devicePushTokens,
+  dishIngredients,
   dishes,
   externalIdentities,
   families,
   familyMembers,
   inviteCodes,
+  mealOrders,
+  orderItems,
   refreshTokens,
+  shoppingListItems,
   users,
 } from '../schema';
 import type {
+  CookingReviewRecord,
+  CookingReviewRepository,
+  CookingReviewWithAuthor,
   CredentialRecord,
   DeleteAuditRepository,
+  DevicePushTokenRecord,
   DevicePushTokenRepository,
+  DishIngredientRecord,
+  DishIngredientRepository,
+  DishRecord,
   DishRepository,
   ExternalIdentityRepository,
   FamilyMemberRepository,
@@ -25,10 +49,17 @@ import type {
   FamilyRepository,
   InviteCodeRecord,
   InviteCodeRepository,
+  MealOrderRecord,
+  MealOrderRepository,
   MemberWithUser,
+  OrderItemRecord,
+  OrderItemRepository,
+  OrderItemWithRequester,
   RefreshTokenRecord,
   RefreshTokenRepository,
   Repositories,
+  ShoppingListRecord,
+  ShoppingListRepository,
   UserRecord,
   UserRepository,
 } from './ports';
@@ -120,6 +151,123 @@ function toInviteRecord(
 /** 统一的 email 规范化（citext 之外的双保险）。 */
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
+}
+
+function toDishRecord(row: typeof dishes.$inferSelect): DishRecord {
+  return {
+    id: row.id,
+    familyId: row.familyId,
+    name: row.name,
+    coverUrl: row.coverUrl ?? null,
+    category: row.category,
+    status: row.status,
+    prepTimeMinutes: row.prepTimeMinutes ?? null,
+    myNotes: row.myNotes ?? null,
+    externalLinks: row.externalLinks,
+    sourceType: row.sourceType,
+    successCookCount: row.successCookCount,
+    createdBy: row.createdBy,
+    deletedAt: row.deletedAt ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toDishIngredientRecord(
+  row: typeof dishIngredients.$inferSelect,
+): DishIngredientRecord {
+  return {
+    id: row.id,
+    dishId: row.dishId,
+    nameNormalized: row.nameNormalized,
+    displayName: row.displayName,
+    amount: row.amount ?? null,
+    unit: row.unit ?? null,
+    unitGroup: row.unitGroup ?? null,
+    category: row.category,
+    isPantryStaple: row.isPantryStaple,
+    sortOrder: row.sortOrder,
+    createdAt: row.createdAt,
+  };
+}
+
+function toReviewRecord(
+  row: typeof cookingReviews.$inferSelect,
+): CookingReviewRecord {
+  return {
+    id: row.id,
+    familyId: row.familyId,
+    dishId: row.dishId,
+    orderId: row.orderId ?? null,
+    authorId: row.authorId,
+    content: row.content,
+    createdAt: row.createdAt,
+  };
+}
+
+function toMealOrderRecord(
+  row: typeof mealOrders.$inferSelect,
+): MealOrderRecord {
+  return {
+    id: row.id,
+    familyId: row.familyId,
+    mealDate: row.mealDate,
+    mealType: row.mealType,
+    status: row.status,
+    note: row.note ?? null,
+    lockedBy: row.lockedBy ?? null,
+    lockedAt: row.lockedAt ?? null,
+    approvedAt: row.approvedAt ?? null,
+    completedAt: row.completedAt ?? null,
+    version: row.version,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toOrderItemRecord(
+  row: typeof orderItems.$inferSelect,
+): OrderItemRecord {
+  return {
+    id: row.id,
+    orderId: row.orderId,
+    familyId: row.familyId,
+    requesterId: row.requesterId,
+    dishId: row.dishId,
+    dishName: row.dishName,
+    quantity: row.quantity,
+    remark: row.remark ?? null,
+    status: row.status,
+    rejectReason: row.rejectReason ?? null,
+    adjustment: row.adjustment,
+    decidedBy: row.decidedBy ?? null,
+    decidedAt: row.decidedAt ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toShoppingRecord(
+  row: typeof shoppingListItems.$inferSelect,
+): ShoppingListRecord {
+  return {
+    id: row.id,
+    orderId: row.orderId,
+    familyId: row.familyId,
+    nameNormalized: row.nameNormalized,
+    displayText: row.displayText,
+    displayParts: row.displayParts,
+    totalAmount: row.totalAmount ?? null,
+    unit: row.unit ?? null,
+    unitGroup: row.unitGroup as ShoppingListRecord['unitGroup'],
+    category: row.category,
+    isPantryStaple: row.isPantryStaple,
+    isManual: row.isManual,
+    sources: row.sources,
+    isBought: row.isBought,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
 }
 
 export function createDrizzleRepositories(db: DrizzleDb): Repositories {
@@ -360,6 +508,37 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
       await db
         .delete(devicePushTokens)
         .where(eq(devicePushTokens.userId, userId));
+    },
+    async upsert(input) {
+      const [row] = await db
+        .insert(devicePushTokens)
+        .values({
+          userId: input.userId,
+          deviceId: input.deviceId,
+          provider: input.provider,
+          token: input.token,
+          platform: input.platform,
+        })
+        .onConflictDoUpdate({
+          target: [devicePushTokens.userId, devicePushTokens.deviceId],
+          set: {
+            provider: input.provider,
+            token: input.token,
+            platform: input.platform,
+            updatedAt: now(),
+          },
+        })
+        .returning();
+      if (!row) throw new Error('device_push_tokens.upsert 未返回行');
+      return {
+        id: row.id,
+        userId: row.userId,
+        deviceId: row.deviceId,
+        provider: row.provider,
+        token: row.token,
+        platform: row.platform as DevicePushTokenRecord['platform'],
+        updatedAt: row.updatedAt,
+      };
     },
   };
 
@@ -612,24 +791,540 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           ),
         )
         .limit(1);
-      if (!row) return null;
-      return {
-        id: row.id,
-        familyId: row.familyId,
-        name: row.name,
-        coverUrl: row.coverUrl ?? null,
-        category: row.category,
-        status: row.status,
-        prepTimeMinutes: row.prepTimeMinutes ?? null,
-        myNotes: row.myNotes ?? null,
-        externalLinks: row.externalLinks,
-        sourceType: row.sourceType,
-        successCookCount: row.successCookCount,
-        createdBy: row.createdBy,
-        deletedAt: row.deletedAt ?? null,
-        createdAt: row.createdAt,
-        updatedAt: row.updatedAt,
-      };
+      return row ? toDishRecord(row) : null;
+    },
+    async list(familyId, filters) {
+      const conditions = [
+        eq(dishes.familyId, familyId),
+        isNull(dishes.deletedAt),
+      ];
+      if (filters.category) conditions.push(eq(dishes.category, filters.category));
+      if (filters.status) conditions.push(eq(dishes.status, filters.status));
+      const q = filters.q?.trim();
+      if (q) {
+        const like = `%${q.toLowerCase()}%`;
+        const matching = db
+          .select({ dishId: dishIngredients.dishId })
+          .from(dishIngredients)
+          .where(
+            or(
+              sql`${dishIngredients.nameNormalized} LIKE ${like}`,
+              sql`lower(${dishIngredients.displayName}) LIKE ${like}`,
+            ),
+          );
+        conditions.push(
+          or(
+            sql`lower(${dishes.name}) LIKE ${like}`,
+            inArray(dishes.id, matching),
+          )!,
+        );
+      }
+      const where = and(...conditions);
+      const [totalRow] = await db
+        .select({ value: count() })
+        .from(dishes)
+        .where(where);
+      const rows = await db
+        .select()
+        .from(dishes)
+        .where(where)
+        .orderBy(desc(dishes.updatedAt))
+        .limit(filters.pageSize)
+        .offset((filters.page - 1) * filters.pageSize);
+      return { rows: rows.map(toDishRecord), total: Number(totalRow?.value ?? 0) };
+    },
+    async create(input) {
+      const [row] = await db
+        .insert(dishes)
+        .values({
+          familyId: input.familyId,
+          name: input.name,
+          coverUrl: input.coverUrl,
+          category: input.category,
+          status: input.status,
+          prepTimeMinutes: input.prepTimeMinutes,
+          myNotes: input.myNotes,
+          externalLinks: input.externalLinks ?? [],
+          createdBy: input.createdBy,
+        })
+        .returning();
+      if (!row) throw new Error('dishes.create 未返回行');
+      return toDishRecord(row);
+    },
+    async update(familyId, dishId, patch) {
+      const [row] = await db
+        .update(dishes)
+        .set({
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.coverUrl !== undefined ? { coverUrl: patch.coverUrl } : {}),
+          ...(patch.category !== undefined ? { category: patch.category } : {}),
+          ...(patch.status !== undefined ? { status: patch.status } : {}),
+          ...(patch.prepTimeMinutes !== undefined
+            ? { prepTimeMinutes: patch.prepTimeMinutes }
+            : {}),
+          ...(patch.myNotes !== undefined ? { myNotes: patch.myNotes } : {}),
+          ...(patch.externalLinks !== undefined
+            ? { externalLinks: patch.externalLinks }
+            : {}),
+          updatedAt: now(),
+        })
+        .where(
+          and(
+            eq(dishes.familyId, familyId),
+            eq(dishes.id, dishId),
+            isNull(dishes.deletedAt),
+          ),
+        )
+        .returning();
+      return row ? toDishRecord(row) : null;
+    },
+    async softDelete(familyId, dishId, at) {
+      const rows = await db
+        .update(dishes)
+        .set({ deletedAt: at, updatedAt: at })
+        .where(
+          and(
+            eq(dishes.familyId, familyId),
+            eq(dishes.id, dishId),
+            isNull(dishes.deletedAt),
+          ),
+        )
+        .returning({ id: dishes.id });
+      return rows.length > 0;
+    },
+    async incrementCookCount(familyId, dishId) {
+      await db
+        .update(dishes)
+        .set({
+          successCookCount: sql`${dishes.successCookCount} + 1`,
+          updatedAt: now(),
+        })
+        .where(and(eq(dishes.familyId, familyId), eq(dishes.id, dishId)));
+    },
+    async appendNote(familyId, dishId, note) {
+      await db
+        .update(dishes)
+        .set({
+          myNotes: sql`CASE WHEN ${dishes.myNotes} IS NULL OR ${dishes.myNotes} = '' THEN ${note} ELSE ${note} || E'\n' || ${dishes.myNotes} END`,
+          updatedAt: now(),
+        })
+        .where(and(eq(dishes.familyId, familyId), eq(dishes.id, dishId)));
+    },
+    async listAuthorNames(familyId) {
+      const rows = await db
+        .select({
+          dishId: dishes.id,
+          nickname: users.nickname,
+          status: users.status,
+        })
+        .from(dishes)
+        .innerJoin(users, eq(dishes.createdBy, users.id))
+        .where(eq(dishes.familyId, familyId));
+      const map = new Map<string, string>();
+      for (const r of rows) {
+        map.set(r.dishId, r.status === 'active' ? r.nickname : '已注销用户');
+      }
+      return map;
+    },
+  };
+
+  const dishIngredientsRepo: DishIngredientRepository = {
+    async listForDish(dishId) {
+      const rows = await db
+        .select()
+        .from(dishIngredients)
+        .where(eq(dishIngredients.dishId, dishId))
+        .orderBy(asc(dishIngredients.sortOrder));
+      return rows.map(toDishIngredientRecord);
+    },
+    async replaceForDish(dishId, rows) {
+      await db.delete(dishIngredients).where(eq(dishIngredients.dishId, dishId));
+      if (rows.length === 0) return [];
+      const inserted = await db
+        .insert(dishIngredients)
+        .values(
+          rows.map((r) => ({
+            dishId,
+            nameNormalized: r.nameNormalized,
+            displayName: r.displayName,
+            amount: r.amount,
+            unit: r.unit,
+            unitGroup: r.unitGroup,
+            category: r.category,
+            isPantryStaple: r.isPantryStaple,
+            sortOrder: r.sortOrder,
+          })),
+        )
+        .returning();
+      return inserted.map(toDishIngredientRecord);
+    },
+    async listForFamily(familyId) {
+      const rows = await db
+        .select({ ingredient: dishIngredients })
+        .from(dishIngredients)
+        .innerJoin(dishes, eq(dishIngredients.dishId, dishes.id))
+        .where(and(eq(dishes.familyId, familyId), isNull(dishes.deletedAt)));
+      return rows.map((r) => toDishIngredientRecord(r.ingredient));
+    },
+  };
+
+  const cookingReviewsRepo: CookingReviewRepository = {
+    async listForDish(familyId, dishId, limit) {
+      const query = db
+        .select({
+          review: cookingReviews,
+          nickname: users.nickname,
+          userStatus: users.status,
+        })
+        .from(cookingReviews)
+        .leftJoin(users, eq(cookingReviews.authorId, users.id))
+        .where(
+          and(
+            eq(cookingReviews.familyId, familyId),
+            eq(cookingReviews.dishId, dishId),
+          ),
+        )
+        .orderBy(desc(cookingReviews.createdAt));
+      const rows = limit ? await query.limit(limit) : await query;
+      return rows.map<CookingReviewWithAuthor>((r) => ({
+        review: toReviewRecord(r.review),
+        authorName:
+          r.userStatus === 'active' ? (r.nickname ?? '已注销用户') : '已注销用户',
+      }));
+    },
+    async create(input) {
+      const [row] = await db
+        .insert(cookingReviews)
+        .values({
+          familyId: input.familyId,
+          dishId: input.dishId,
+          orderId: input.orderId,
+          authorId: input.authorId,
+          content: input.content,
+        })
+        .returning();
+      if (!row) throw new Error('cooking_reviews.create 未返回行');
+      return toReviewRecord(row);
+    },
+  };
+
+  const mealOrdersRepo: MealOrderRepository = {
+    async findActiveBySlot(familyId, mealDate, mealType) {
+      const [row] = await db
+        .select()
+        .from(mealOrders)
+        .where(
+          and(
+            eq(mealOrders.familyId, familyId),
+            eq(mealOrders.mealDate, mealDate),
+            eq(mealOrders.mealType, mealType),
+            sql`${mealOrders.status} <> 'CANCELLED'`,
+          ),
+        )
+        .limit(1);
+      return row ? toMealOrderRecord(row) : null;
+    },
+    async findAnyBySlot(familyId, mealDate, mealType) {
+      const rows = await db
+        .select()
+        .from(mealOrders)
+        .where(
+          and(
+            eq(mealOrders.familyId, familyId),
+            eq(mealOrders.mealDate, mealDate),
+            eq(mealOrders.mealType, mealType),
+          ),
+        )
+        .orderBy(desc(mealOrders.createdAt));
+      return rows.map(toMealOrderRecord);
+    },
+    async findByIdInFamily(familyId, orderId) {
+      const [row] = await db
+        .select()
+        .from(mealOrders)
+        .where(
+          and(eq(mealOrders.familyId, familyId), eq(mealOrders.id, orderId)),
+        )
+        .limit(1);
+      return row ? toMealOrderRecord(row) : null;
+    },
+    async list(familyId, filters) {
+      const conditions = [eq(mealOrders.familyId, familyId)];
+      if (filters.date) conditions.push(eq(mealOrders.mealDate, filters.date));
+      if (filters.mealType) {
+        conditions.push(eq(mealOrders.mealType, filters.mealType));
+      }
+      const rows = await db
+        .select()
+        .from(mealOrders)
+        .where(and(...conditions))
+        .orderBy(desc(mealOrders.mealDate), asc(mealOrders.createdAt));
+      return rows.map(toMealOrderRecord);
+    },
+    async create(input) {
+      try {
+        const [row] = await db
+          .insert(mealOrders)
+          .values({
+            familyId: input.familyId,
+            mealDate: input.mealDate,
+            mealType: input.mealType,
+            note: input.note,
+          })
+          .returning();
+        if (!row) throw new Error('meal_orders.create 未返回行');
+        return toMealOrderRecord(row);
+      } catch (err) {
+        throw mapUniqueViolation(err);
+      }
+    },
+    async updateNote(familyId, orderId, note) {
+      await db
+        .update(mealOrders)
+        .set({ note, updatedAt: now() })
+        .where(
+          and(eq(mealOrders.familyId, familyId), eq(mealOrders.id, orderId)),
+        );
+    },
+    async transition(familyId, orderId, input) {
+      const [row] = await db
+        .update(mealOrders)
+        .set({
+          status: input.to,
+          version: sql`${mealOrders.version} + 1`,
+          ...(input.lockedBy !== undefined ? { lockedBy: input.lockedBy } : {}),
+          ...(input.lockedAt !== undefined ? { lockedAt: input.lockedAt } : {}),
+          ...(input.approvedAt !== undefined
+            ? { approvedAt: input.approvedAt }
+            : {}),
+          ...(input.completedAt !== undefined
+            ? { completedAt: input.completedAt }
+            : {}),
+          updatedAt: now(),
+        })
+        .where(
+          and(
+            eq(mealOrders.familyId, familyId),
+            eq(mealOrders.id, orderId),
+            eq(mealOrders.status, input.from),
+            eq(mealOrders.version, input.version),
+          ),
+        )
+        .returning();
+      return row ? toMealOrderRecord(row) : null;
+    },
+  };
+
+  const orderItemsRepo: OrderItemRepository = {
+    async listForOrder(orderId) {
+      const rows = await db
+        .select({ item: orderItems, nickname: users.nickname, status: users.status })
+        .from(orderItems)
+        .leftJoin(users, eq(orderItems.requesterId, users.id))
+        .where(eq(orderItems.orderId, orderId))
+        .orderBy(asc(orderItems.createdAt));
+      return rows.map<OrderItemWithRequester>((r) => ({
+        ...toOrderItemRecord(r.item),
+        requesterName:
+          r.status === 'active' ? (r.nickname ?? '已注销用户') : '已注销用户',
+      }));
+    },
+    async findByIdInFamily(familyId, itemId) {
+      const [row] = await db
+        .select()
+        .from(orderItems)
+        .where(
+          and(eq(orderItems.familyId, familyId), eq(orderItems.id, itemId)),
+        )
+        .limit(1);
+      return row ? toOrderItemRecord(row) : null;
+    },
+    async createMany(rows) {
+      if (rows.length === 0) return [];
+      const inserted = await db
+        .insert(orderItems)
+        .values(rows.map((r) => ({ ...r })))
+        .returning();
+      return inserted.map(toOrderItemRecord);
+    },
+    async updatePending(input) {
+      const [row] = await db
+        .update(orderItems)
+        .set({
+          ...(input.quantity !== undefined ? { quantity: input.quantity } : {}),
+          ...(input.remark !== undefined ? { remark: input.remark } : {}),
+          updatedAt: now(),
+        })
+        .where(
+          and(
+            eq(orderItems.familyId, input.familyId),
+            eq(orderItems.orderId, input.orderId),
+            eq(orderItems.id, input.itemId),
+            eq(orderItems.requesterId, input.requesterId),
+            eq(orderItems.status, 'PENDING'),
+          ),
+        )
+        .returning();
+      return row ? toOrderItemRecord(row) : null;
+    },
+    async decide(input) {
+      const [row] = await db
+        .update(orderItems)
+        .set({
+          status: input.status,
+          decidedBy: input.decidedBy,
+          decidedAt: input.decidedAt,
+          rejectReason: input.rejectReason,
+          adjustment: input.adjustment,
+          ...(input.quantity !== undefined ? { quantity: input.quantity } : {}),
+          ...(input.remark !== undefined ? { remark: input.remark } : {}),
+          ...(input.dishId !== undefined ? { dishId: input.dishId } : {}),
+          ...(input.dishName !== undefined ? { dishName: input.dishName } : {}),
+          updatedAt: now(),
+        })
+        .where(
+          and(
+            eq(orderItems.familyId, input.familyId),
+            eq(orderItems.orderId, input.orderId),
+            eq(orderItems.id, input.itemId),
+            eq(orderItems.status, 'PENDING'),
+          ),
+        )
+        .returning();
+      return row ? toOrderItemRecord(row) : null;
+    },
+    async deletePending(input) {
+      const rows = await db
+        .delete(orderItems)
+        .where(
+          and(
+            eq(orderItems.familyId, input.familyId),
+            eq(orderItems.orderId, input.orderId),
+            eq(orderItems.id, input.itemId),
+            eq(orderItems.requesterId, input.requesterId),
+            eq(orderItems.status, 'PENDING'),
+          ),
+        )
+        .returning({ id: orderItems.id });
+      return rows.length > 0;
+    },
+    async countPending(orderId) {
+      const [row] = await db
+        .select({ value: count() })
+        .from(orderItems)
+        .where(
+          and(
+            eq(orderItems.orderId, orderId),
+            eq(orderItems.status, 'PENDING'),
+          ),
+        );
+      return Number(row?.value ?? 0);
+    },
+    async countActive(orderId) {
+      const [row] = await db
+        .select({ value: count() })
+        .from(orderItems)
+        .where(
+          and(
+            eq(orderItems.orderId, orderId),
+            inArray(orderItems.status, ['CONFIRMED', 'ADJUSTED']),
+          ),
+        );
+      return Number(row?.value ?? 0);
+    },
+  };
+
+  const shoppingListRepo: ShoppingListRepository = {
+    async listForOrder(orderId) {
+      const rows = await db
+        .select()
+        .from(shoppingListItems)
+        .where(eq(shoppingListItems.orderId, orderId))
+        .orderBy(asc(shoppingListItems.createdAt));
+      return rows.map(toShoppingRecord);
+    },
+    async findByIdInFamily(familyId, itemId) {
+      const [row] = await db
+        .select()
+        .from(shoppingListItems)
+        .where(
+          and(
+            eq(shoppingListItems.familyId, familyId),
+            eq(shoppingListItems.id, itemId),
+          ),
+        )
+        .limit(1);
+      return row ? toShoppingRecord(row) : null;
+    },
+    async deleteAutoForOrder(orderId) {
+      await db
+        .delete(shoppingListItems)
+        .where(
+          and(
+            eq(shoppingListItems.orderId, orderId),
+            eq(shoppingListItems.isManual, false),
+          ),
+        );
+    },
+    async createMany(rows) {
+      if (rows.length === 0) return [];
+      const inserted = await db
+        .insert(shoppingListItems)
+        .values(
+          rows.map((r) => ({
+            orderId: r.orderId,
+            familyId: r.familyId,
+            nameNormalized: r.nameNormalized,
+            displayText: r.displayText,
+            displayParts: r.displayParts,
+            totalAmount: r.totalAmount,
+            unit: r.unit,
+            unitGroup: r.unitGroup,
+            category: r.category,
+            isPantryStaple: r.isPantryStaple,
+            isManual: r.isManual,
+            sources: r.sources,
+            isBought: r.isBought ?? false,
+          })),
+        )
+        .returning();
+      return inserted.map(toShoppingRecord);
+    },
+    async setBought(familyId, orderId, itemId, isBought) {
+      const [row] = await db
+        .update(shoppingListItems)
+        .set({ isBought, updatedAt: now() })
+        .where(
+          and(
+            eq(shoppingListItems.familyId, familyId),
+            eq(shoppingListItems.orderId, orderId),
+            eq(shoppingListItems.id, itemId),
+          ),
+        )
+        .returning();
+      return row ? toShoppingRecord(row) : null;
+    },
+    async create(input) {
+      const [row] = await db
+        .insert(shoppingListItems)
+        .values({
+          orderId: input.orderId,
+          familyId: input.familyId,
+          nameNormalized: input.nameNormalized,
+          displayText: input.displayText,
+          displayParts: input.displayParts,
+          totalAmount: input.totalAmount,
+          unit: input.unit,
+          unitGroup: input.unitGroup,
+          category: input.category,
+          isPantryStaple: input.isPantryStaple,
+          isManual: input.isManual,
+          sources: input.sources,
+          isBought: input.isBought,
+        })
+        .returning();
+      if (!row) throw new Error('shopping_list_items.create 未返回行');
+      return toShoppingRecord(row);
     },
   };
 
@@ -644,10 +1339,42 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
     inviteCodes: inviteCodesRepo,
     deleteAudit: deleteAuditRepo,
     dishes: dishesRepo,
+    dishIngredients: dishIngredientsRepo,
+    cookingReviews: cookingReviewsRepo,
+    mealOrders: mealOrdersRepo,
+    orderItems: orderItemsRepo,
+    shoppingList: shoppingListRepo,
     async transaction<T>(fn: (tx: Repositories) => Promise<T>): Promise<T> {
       return db.transaction(async (tx) =>
         fn(createDrizzleRepositories(tx as unknown as DrizzleDb)),
       );
     },
   };
+}
+
+/** 把 PG 唯一键冲突（23505）映射为领域错误，供服务层回退处理。 */
+function mapUniqueViolation(err: unknown): unknown {
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === '23505'
+  ) {
+    const conflict = new Error('unique slot conflict') as Error & {
+      code: string;
+    };
+    conflict.name = 'UniqueSlotConflictError';
+    conflict.code = '23505';
+    return conflict;
+  }
+  return err;
+}
+
+export function isUniqueSlotConflict(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    ((err as { name?: unknown }).name === 'UniqueSlotConflictError' ||
+      (err as { code?: unknown }).code === '23505')
+  );
 }

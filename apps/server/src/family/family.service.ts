@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
   ERROR_CODES,
   type CreateInviteCodeRequest,
@@ -25,6 +25,7 @@ import {
   ChefContinuityService,
   type ContinuityOutcome,
 } from './chef-continuity.service';
+import type { RealtimeService } from '../realtime/realtime.service';
 
 /** 去混淆字符集：去掉 I/O/0/1，避免口头/手抄歧义。 */
 const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -44,6 +45,8 @@ export class FamilyService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly continuity: ChefContinuityService,
+    /** 可选实时广播：单测可不注入，成员变更事件因此变成 no-op。 */
+    @Optional() private readonly realtime?: RealtimeService,
   ) {}
 
   // ============ F1 创建家庭 ============
@@ -107,6 +110,11 @@ export class FamilyService {
       });
 
       const memberCount = await tx.familyMembers.countActive(invite.familyId);
+      const user = await tx.users.findById(input.userId);
+      this.realtime?.familyMemberChanged(invite.familyId, {
+        type: 'join',
+        userName: user?.nickname ?? '新成员',
+      });
       return {
         family: this.toFamily(family, membership.role, memberCount),
         role: membership.role,
@@ -181,6 +189,10 @@ export class FamilyService {
       (m) => m.membership.userId === input.targetUserId,
     );
     if (!target) throw new AppException(ERROR_CODES.FAMILY_NOT_MEMBER);
+    this.realtime?.familyMemberChanged(input.familyId, {
+      type: 'role',
+      userName: target.user.nickname,
+    });
     return toFamilyMember(target, family?.createdBy ?? null);
   }
 
@@ -189,7 +201,13 @@ export class FamilyService {
     familyId: string;
     targetUserId: string;
   }): Promise<ContinuityOutcome> {
-    return this.continuity.removeMember(input);
+    const target = await this.repos.users.findById(input.targetUserId);
+    const outcome = await this.continuity.removeMember(input);
+    this.realtime?.familyMemberChanged(input.familyId, {
+      type: 'leave',
+      userName: target?.nickname ?? '已注销用户',
+    });
+    return outcome;
   }
 
   // ============ F8 退出家庭 ============
@@ -197,7 +215,12 @@ export class FamilyService {
     familyId: string;
     userId: string;
   }): Promise<LeaveFamilyResponse> {
+    const leaver = await this.repos.users.findById(input.userId);
     const outcome = await this.continuity.leaveFamily(input);
+    this.realtime?.familyMemberChanged(input.familyId, {
+      type: 'leave',
+      userName: leaver?.nickname ?? '已注销用户',
+    });
     return {
       left: true,
       familyDormant: outcome.familyDormant,

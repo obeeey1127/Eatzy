@@ -17,6 +17,14 @@ import { AuthService } from '../auth/auth.service';
 import { ChefContinuityService } from '../family/chef-continuity.service';
 import { FamilyService } from '../family/family.service';
 import { AccountPurgeService } from '../auth/account-purge.service';
+import { IngredientMergeService } from '../ingredients/ingredient-merge.service';
+import { RealtimeService } from '../realtime/realtime.service';
+import {
+  NoopLoggingPushDispatcher,
+  PushDispatcherService,
+} from '../realtime/push-dispatcher.service';
+import { DishesService } from '../dishes/dishes.service';
+import { OrdersService } from '../orders/orders.service';
 
 export class FakeClock implements Clock {
   constructor(private current = new Date('2026-01-01T00:00:00.000Z')) {}
@@ -81,6 +89,10 @@ export interface TestHarness {
   continuity: ChefContinuityService;
   family: FamilyService;
   purge: AccountPurgeService;
+  realtime: RealtimeService;
+  merge: IngredientMergeService;
+  dishes: DishesService;
+  orders: OrdersService;
 }
 
 export function createHarness(overrides?: {
@@ -114,6 +126,11 @@ export function createHarness(overrides?: {
   );
   const family = new FamilyService(repos, config, clock, continuity);
   const purge = new AccountPurgeService(repos, config, clock, continuity);
+  const realtime = new RealtimeService();
+  const merge = new IngredientMergeService();
+  const push = new PushDispatcherService(new NoopLoggingPushDispatcher());
+  const dishes = new DishesService(repos, clock, merge, realtime);
+  const orders = new OrdersService(repos, clock, merge, realtime, push);
 
   return {
     repos,
@@ -127,6 +144,10 @@ export function createHarness(overrides?: {
     continuity,
     family,
     purge,
+    realtime,
+    merge,
+    dishes,
+    orders,
   };
 }
 
