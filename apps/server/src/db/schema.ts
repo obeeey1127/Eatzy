@@ -1,0 +1,438 @@
+import { sql } from 'drizzle-orm';
+import {
+  boolean,
+  check,
+  customType,
+  date,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  uuid,
+  varchar,
+} from 'drizzle-orm/pg-core';
+
+/**
+ * Eatzy · PostgreSQL 16 schema
+ *
+ * 与 docs/03-database-and-api.md §2 DDL 严格等价。
+ * 迁移 SQL 见 apps/server/drizzle/0000_init.sql（手写、可直接执行）。
+ */
+
+/** citext：大小写不敏感的文本列（应用层仍统一 trim + toLowerCase 双保险）。 */
+const citext = customType<{ data: string; driverData: string }>({
+  dataType() {
+    return 'citext';
+  },
+});
+
+const createdAt = () =>
+  timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
+const updatedAt = () =>
+  timestamp('updated_at', { withTimezone: true }).notNull().defaultNow();
+
+// ============ 枚举 ============
+export const userStatusEnum = pgEnum('user_status', ['active', 'deleted']);
+export const memberRoleEnum = pgEnum('member_role', ['CHEF', 'DINER']);
+export const memberStatusEnum = pgEnum('member_status', ['active', 'left']);
+export const dishStatusEnum = pgEnum('dish_status', ['CAN_COOK', 'WANT_TO_TRY']);
+export const dishCategoryEnum = pgEnum('dish_category', [
+  'MEAT',
+  'VEGETABLE',
+  'SOUP',
+  'STAPLE',
+  'DESSERT',
+  'OTHER',
+]);
+export const mealTypeEnum = pgEnum('meal_type', [
+  'BREAKFAST',
+  'LUNCH',
+  'DINNER',
+]);
+export const orderStatusEnum = pgEnum('order_status', [
+  'OPEN',
+  'LOCKED',
+  'APPROVED',
+  'COMPLETED',
+  'CANCELLED',
+]);
+export const itemStatusEnum = pgEnum('item_status', [
+  'PENDING',
+  'CONFIRMED',
+  'REJECTED',
+  'ADJUSTED',
+]);
+export const ingredientCategoryEnum = pgEnum('ingredient_cat', [
+  'MAIN',
+  'AUXILIARY',
+  'SEASONING',
+]);
+export const pushProviderEnum = pgEnum('push_provider', [
+  'APNS',
+  'XIAOMI',
+  'HUAWEI',
+  'OPPO',
+  'VIVO',
+  'JPUSH',
+]);
+
+// ============ 账号域 ============
+export const users = pgTable('users', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  email: citext('email').notNull().unique(),
+  nickname: text('nickname').notNull().default('新朋友'),
+  avatarUrl: text('avatar_url'),
+  status: userStatusEnum('status').notNull().default('active'),
+  deleteRequestedAt: timestamp('delete_requested_at', { withTimezone: true }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+export const credentials = pgTable('credentials', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  passwordHash: text('password_hash').notNull(),
+  failedAttempts: integer('failed_attempts').notNull().default(0),
+  lockedUntil: timestamp('locked_until', { withTimezone: true }),
+  updatedAt: updatedAt(),
+});
+
+export const externalIdentities = pgTable(
+  'external_identities',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    provider: text('provider').notNull(),
+    providerUserId: text('provider_user_id').notNull(),
+    rawProfile: jsonb('raw_profile'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('uq_extident_provider_user').on(t.provider, t.providerUserId),
+    index('idx_extident_user').on(t.userId),
+  ],
+);
+
+export const refreshTokens = pgTable(
+  'refresh_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    deviceName: text('device_name'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index('idx_refresh_user').on(t.userId)],
+);
+
+// ============ 家庭域 ============
+export const families = pgTable(
+  'families',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => users.id),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    check(
+      'families_name_length',
+      sql`char_length(${t.name}) BETWEEN 1 AND 30`,
+    ),
+  ],
+);
+
+export const familyMembers = pgTable(
+  'family_members',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    familyId: uuid('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    role: memberRoleEnum('role').notNull().default('DINER'),
+    status: memberStatusEnum('status').notNull().default('active'),
+    joinedAt: timestamp('joined_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    leftAt: timestamp('left_at', { withTimezone: true }),
+  },
+  (t) => [
+    unique('uq_family_member').on(t.familyId, t.userId),
+    index('idx_members_user')
+      .on(t.userId)
+      .where(sql`status = 'active'`),
+    index('idx_members_family')
+      .on(t.familyId)
+      .where(sql`status = 'active'`),
+  ],
+);
+
+export const inviteCodes = pgTable(
+  'invite_codes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    familyId: uuid('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    code: varchar('code', { length: 8 }).notNull().unique(),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => users.id),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    maxUses: integer('max_uses').notNull().default(20),
+    usedCount: integer('used_count').notNull().default(0),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index('idx_invite_family').on(t.familyId)],
+);
+
+// ============ 菜品域 ============
+export const dishes = pgTable(
+  'dishes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    familyId: uuid('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    coverUrl: text('cover_url'),
+    category: dishCategoryEnum('category').notNull().default('OTHER'),
+    status: dishStatusEnum('status').notNull().default('CAN_COOK'),
+    prepTimeMinutes: integer('prep_time_minutes'),
+    myNotes: text('my_notes'),
+    externalLinks: jsonb('external_links').notNull().default(sql`'[]'::jsonb`),
+    sourceType: text('source_type').notNull().default('MANUAL'),
+    successCookCount: integer('success_cook_count').notNull().default(0),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => users.id),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    check('dishes_name_length', sql`char_length(${t.name}) BETWEEN 1 AND 50`),
+    check(
+      'dishes_prep_time_range',
+      sql`${t.prepTimeMinutes} IS NULL OR ${t.prepTimeMinutes} BETWEEN 1 AND 600`,
+    ),
+    index('idx_dishes_family')
+      .on(t.familyId)
+      .where(sql`deleted_at IS NULL`),
+    index('idx_dishes_family_status')
+      .on(t.familyId, t.status)
+      .where(sql`deleted_at IS NULL`),
+    index('idx_dishes_family_cat')
+      .on(t.familyId, t.category)
+      .where(sql`deleted_at IS NULL`),
+  ],
+);
+
+export const dishIngredients = pgTable(
+  'dish_ingredients',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    dishId: uuid('dish_id')
+      .notNull()
+      .references(() => dishes.id, { onDelete: 'cascade' }),
+    nameNormalized: text('name_normalized').notNull(),
+    displayName: text('display_name').notNull(),
+    amount: numeric('amount', { precision: 10, scale: 3 }),
+    unit: text('unit'),
+    unitGroup: text('unit_group'),
+    category: ingredientCategoryEnum('category').notNull().default('MAIN'),
+    isPantryStaple: boolean('is_pantry_staple').notNull().default(false),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('idx_dish_ing_dish').on(t.dishId),
+    index('idx_dish_ing_name').on(t.nameNormalized),
+  ],
+);
+
+// ============ 点单域 ============
+export const mealOrders = pgTable(
+  'meal_orders',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    familyId: uuid('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    mealDate: date('meal_date').notNull(),
+    mealType: mealTypeEnum('meal_type').notNull(),
+    status: orderStatusEnum('status').notNull().default('OPEN'),
+    note: text('note'),
+    lockedBy: uuid('locked_by').references(() => users.id),
+    lockedAt: timestamp('locked_at', { withTimezone: true }),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    version: integer('version').notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    // 同一家庭同一餐次最多一张「活跃」订单（CANCELLED 除外）
+    uniqueIndex('uq_order_slot_active')
+      .on(t.familyId, t.mealDate, t.mealType)
+      .where(sql`status <> 'CANCELLED'`),
+    index('idx_orders_family_date').on(
+      t.familyId,
+      t.mealDate.desc(),
+    ),
+  ],
+);
+
+export const orderItems = pgTable(
+  'order_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    orderId: uuid('order_id')
+      .notNull()
+      .references(() => mealOrders.id, { onDelete: 'cascade' }),
+    familyId: uuid('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    requesterId: uuid('requester_id')
+      .notNull()
+      .references(() => users.id),
+    dishId: uuid('dish_id')
+      .notNull()
+      .references(() => dishes.id),
+    dishName: text('dish_name').notNull(),
+    quantity: integer('quantity').notNull().default(1),
+    remark: text('remark'),
+    status: itemStatusEnum('status').notNull().default('PENDING'),
+    rejectReason: text('reject_reason'),
+    adjustment: jsonb('adjustment'),
+    decidedBy: uuid('decided_by').references(() => users.id),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    check('order_items_quantity_range', sql`${t.quantity} BETWEEN 1 AND 20`),
+    index('idx_items_order').on(t.orderId),
+    index('idx_items_requester').on(t.requesterId, t.createdAt.desc()),
+  ],
+);
+
+// ============ 采购域 ============
+export const shoppingListItems = pgTable(
+  'shopping_list_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    orderId: uuid('order_id')
+      .notNull()
+      .references(() => mealOrders.id, { onDelete: 'cascade' }),
+    familyId: uuid('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    nameNormalized: text('name_normalized').notNull(),
+    displayText: text('display_text').notNull(),
+    displayParts: jsonb('display_parts').notNull().default(sql`'[]'::jsonb`),
+    totalAmount: numeric('total_amount', { precision: 12, scale: 3 }),
+    unit: text('unit'),
+    unitGroup: text('unit_group').notNull(),
+    category: ingredientCategoryEnum('category').notNull(),
+    isPantryStaple: boolean('is_pantry_staple').notNull().default(false),
+    isManual: boolean('is_manual').notNull().default(false),
+    sources: jsonb('sources').notNull().default(sql`'[]'::jsonb`),
+    isBought: boolean('is_bought').notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('idx_shop_order').on(t.orderId, t.category)],
+);
+
+// ============ 复盘域 ============
+export const cookingReviews = pgTable(
+  'cooking_reviews',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    familyId: uuid('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    dishId: uuid('dish_id')
+      .notNull()
+      .references(() => dishes.id, { onDelete: 'cascade' }),
+    orderId: uuid('order_id').references(() => mealOrders.id),
+    authorId: uuid('author_id')
+      .notNull()
+      .references(() => users.id),
+    content: text('content').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check(
+      'cooking_reviews_content_length',
+      sql`char_length(${t.content}) BETWEEN 1 AND 2000`,
+    ),
+    index('idx_reviews_dish').on(t.dishId, t.createdAt.desc()),
+  ],
+);
+
+// ============ 设备域 ============
+export const devicePushTokens = pgTable(
+  'device_push_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    deviceId: text('device_id').notNull(),
+    provider: pushProviderEnum('provider').notNull(),
+    token: text('token').notNull(),
+    platform: text('platform').notNull(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [unique('uq_push_user_device').on(t.userId, t.deviceId)],
+);
+
+// ============ 合规审计域 ============
+/** 注销审计：只记录时间/动作/原因码，不记录任何内容（§7.1）。 */
+export const deleteAuditLogs = pgTable(
+  'delete_audit_logs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id').notNull(),
+    action: text('action').notNull(),
+    reasonCode: text('reason_code'),
+    metadata: jsonb('metadata').notNull().default(sql`'{}'::jsonb`),
+    createdAt: createdAt(),
+  },
+  (t) => [index('idx_delete_audit_user').on(t.userId)],
+);
+
+// ============ 行类型导出（repository 层复用） ============
+export type UserRow = typeof users.$inferSelect;
+export type CredentialRow = typeof credentials.$inferSelect;
+export type ExternalIdentityRow = typeof externalIdentities.$inferSelect;
+export type RefreshTokenRow = typeof refreshTokens.$inferSelect;
+export type FamilyRow = typeof families.$inferSelect;
+export type FamilyMemberRow = typeof familyMembers.$inferSelect;
+export type InviteCodeRow = typeof inviteCodes.$inferSelect;
+export type DishRow = typeof dishes.$inferSelect;
+export type MealOrderRow = typeof mealOrders.$inferSelect;
+export type DeleteAuditLogRow = typeof deleteAuditLogs.$inferSelect;

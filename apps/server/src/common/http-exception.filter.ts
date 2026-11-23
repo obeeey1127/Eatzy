@@ -8,28 +8,13 @@ import {
 import {
   ApiErrorResponse,
   ERROR_CODES,
-  ERROR_HTTP_STATUS,
   ERROR_MESSAGES,
   ErrorCode,
 } from '@eatzy/shared';
 import type { Response } from 'express';
+import { AppException } from './app-exception';
 
-export class AppException extends HttpException {
-  readonly code: ErrorCode;
-  readonly details?: Record<string, unknown>;
-
-  constructor(
-    code: ErrorCode,
-    message?: string,
-    details?: Record<string, unknown>,
-  ) {
-    const resolvedMessage = message ?? ERROR_MESSAGES[code];
-    const status = ERROR_HTTP_STATUS[code] ?? HttpStatus.INTERNAL_SERVER_ERROR;
-    super({ code, message: resolvedMessage, details }, status);
-    this.code = code;
-    this.details = details;
-  }
-}
+export { AppException } from './app-exception';
 
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
