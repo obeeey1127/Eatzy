@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 160" width="200" height="160" role="img" aria-labelledby="emptyOrdersTitle emptyOrdersDesc" shape-rendering="geometricPrecision">
+  <title id="emptyOrdersTitle">暂无点单</title>
+  <desc id="emptyOrdersDesc">一只素盘与一卷垂挂的食单，食单上留有未写完的条目。</desc>
+
+  <!-- 米白地面衬底 -->
+  <ellipse cx="96" cy="136" rx="56" ry="6" fill="#EFE8D8" />
+
+  <!-- 素盘 -->
+  <circle cx="72" cy="100" r="38" fill="#FFFDF6" stroke="#1C1C26" stroke-width="2.4" />
+  <circle cx="72" cy="100" r="27" fill="none" stroke="#4A473F" stroke-width="1.8" opacity="0.3" />
+
+  <!-- 卷轴挂绳 -->
+  <circle cx="140" cy="31" r="3.2" fill="none" stroke="#4A473F" stroke-width="1.8" />
+  <line x1="140" y1="34" x2="140" y2="46" stroke="#4A473F" stroke-width="1.6" stroke-linecap="round" />
+
+  <!-- 卷轴上下轴 -->
+  <rect x="112" y="46" width="56" height="9" rx="4.5" fill="#EFE8D8" stroke="#4A473F" stroke-width="2" />
+  <rect x="112" y="113" width="56" height="9" rx="4.5" fill="#EFE8D8" stroke="#4A473F" stroke-width="2" />
+
+  <!-- 食单纸面 -->
+  <rect x="118" y="55" width="44" height="58" fill="#FFFDF6" stroke="#4A473F" stroke-width="2" stroke-linejoin="round" />
+
+  <!-- 未写完的条目 -->
+  <g stroke="#4A473F" stroke-width="2.2" stroke-linecap="round" opacity="0.45">
+    <line x1="126" y1="68" x2="154" y2="68" />
+    <line x1="126" y1="77" x2="154" y2="77" />
+    <line x1="126" y1="86" x2="148" y2="86" />
+  </g>
+  <!-- 朱砂落笔处 -->
+  <line x1="126" y1="100" x2="140" y2="100" stroke="#B93B26" stroke-width="2.6" stroke-linecap="round" />
+  <circle cx="147" cy="100" r="1.9" fill="#B93B26" />
+</svg>

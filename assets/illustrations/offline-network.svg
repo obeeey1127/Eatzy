@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 160" width="200" height="160" role="img" aria-labelledby="offlineNetworkTitle offlineNetworkDesc" shape-rendering="geometricPrecision">
+  <title id="offlineNetworkTitle">网络离线</title>
+  <desc id="offlineNetworkDesc">一盏茶与断续的云纹，云与云之间断开，缺口处落着一颗朱砂点。</desc>
+
+  <!-- 米白地面衬底 -->
+  <ellipse cx="100" cy="140" rx="48" ry="5.5" fill="#EFE8D8" />
+
+  <!-- 茶托 -->
+  <ellipse cx="100" cy="127" rx="44" ry="8" fill="#FFFDF6" stroke="#4A473F" stroke-width="2" />
+
+  <!-- 茶盏身 -->
+  <path d="M 76 100 C 78 118 86 125 100 125 C 114 125 122 118 124 100 Z" fill="#FFFDF6" stroke="#1C1C26" stroke-width="2.4" stroke-linejoin="round" />
+  <!-- 盏沿 -->
+  <ellipse cx="100" cy="100" rx="24" ry="5.5" fill="#FFFDF6" stroke="#1C1C26" stroke-width="2.4" />
+  <!-- 茶汤 -->
+  <ellipse cx="100" cy="100" rx="18" ry="4" fill="#EFE8D8" stroke="#4A473F" stroke-width="1.5" opacity="0.45" />
+
+  <!-- 茶气 -->
+  <g fill="none" stroke="#4A473F" stroke-width="1.8" stroke-linecap="round" opacity="0.25">
+    <path d="M 91 93 C 88 89 93 86 91 83" />
+    <path d="M 109 93 C 106 89 111 86 109 83" />
+  </g>
+
+  <!-- 云纹：左段 -->
+  <path d="M 34 78 C 27 78 22 73 24 67 C 25.5 62 30 59.5 35 60.5 C 36 53 43 48 50 51 C 55 44.5 65 45.5 68 53 C 76 51 82 57 80 64 C 86 65.5 87.5 72 83 75.5 C 81 77 79 78 76.5 78" fill="none" stroke="#4A473F" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- 云纹：右段（更小，与左段之间留出断口） -->
+  <path d="M 96 78 C 91 78 88 74 90 69.5 C 91.5 66 95 64.5 98 65.2 C 99.5 60 105 57 110 59.5 C 114 55.5 121 57 122.5 62 C 128.5 62.5 131 68 128 72 C 126.5 75 123.5 76.5 120.5 76.5" fill="none" stroke="#4A473F" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- 断续信号线 -->
+  <g stroke="#4A473F" stroke-width="2" stroke-linecap="round" opacity="0.35" stroke-dasharray="7 6">
+    <line x1="30" y1="86" x2="74" y2="86" />
+    <line x1="96" y1="86" x2="170" y2="86" />
+  </g>
+
+  <!-- 断口处的朱砂点 -->
+  <circle cx="85" cy="86" r="3.5" fill="#B93B26" />
+</svg>

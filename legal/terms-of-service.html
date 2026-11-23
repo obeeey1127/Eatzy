@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#F6F0E2">
+<title>易吃（Eatzy）用户服务协议</title>
+<meta name="description" content="易吃（Eatzy）用户服务协议：服务内容、账号与家庭规则、用户上传内容与第三方链接、服务变更与终止、知识产权与法律适用。">
+<style>
+  :root{
+    --bg:#F6F0E2;
+    --card:#FFFDF6;
+    --sunken:#EFE8D8;
+    --ink:#1C1C26;
+    --ink-soft:#4A473F;
+    --ink-muted:#8C857A;
+    --cinnabar:#B93B26;
+    --cinnabar-wash:#F7E6E0;
+    --line:#E9E1D2;
+    --moss:#5F7E5A;
+    --radius:14px;
+    --font-serif:"Songti SC","Noto Serif SC","Source Han Serif SC","SimSun",serif;
+    --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Source Han Sans SC","Noto Sans CJK SC",sans-serif;
+    --font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *,*::before,*::after{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--ink);
+    font:400 16px/1.85 var(--font-sans);
+    -webkit-font-smoothing:antialiased;
+    text-rendering:optimizeLegibility;
+  }
+  @media (prefers-reduced-motion:reduce){ html{scroll-behavior:auto} }
+  a{color:var(--cinnabar);text-decoration:none;border-bottom:1px solid rgba(185,59,38,.3)}
+  a:hover{border-bottom-color:var(--cinnabar)}
+  :focus-visible{outline:2px solid var(--cinnabar);outline-offset:3px;border-radius:4px}
+  .skip{position:absolute;left:-9999px;top:0}
+  .skip:focus{left:16px;top:12px;z-index:60;background:var(--card);padding:8px 14px;border-radius:8px;border:1px solid var(--line)}
+
+  /* 顶栏 */
+  .topbar{position:sticky;top:0;z-index:20;background:rgba(246,240,226,.94);border-bottom:1px solid var(--line);-webkit-backdrop-filter:saturate(1.2) blur(8px);backdrop-filter:saturate(1.2) blur(8px)}
+  .topbar__inner{max-width:1080px;margin:0 auto;padding:11px 20px;display:flex;align-items:center;gap:12px}
+  .brand{display:inline-flex;align-items:center;gap:9px;font-family:var(--font-serif);font-weight:600;font-size:17px;letter-spacing:.06em;color:var(--ink);border:0}
+  .brand svg{display:block;flex:none}
+  .brand em{font-style:normal;font-size:11px;letter-spacing:.16em;color:var(--ink-muted);font-family:var(--font-sans);font-weight:400;text-transform:uppercase}
+  .topbar__nav{margin-left:auto;display:flex;gap:18px;font-size:13.5px}
+  .topbar__nav a{border:0;color:var(--ink-soft);padding:2px 0}
+  .topbar__nav a[aria-current="page"]{color:var(--cinnabar);border-bottom:2px solid var(--cinnabar)}
+
+  /* 布局 */
+  .shell{max-width:1080px;margin:0 auto;padding:0 20px 64px;display:grid;grid-template-columns:1fr;gap:0}
+  .toc{display:none}
+  .toc__list{list-style:none;margin:0;padding:0;font-size:13.5px;line-height:2.05}
+  .toc__list a{display:block;color:var(--ink-soft);border:0;padding:1px 0}
+  .toc__list a:hover{color:var(--cinnabar)}
+  .toc__list span{display:inline-block;min-width:1.9em;padding-right:.32em;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+  /* 移动端目录：默认收起，点开再看 */
+  .toc-m{display:block;border-bottom:1px solid var(--line);padding:14px 0}
+  .toc-m>summary{cursor:pointer;font-size:14px;color:var(--ink-soft);list-style:none;display:flex;align-items:center;gap:8px}
+  .toc-m>summary::-webkit-details-marker{display:none}
+  .toc-m>summary::after{content:"展开";margin-left:auto;font-size:12px;color:var(--ink-muted)}
+  .toc-m[open]>summary::after{content:"收起"}
+  .toc-m .toc__list{margin-top:10px}
+
+  .doc{padding-top:34px;min-width:0}
+  .hero{padding-bottom:26px;border-bottom:1px solid var(--line);margin-bottom:8px}
+  .eyebrow{font-size:11.5px;letter-spacing:.2em;color:var(--cinnabar);margin:0 0 14px;text-transform:uppercase}
+  h1{font-family:var(--font-serif);font-weight:600;font-size:clamp(25px,5.4vw,35px);line-height:1.35;margin:0 0 14px;letter-spacing:.01em}
+  .meta{font-size:13px;color:var(--ink-muted);display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 0 20px}
+  .meta b{font-weight:500;color:var(--ink-soft)}
+  .lede{font-size:15.5px;color:var(--ink-soft);max-width:38rem;margin:0}
+
+  section{scroll-margin-top:80px}
+  h2{font-family:var(--font-serif);font-size:20px;font-weight:600;line-height:1.55;margin:42px 0 14px;padding-left:13px;position:relative;letter-spacing:.01em}
+  h2::before{content:"";position:absolute;left:0;top:.4em;width:3px;height:1.05em;background:var(--cinnabar);border-radius:2px}
+  h3{font-size:15.5px;font-weight:600;margin:26px 0 8px;color:var(--ink)}
+  p{margin:0 0 14px;text-wrap:pretty}
+  ul,ol{margin:0 0 16px;padding-left:1.35em}
+  li{margin:7px 0;text-wrap:pretty}
+  ul>li::marker{color:var(--cinnabar)}
+  ol>li::marker{color:var(--cinnabar);font-variant-numeric:tabular-nums}
+  strong{font-weight:600}
+
+  .callout{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--cinnabar);border-radius:12px;padding:15px 17px;margin:20px 0 24px;font-size:14.5px;color:var(--ink-soft)}
+  .callout--wash{background:var(--cinnabar-wash);border-color:rgba(185,59,38,.22);border-left-color:var(--cinnabar)}
+  .callout--moss{background:#EDF1EA;border-color:rgba(95,126,90,.25);border-left-color:var(--moss)}
+  .callout__title{font-weight:600;color:var(--ink);margin:0 0 6px;font-size:14.5px}
+  .callout p:last-child,.callout ul:last-child,.callout ol:last-child{margin-bottom:0}
+
+  .table-wrap{margin:16px 0 22px;border:1px solid var(--line);border-radius:12px;overflow-x:auto;background:var(--card);-webkit-overflow-scrolling:touch}
+  table{border-collapse:collapse;width:100%;min-width:540px;font-size:14px;line-height:1.7}
+  th,td{text-align:left;padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{background:var(--sunken);font-weight:600;font-size:13px;color:var(--ink-soft);white-space:nowrap}
+  tr:last-child td{border-bottom:0}
+  td code{white-space:nowrap}
+
+  code{font-family:var(--font-mono);font-size:.88em;background:var(--sunken);padding:1px 5px;border-radius:4px;color:var(--ink)}
+  .ph{font-family:var(--font-mono);font-size:.88em;color:var(--cinnabar);background:var(--cinnabar-wash);border-bottom:1px dashed var(--cinnabar);border-radius:4px;padding:1px 5px;white-space:nowrap}
+  .path{display:inline-block;background:var(--sunken);border-radius:6px;padding:1px 8px;font-size:.93em;color:var(--ink);white-space:nowrap}
+  .tag{display:inline-block;font-size:11.5px;line-height:1.7;padding:0 7px;border-radius:20px;border:1px solid var(--line);color:var(--ink-soft);background:var(--card)}
+  .tag--must{color:var(--cinnabar);border-color:rgba(185,59,38,.35);background:var(--cinnabar-wash)}
+
+  .foot{border-top:1px solid var(--line);padding:26px 0 56px;font-size:12.5px;color:var(--ink-muted);line-height:1.9}
+  .foot__inner{max-width:1080px;margin:0 auto;padding:0 20px}
+  .foot__row{display:flex;flex-wrap:wrap;gap:6px 22px;align-items:baseline;margin-bottom:8px}
+  .foot a{color:var(--ink-soft);border:0}
+  .foot a:hover{color:var(--cinnabar)}
+  .seal-line{font-family:var(--font-serif);color:var(--ink-soft);letter-spacing:.04em}
+
+  @media (min-width:960px){
+    .shell{grid-template-columns:206px minmax(0,1fr);gap:56px;padding-top:10px}
+    .toc{display:block;position:sticky;top:76px;align-self:start;border-right:1px solid var(--line);padding:8px 20px 8px 0;max-height:calc(100vh - 100px);overflow:auto}
+    .toc-m{display:none}
+    .doc{padding-top:28px}
+    .hero{padding-bottom:30px}
+  }
+  /* 窄屏：表格转为卡片，逐项带字段名，避免横向滚动 */
+  @media (max-width:640px){
+    .table-wrap{border:0;background:transparent;overflow:visible;margin:14px 0 20px}
+    table{display:block;min-width:0}
+    thead{display:none}
+    tbody{display:block}
+    tr{display:block;background:var(--card);border:1px solid var(--line);border-radius:12px;margin:0 0 10px;overflow:hidden}
+    td{display:block;border-bottom:1px solid var(--line);padding:10px 14px}
+    tr td:last-child{border-bottom:0}
+    td::before{content:attr(data-label);display:block;font-size:11.5px;letter-spacing:.04em;color:var(--ink-muted);margin-bottom:1px}
+    td:first-child{background:var(--sunken);font-weight:600;padding:9px 14px}
+    td:first-child::before{display:none}
+    td code,td .path{white-space:normal}
+  }
+  @media (max-width:520px){
+    body{font-size:15.5px}
+    .topbar__inner{padding:10px 16px}
+    .shell,.foot__inner{padding-left:16px;padding-right:16px}
+    .brand em{display:none}
+    .topbar__nav{gap:14px;font-size:13px}
+    h2{font-size:18.5px;margin-top:36px}
+  }
+  @media print{
+    .topbar,.toc,.skip{display:none}
+    body{background:#fff;color:#000;font-size:11pt}
+    .shell{display:block;padding:0}
+    a{color:#000;border:0}
+    .callout,.table-wrap{break-inside:avoid}
+    h2{break-after:avoid}
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+
+<header class="topbar">
+  <div class="topbar__inner">
+    <a class="brand" href="./privacy-policy.html">
+      <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
+        <rect x="1" y="1" width="20" height="20" rx="4" fill="#B93B26"/>
+        <rect x="5.6" y="5.6" width="10.8" height="10.8" rx="1.2" fill="none" stroke="#FFFDF6" stroke-width="1.6"/>
+      </svg>
+      易吃 <em>Eatzy</em>
+    </a>
+    <nav class="topbar__nav" aria-label="文档切换">
+      <a href="./privacy-policy.html">隐私政策</a>
+      <a href="./terms-of-service.html" aria-current="page">用户协议</a>
+    </nav>
+  </div>
+</header>
+
+<main class="shell" id="main">
+  <nav class="toc" aria-label="目录">
+    <ol class="toc__list">
+      <li><a href="#s1"><span>一</span>协议的订立与接受</a></li>
+      <li><a href="#s2"><span>二</span>服务内容说明</a></li>
+      <li><a href="#s3"><span>三</span>账号注册与安全</a></li>
+      <li><a href="#s4"><span>四</span>家庭与成员规则</a></li>
+      <li><a href="#s5"><span>五</span>用户内容与授权</a></li>
+      <li><a href="#s6"><span>六</span>第三方链接与内容</a></li>
+      <li><a href="#s7"><span>七</span>使用规范</a></li>
+      <li><a href="#s8"><span>八</span>服务变更与终止</a></li>
+      <li><a href="#s9"><span>九</span>知识产权</a></li>
+      <li><a href="#s10"><span>十</span>免责与责任限制</a></li>
+      <li><a href="#s11"><span>十一</span>协议修改</a></li>
+      <li><a href="#s12"><span>十二</span>法律适用与争议解决</a></li>
+      <li><a href="#s13"><span>十三</span>联系我们</a></li>
+    </ol>
+  </nav>
+  <details class="toc-m">
+    <summary>目录</summary>
+    <ol class="toc__list">
+      <li><a href="#s1"><span>一</span>协议的订立与接受</a></li>
+      <li><a href="#s2"><span>二</span>服务内容说明</a></li>
+      <li><a href="#s3"><span>三</span>账号注册与安全</a></li>
+      <li><a href="#s4"><span>四</span>家庭与成员规则</a></li>
+      <li><a href="#s5"><span>五</span>用户内容与授权</a></li>
+      <li><a href="#s6"><span>六</span>第三方链接与内容</a></li>
+      <li><a href="#s7"><span>七</span>使用规范</a></li>
+      <li><a href="#s8"><span>八</span>服务变更与终止</a></li>
+      <li><a href="#s9"><span>九</span>知识产权</a></li>
+      <li><a href="#s10"><span>十</span>免责与责任限制</a></li>
+      <li><a href="#s11"><span>十一</span>协议修改</a></li>
+      <li><a href="#s12"><span>十二</span>法律适用与争议解决</a></li>
+      <li><a href="#s13"><span>十三</span>联系我们</a></li>
+    </ol>
+  </details>
+
+  <article class="doc">
+    <div class="hero">
+      <p class="eyebrow">Eatzy · 合规文档</p>
+      <h1>易吃（Eatzy）用户服务协议</h1>
+      <p class="meta">
+        <span>版本 <b>v1.0</b></span>
+        <span>生效日期 <b>2026 年 11 月 23 日</b></span>
+        <span>最近更新 <b>2026 年 11 月 23 日</b></span>
+        <span>适用版本 <b>iOS / Android 全部版本</b></span>
+      </p>
+      <p class="lede">这份协议约定你与易吃之间的权利义务。请在使用前完整阅读，尤其是关于用户内容、第三方链接与责任限制的条款。</p>
+    </div>
+
+    <div class="callout callout--wash">
+      <p class="callout__title">三句话读完</p>
+      <ul>
+        <li>易吃是<strong>家庭自用</strong>的点单与备菜工具，不是外卖平台：不提供商家、支付、配送、评价服务。</li>
+        <li>你上传的菜品照片、配方与心得<strong>仍然属于你</strong>，我们只在提供服务所必需的范围内展示给同一家庭的成员。</li>
+        <li>App 里跳转的 B 站、小红书、下厨房等教学链接属于第三方，内容与版权由原平台与作者负责。</li>
+      </ul>
+    </div>
+
+    <section id="s1">
+      <h2>一、协议的订立与接受</h2>
+      <p>本协议是你与易吃（Eatzy，以下称「我们」）之间关于使用易吃移动应用及相关服务的约定。运营者为易吃的个人开发者。</p>
+      <p>你下载、安装、注册或以任何方式使用易吃，即表示你已阅读、理解并同意本协议全部内容。若你不同意其中任何条款，请停止使用并卸载本 App。</p>
+      <p>你使用易吃的前提是具备与你行为相适应的民事行为能力。未满 14 周岁的未成年人应在监护人陪同下使用，并由监护人同意本协议与<a href="./privacy-policy.html">《隐私政策》</a>。</p>
+      <p>本协议与《隐私政策》共同构成完整约定；两者不一致时，就个人信息保护事项以《隐私政策》为准，其余事项以本协议为准。</p>
+    </section>
+
+    <section id="s2">
+      <h2>二、服务内容说明</h2>
+      <p>易吃为家庭内部协作提供以下功能：</p>
+      <ul>
+        <li><strong>家庭点单</strong>：食客浏览家庭菜单、加购、填写口味备注、按餐次提交点单，或使用「盲盒 / 帮我选」随机配餐。</li>
+        <li><strong>大厨审批</strong>：大厨查看拼单汇总，逐菜同意、驳回（需填理由）或微调，处理后锁单开火。</li>
+        <li><strong>菜谱管理</strong>：维护菜品、结构化配料表、做法心得与外部教学链接。</li>
+        <li><strong>买菜清单</strong>：由已确认点单自动合并生成，按主料 / 辅料 / 佐料分类，支持勾选与手动增补。</li>
+        <li><strong>烹饪与复盘</strong>：厨房模式大字号视图、历史踩坑记录置顶、完成后记录心得。</li>
+      </ul>
+
+      <div class="callout">
+        <p class="callout__title">服务边界</p>
+        <p>易吃<strong>不是</strong>餐饮外卖平台，也<strong>不是</strong>菜谱社区。我们不提供餐饮制作、配送、在线支付、商家入驻、用户评价或公开内容发布服务；App 内不存在任何真实货币交易。食材采购、烹饪操作与食品安全由家庭成员自行负责。</p>
+      </div>
+
+      <p>易吃目前处于家庭内测与持续迭代阶段，功能可能随版本调整。我们会在合理范围内提前告知重大变化。</p>
+    </section>
+
+    <section id="s3">
+      <h2>三、账号注册与安全</h2>
+      <ul>
+        <li>你可以使用邮箱与密码注册，iOS 用户也可使用 Sign in with Apple 登录。</li>
+        <li>你应提供真实、可用的邮箱，以便找回密码与接收注销回执。昵称与头像可自由设置，无需使用真实姓名。</li>
+        <li>账号仅限你本人使用，不得出借、转让或出售。因你保管不善导致的账号被盗用，责任由你承担；发现异常请立即修改密码并联系我们。</li>
+        <li>一个账号可加入多个家庭（例如自己的小家与父母家），并在家庭之间切换。</li>
+        <li>你可以随时在 <span class="path">我的 → 账号设置 → 注销账号</span> 注销账号。注销规则、30 天冷静期与数据处理方式详见《隐私政策》第九条。</li>
+      </ul>
+    </section>
+
+    <section id="s4">
+      <h2>四、家庭与成员规则</h2>
+      <p>家庭是易吃的数据边界与权限单位。为保障家庭协作正常运转，请遵守以下规则：</p>
+      <ul>
+        <li><strong>角色</strong>：家庭内分为大厨（CHEF）与食客（DINER）。大厨可维护菜库、审批点单、生成买菜清单；食客可浏览菜单与点单。同一用户可同时具备两种角色。</li>
+        <li><strong>邀请</strong>：通过邀请码加入家庭，邀请码有效期为 30 天，可由大厨重置。请勿将邀请码公开发布到家庭之外的公开渠道。</li>
+        <li><strong>成员管理</strong>：大厨可调整成员角色或移除成员。被移除的成员将立即失去该家庭的数据访问权，其历史点单仍保留在家庭记录中。</li>
+        <li><strong>最后一位大厨</strong>：家庭中至少需保留一位大厨。若操作会导致家庭没有大厨，系统会拒绝该操作并提示先升级其他成员，以避免家庭失去管理者。</li>
+        <li><strong>创建者退出</strong>：家庭创建者退出或注销时，管理权自动移交给最早加入的活跃大厨（或最早加入的成员），并向全体成员通知。</li>
+        <li><strong>家庭空置</strong>：家庭内已无活跃成员时，家庭进入休眠状态，数据保留 90 天后自动清理。</li>
+        <li><strong>行为责任</strong>：家庭成员在家庭内的点单、备注、菜品与心得由发布者本人负责。家庭管理员（大厨）对成员的行为负有合理管理义务。</li>
+      </ul>
+    </section>
+
+    <section id="s5">
+      <h2>五、用户内容与授权</h2>
+      <h3>内容归属</h3>
+      <p>你通过易吃上传或创建的菜品照片、菜品名称、配料表、做法心得、口味备注、复盘记录（以下统称「用户内容」）的<strong>知识产权归你所有</strong>。我们不主张任何所有权。</p>
+
+      <h3>你授予我们的许可</h3>
+      <p>为向你提供并维护服务，你授予我们一项<strong>非独占、免费、可撤销、严格限域</strong>的使用许可，范围仅包括：</p>
+      <ul>
+        <li>在你所在的家庭内存储、展示、同步你的用户内容；</li>
+        <li>为节省流量对图片进行压缩与生成缩略图；</li>
+        <li>为故障排查与数据恢复进行必要的备份。</li>
+      </ul>
+      <p>该许可<strong>不包含</strong>：向其他家庭或公众展示、用于广告或营销、用于训练机器学习模型、向第三方转授权。你删除内容或注销账号后，该许可即终止（已匿名化的历史记录除外，见《隐私政策》第九条）。</p>
+
+      <h3>你的承诺</h3>
+      <ul>
+        <li>你拥有上传内容所需的全部权利，或已获得权利人授权。</li>
+        <li>上传内容不侵犯他人的著作权、肖像权、名誉权、隐私权或其他合法权益。</li>
+        <li>上传的照片中若出现他人（尤其是未成年人），你已取得对方或监护人的同意。</li>
+        <li>不上传违法、暴力、色情、赌博、诈骗、侵害他人权益或与家庭饮食无关的营销内容。</li>
+      </ul>
+      <p>若你违反上述承诺导致我们被第三方索赔，你应承担相应责任并赔偿我们的损失。</p>
+
+      <h3>内容管理</h3>
+      <p>我们原则上不主动审查家庭内的用户内容。但当我们收到有效投诉、司法机关或主管部门的要求，或发现明显违法内容时，有权删除相关内容、限制功能或终止账号，并保留依法报告的权利。</p>
+    </section>
+
+    <section id="s6">
+      <h2>六、第三方链接与内容</h2>
+      <p>易吃允许大厨在菜品中保存外部教学链接（如 B 站、小红书、下厨房、抖音等），也允许你点击这些链接跳转查看。请注意：</p>
+      <ul>
+        <li>这些链接指向<strong>第三方平台</strong>，由系统浏览器打开，易吃不内嵌其页面、不代理其内容。</li>
+        <li>第三方内容的准确性、完整性、合法性、安全性及其中的广告，由该平台与内容作者负责，我们<strong>不作任何担保</strong>。</li>
+        <li>第三方内容的知识产权归原作者或平台所有。请勿以易吃为工具批量抓取、转载或商用他人内容。</li>
+        <li>链接可能因第三方删除、下架或改版而失效，这不构成易吃的服务缺陷。</li>
+        <li>你应遵守所访问第三方平台的用户协议与社区规范；你在第三方平台的行为与易吃无关。</li>
+      </ul>
+      <p>若你认为某条链接侵犯了你的权益，可通过第十三条的邮箱通知我们，我们会核实后移除。</p>
+    </section>
+
+    <section id="s7">
+      <h2>七、使用规范</h2>
+      <p>使用易吃时，你不得：</p>
+      <ul>
+        <li>发布或传播违反法律法规、公序良俗的内容；</li>
+        <li>侵犯他人的知识产权、肖像权、名誉权、隐私权或个人信息权益；</li>
+        <li>使用爬虫、脚本或其他自动化手段批量抓取数据，或对服务进行压力测试、拒绝服务攻击；</li>
+        <li>尝试绕过家庭数据隔离、越权访问其他家庭的数据，或破解、反编译、篡改 App 与服务器；</li>
+        <li>冒充他人身份、伪造邀请码，或以欺骗方式加入他人家庭；</li>
+        <li>将易吃用于商业经营、对外提供点单服务或其他超出家庭自用范围的目的；</li>
+        <li>以任何方式干扰服务的正常运行，或将账号出借、转让、出售给他人。</li>
+      </ul>
+      <p>违反上述规范的，我们有权视情节采取警告、删除内容、限制功能、暂停或终止账号等措施；涉嫌违法犯罪的，将依法向主管部门报告。</p>
+    </section>
+
+    <section id="s8">
+      <h2>八、服务变更、中断与终止</h2>
+      <h3>服务变更</h3>
+      <p>易吃处于持续迭代阶段，我们可能新增、调整或下线部分功能。涉及核心功能（点单、审批、菜库、买菜清单）的重大变更，我们会通过 App 内公告提前告知。</p>
+
+      <h3>服务中断</h3>
+      <p>以下情形可能导致服务暂时中断，我们将在合理范围内尽快恢复：</p>
+      <ul>
+        <li>系统维护、升级、迁移（通常会提前公告）；</li>
+        <li>服务器故障、网络运营商线路问题；</li>
+        <li>不可抗力，包括自然灾害、电力中断、政策调整、黑客攻击等；</li>
+        <li>你所在设备的网络环境异常，或系统权限被关闭。</li>
+      </ul>
+      <p>易吃为个人开发者运营的免费家庭工具，<strong>不承诺 7×24 小时无中断运行，也不提供商业级 SLA 保障</strong>。请勿将易吃作为唯一的菜谱或采购记录载体，重要内容建议自行另存。</p>
+
+      <h3>服务终止</h3>
+      <ul>
+        <li>你可以随时停止使用并卸载易吃，或注销账号。</li>
+        <li>若我们决定停止运营易吃，会至少提前 30 天在 App 内公告，并为你提供数据导出或注销的通道。</li>
+        <li>账号被终止后，你对该账号的访问权立即失效；已匿名化的历史记录按《隐私政策》处理。</li>
+      </ul>
+    </section>
+
+    <section id="s9">
+      <h2>九、知识产权</h2>
+      <ul>
+        <li>易吃的名称、标识、「易吃」字体设计、界面设计、图标、插画、文案、程序代码及其相关知识产权，归我们或相应权利人所有。</li>
+        <li>未经书面许可，你不得复制、修改、分发、出租、出售易吃的任何部分，或基于其创作衍生作品。</li>
+        <li>你通过易吃上传的用户内容，权利归你所有，授权范围见第五条。</li>
+        <li>本协议未明确授予的权利，均由我们保留。</li>
+      </ul>
+    </section>
+
+    <section id="s10">
+      <h2>十、免责与责任限制</h2>
+      <div class="callout callout--moss">
+        <p class="callout__title">关于食品安全</p>
+        <p>易吃只负责记录与传递信息，<strong>不参与食材采购与烹饪过程</strong>。食材新鲜度、生熟处理、火候与过敏原判断，请由实际操作的大厨负责。若家庭成员有食物过敏史，请在点单备注与菜品配料中明确标注。</p>
+      </div>
+      <ul>
+        <li>我们按「现状」提供服务，不对功能的绝对不中断、无差错作出保证。</li>
+        <li>因你自身操作不当（如误删菜品、错误设置权限、泄露密码）造成的损失，由你自行承担。</li>
+        <li>因第三方平台（Apple 登录与推送、云服务商、电信运营商）故障导致的服务异常，我们在能力范围内协助排查，但不承担由此产生的间接损失。</li>
+        <li>因不可抗力导致的服务中断或数据延迟，我们不承担违约责任，但会尽力减少影响并恢复服务。</li>
+        <li>在法律允许的最大范围内，我们对因使用或无法使用易吃而产生的间接损失、利润损失、数据损失不承担赔偿责任；法律另有强制性规定的除外。</li>
+        <li>本条不排除或限制依法不能排除或限制的责任，包括因故意或重大过失造成的人身损害责任。</li>
+      </ul>
+    </section>
+
+    <section id="s11">
+      <h2>十一、协议修改</h2>
+      <ul>
+        <li>我们可能因功能迭代或法规变化修订本协议，修订后会更新文首的版本号与生效日期。</li>
+        <li>涉及<strong>用户权利义务实质变化</strong>的修订，我们会通过 App 内弹窗或公告提前告知，并重新征得你的同意。</li>
+        <li>修订生效后你继续使用易吃，即视为接受修订内容；如不同意，你可以停止使用并注销账号。</li>
+        <li>历史版本可通过第十三条的邮箱索取。</li>
+      </ul>
+    </section>
+
+    <section id="s12">
+      <h2>十二、法律适用与争议解决</h2>
+      <ul>
+        <li>本协议的订立、效力、解释、履行与争议解决，均适用<strong>中华人民共和国法律</strong>（为本协议之目的，不含香港特别行政区、澳门特别行政区与台湾地区法律）。</li>
+        <li>因本协议产生的争议，双方应首先友好协商解决；协商不成的，任何一方可向<strong>被告住所地或运营者所在地有管辖权的人民法院</strong>提起诉讼。</li>
+        <li>本协议任一条款被认定为无效或不可执行的，不影响其余条款的效力。</li>
+      </ul>
+    </section>
+
+    <section id="s13">
+      <h2>十三、联系我们</h2>
+      <p>对本协议有疑问、意见或投诉，或需要行使第五条中的权利，请联系我们：</p>
+      <ul>
+        <li>客服与协议事务邮箱：<span class="ph">support@example.com</span></li>
+        <li>我们会在 <strong>15 个工作日</strong>内答复。</li>
+      </ul>
+      <div class="callout">
+        <p class="callout__title">替换处说明（发布前请删除本框）</p>
+        <p><code>support@example.com</code> 为占位邮箱，正式发布前必须替换为真实可用、能长期接收邮件的地址，并与 App 内 <span class="path">我的 → 关于易吃</span> 及《隐私政策》保持一致。</p>
+      </div>
+      <p>个人信息保护相关事项，请优先参阅<a href="./privacy-policy.html">《易吃（Eatzy）隐私政策》</a>。</p>
+    </section>
+  </article>
+</main>
+
+<footer class="foot">
+  <div class="foot__inner">
+    <div class="foot__row">
+      <span class="seal-line">易吃 · Eatzy</span>
+      <a href="./privacy-policy.html">隐私政策</a>
+      <a href="./terms-of-service.html">用户协议</a>
+      <a href="#main">回到顶部</a>
+    </div>
+    <div class="foot__row">
+      <span>ICP 备案号：<span class="ph">待备案通过后回填</span></span>
+      <span>App 备案号：<span class="ph">待备案通过后回填</span></span>
+    </div>
+    <div class="foot__row">
+      <span>版本 v1.0 · 2026 年 11 月 23 日生效</span>
+      <span>© 2026 易吃（Eatzy）</span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 160" width="200" height="160" role="img" aria-labelledby="blindboxHeroTitle blindboxHeroDesc" shape-rendering="geometricPrecision">
+  <title id="blindboxHeroTitle">帮我选（盲盒）</title>
+  <desc id="blindboxHeroDesc">一只竹制食签筒，几支竹签探出筒口，最高的那支系着写有「吃」字的朱砂签。</desc>
+
+  <!-- 米白地面衬底 -->
+  <ellipse cx="100" cy="142" rx="46" ry="5.5" fill="#EFE8D8" />
+
+  <!-- 竹签（先画，筒身会遮住下半截） -->
+  <line x1="84" y1="88" x2="80" y2="52" stroke="#4A473F" stroke-width="3" stroke-linecap="round" />
+  <line x1="116" y1="88" x2="121" y2="56" stroke="#4A473F" stroke-width="3" stroke-linecap="round" />
+  <line x1="124" y1="88" x2="133" y2="68" stroke="#4A473F" stroke-width="2.6" stroke-linecap="round" opacity="0.85" />
+  <line x1="100" y1="88" x2="100" y2="44" stroke="#1C1C26" stroke-width="3.2" stroke-linecap="round" />
+
+  <!-- 朱砂「吃」字签：吃 为文本节点，转入 react-native-svg 时请为 Text 显式指定 fontFamily（宋体/思源宋体）与 fontSize -->
+  <rect x="86" y="18" width="28" height="26" rx="4" fill="#B93B26" />
+  <circle cx="100" cy="23" r="1.8" fill="#F7E6E0" />
+  <text x="100" y="37" text-anchor="middle" font-family="Songti SC, Noto Serif SC, Source Han Serif SC, serif" font-size="15" fill="#FFFDF6">吃</text>
+
+  <!-- 竹筒身 -->
+  <path d="M 72 88 L 72 130 Q 72 138 100 138 Q 128 138 128 130 L 128 88 Z" fill="#EFE8D8" stroke="#1C1C26" stroke-width="2.4" stroke-linejoin="round" />
+  <!-- 竹节 -->
+  <g fill="none" stroke="#4A473F" stroke-width="1.6" opacity="0.3">
+    <path d="M 72 104 Q 100 111 128 104" />
+    <path d="M 72 121 Q 100 128 128 121" />
+  </g>
+
+  <!-- 筒口 -->
+  <ellipse cx="100" cy="88" rx="28" ry="8" fill="#FFFDF6" stroke="#1C1C26" stroke-width="2.4" />
+  <ellipse cx="100" cy="88" rx="21" ry="5.5" fill="#E9E1D2" stroke="#4A473F" stroke-width="1.4" opacity="0.9" />
+</svg>

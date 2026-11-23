@@ -1,0 +1,221 @@
+{
+  "schemaVersion": "1.0.0",
+  "locale": "zh-CN",
+  "updatedAt": "2026-11-23",
+  "app": {
+    "nameZh": "易吃",
+    "nameEn": "Eatzy",
+    "bundleId": "com.<你的域名>.eatzy",
+    "platforms": ["ios", "android"],
+    "positioning": "家庭私有外卖点单 + 智能买菜清单 + 私房菜谱库"
+  },
+  "iosInfoPlist": {
+    "NSCameraUsageDescription": "易吃想借一下相机，帮你把刚做好的菜拍成菜品封面。只有你点「拍照」时才会打开，拍下的照片只留在你们家的菜库里。",
+    "NSPhotoLibraryUsageDescription": "易吃想从相册里挑一张照片，当菜品封面或家人头像。只会用到你亲手选中的那一张，不会翻看其他照片。",
+    "NSPhotoLibraryAddUsageDescription": "易吃想把菜品照片或买菜清单存进你的相册。只有你点「保存到相册」时才会写入。",
+    "NSUserNotificationsUsageDescription": "易吃想在你家人点单、大厨开火的时候提醒你一声。随时可以在手机设置里关掉，不影响点菜和做菜。"
+  },
+  "onboardingSlides": [
+    {
+      "id": "onboarding-1",
+      "order": 1,
+      "title": "今晚吃什么，点一下就够",
+      "subtitle": "家人像点外卖一样点自家菜单，大厨不用再挨个问。",
+      "illustration": "empty-menu.svg",
+      "illustrationPath": "assets/illustrations/empty-menu.svg",
+      "illustrationAlt": "素瓷碗与筷子，碗上浮着热气",
+      "accent": "#1C1C26"
+    },
+    {
+      "id": "onboarding-2",
+      "order": 2,
+      "title": "选择困难？交给盲盒",
+      "subtitle": "按人数和荤素偏好摇一桌菜，不满意就再摇一次。",
+      "illustration": "blindbox-hero.svg",
+      "illustrationPath": "assets/illustrations/blindbox-hero.svg",
+      "illustrationAlt": "竹制食签筒与写有吃字的朱砂签",
+      "accent": "#B93B26"
+    },
+    {
+      "id": "onboarding-3",
+      "order": 3,
+      "title": "买什么、做什么，一屏说清",
+      "subtitle": "点单确认后自动合并出买菜清单，缺什么一眼看到。",
+      "illustration": "empty-shopping.svg",
+      "illustrationPath": "assets/illustrations/empty-shopping.svg",
+      "illustrationAlt": "编织菜篮与苔绿色勾选徽标",
+      "accent": "#5F7E5A"
+    }
+  ],
+  "onboardingNotes": [
+    "P00 首次启动顺序：品牌页 logo 动效（≤1.5s）→ 上述 3 页价值引导 → 登录页 P01。",
+    "引导页插画当前复用空态插画（同一套新中式视觉，零额外成本）；后续若做专属引导图，只需替换 illustration 文件名，文案与结构不动。",
+    "3 页右下角固定「跳过」，最后一页按钮文案为「开始用」。",
+    "通知权限的预询问放在 P00 结束处（用 NSUserNotificationsUsageDescription 的文案做前置说明卡），不要在启动瞬间直接弹系统授权框。"
+  ],
+  "appStoreMetadata": {
+    "subtitle": "家庭点单 · 私房菜谱 · 买菜清单",
+    "promotionalText": "家人像点外卖一样点自家菜单，大厨一键审批，买菜清单自动生成。今晚吃什么，终于不用再问了。",
+    "keywords": "家庭,点菜,菜谱,今晚吃什么,买菜清单,私房菜,家庭菜单,做饭,备菜,家人,食谱,盲盒",
+    "description": "易吃（Eatzy）是一个给一家人自己用的点单小工具。\n\n它解决的事很简单：家人不主动点菜，大厨就不知道买什么、备什么料，最后每天都要问一遍「今晚吃什么」。\n\n【像点外卖一样点自家菜单】\n大厨把拿手菜和想试的新菜放进菜库，家人按分类浏览、加购、写口味备注（少辣、不要香菜），选好餐次一键提交。同一餐次多人点单会自动合并，不会漏掉任何一个人。\n\n【选择困难就摇盲盒】\n选好人数和荤素偏好，让易吃帮你配一桌菜，不满意就再摇一次。\n\n【大厨审批，然后自动备菜】\n新点单会实时提醒大厨：同意、驳回（要写理由）、或者微调菜品都行，处理完一键锁单开火。确认的菜会自动汇总成买菜清单，按主料/辅料/佐料分类，同类食材合并、单位能换算的自动换算，菜市场里逐项勾选就行。\n\n【厨房里也看得清】\n烹饪视图是大字号、高对比、防误触的厨房模式，历史踩坑记录置顶，配料可逐项勾选，教学视频一键跳转。做完顺手记一句复盘，下次做这道菜时会置顶提醒你。\n\n【东西都是你们家的】\n家庭数据严格按家庭隔离，别人看不到你们家的菜单和点单。服务器在中国大陆，直连即可，不需要任何网络工具。没有广告，不做用户画像，不做跨应用追踪。\n\n易吃不做外卖、不做配送、不做支付——它只是让你们家那口锅，被点得更准一点。",
+    "supportUrl": "https://<你的域名>/legal/privacy-policy.html#contact",
+    "privacyPolicyUrl": "https://<你的域名>/legal/privacy-policy.html",
+    "termsOfServiceUrl": "https://<你的域名>/legal/terms-of-service.html",
+    "marketingUrl": "https://<你的域名>/",
+    "copyright": "© 2026 易吃（Eatzy）",
+    "reviewNotes": "Eatzy is a private household app: family members order dishes from their own home menu, and the home cook approves orders and gets an auto-merged grocery list. It is NOT a food-delivery marketplace — there is no restaurant, no payment, no delivery, and no public content feed.\n\nHOW TO REVIEW (about 3 minutes):\n1. Launch the app. On the onboarding screens tap '跳过' (Skip).\n2. On the login screen enter the demo account below (email + password), then tap '登录'.\n3. You land on the ordering home (点餐). Tap any dish card's '+' to add it, then tap the floating cart bar at the bottom and tap '提交点单' (Submit order).\n4. Tap the '厨房' tab (visible because the demo account is the family cook). You will see the order you just placed. Tap '去审批' → '同意' (Approve) → '锁单并确认开火' (Lock & start cooking).\n5. Tap '买菜清单' to see the grocery list auto-merged from the approved dishes.\n6. Account deletion (Guideline 5.1.1(v)): tab '我的' → '账号设置' → '注销账号'. The flow shows the impact list, requires a second confirmation, then enters a 30-day cooling-off period during which the user can log in again and revoke the request. Full in-app path, no website or email needed.\n7. Permission prompts: camera and photo library are only requested when the reviewer opens '菜库' → a dish → '编辑' and taps the cover-image slot. Notifications are only requested from '我的' → '推送设置'.\n\nPRIVACY: no advertising SDK, no third-party analytics SDK, no tracking across apps or websites, no ATT prompt (NSUserTrackingUsageDescription is intentionally absent). Data is stored on a self-hosted server in mainland China.\n\nDEMO DATA: the demo family already contains 8 dishes (mix of 拿手菜 and 心愿单), 2 historical orders in different states, and one grocery list — so no empty-state-only review is needed.",
+    "demoAccount": {
+      "email": "<demo-email@example.com>",
+      "password": "<demo-account-password>",
+      "familyName": "王家小馆",
+      "role": "CHEF",
+      "members": 3,
+      "seedContent": [
+        "8 道菜（5 道拿手菜 / 3 道心愿单），含封面图、配料表、心得与外部教学链接",
+        "2 条历史点单：1 条已开火完成、1 条待审批（用于演示审批流）",
+        "1 份已生成的买菜清单（含双单位合并展示：番茄 2 个 + 150 g）"
+      ]
+    },
+    "reviewNotesZh": "易吃是家庭自用工具，不是外卖平台：无商家、无支付、无配送、无公开内容社区。审核演示路径见 reviewNotes 的 7 步；注销入口在「我的 → 账号设置 → 注销账号」，全流程 App 内完成，符合 5.1.1(v)。"
+  },
+  "privacyNutritionLabel": {
+    "tracking": {
+      "usesDataForTracking": false,
+      "attPromptDeclared": false,
+      "note": "不接入广告或第三方归因 SDK，不做跨 App / 跨网站追踪，因此不声明 NSUserTrackingUsageDescription，也不在 App Store Connect 勾选「用于追踪你的数据」。"
+    },
+    "dataTypes": [
+      {
+        "category": "联系信息",
+        "categoryEn": "Contact Info",
+        "dataType": "邮箱地址",
+        "dataTypeEn": "Email Address",
+        "collected": true,
+        "linkedToIdentity": true,
+        "usedForTracking": false,
+        "purposes": ["App 功能"],
+        "detail": "用于账号注册登录、找回密码、注销回执。使用 Sign in with Apple 时可能是 Apple 的中继邮箱。"
+      },
+      {
+        "category": "联系信息",
+        "categoryEn": "Contact Info",
+        "dataType": "昵称",
+        "dataTypeEn": "Name",
+        "collected": true,
+        "linkedToIdentity": true,
+        "usedForTracking": false,
+        "purposes": ["App 功能"],
+        "detail": "家庭内显示用，不要求真实姓名。"
+      },
+      {
+        "category": "用户内容",
+        "categoryEn": "User Content",
+        "dataType": "照片或视频",
+        "dataTypeEn": "Photos or Videos",
+        "collected": true,
+        "linkedToIdentity": true,
+        "usedForTracking": false,
+        "purposes": ["App 功能"],
+        "detail": "仅用户主动拍摄或从相册选择的菜品封面、成品图与头像；上传时服务端压缩为三档 WebP。"
+      },
+      {
+        "category": "用户内容",
+        "categoryEn": "User Content",
+        "dataType": "其他用户内容",
+        "dataTypeEn": "Other User Content",
+        "collected": true,
+        "linkedToIdentity": true,
+        "usedForTracking": false,
+        "purposes": ["App 功能"],
+        "detail": "菜品名称、配料表、做法心得、点单口味备注、驳回理由、买菜清单勾选状态。"
+      },
+      {
+        "category": "标识符",
+        "categoryEn": "Identifiers",
+        "dataType": "用户 ID",
+        "dataTypeEn": "User ID",
+        "collected": true,
+        "linkedToIdentity": true,
+        "usedForTracking": false,
+        "purposes": ["App 功能"],
+        "detail": "服务端生成的内部用户 ID 与家庭 ID，用于多家庭数据隔离与鉴权。"
+      },
+      {
+        "category": "标识符",
+        "categoryEn": "Identifiers",
+        "dataType": "设备 ID",
+        "dataTypeEn": "Device ID",
+        "collected": true,
+        "linkedToIdentity": true,
+        "usedForTracking": false,
+        "purposes": ["App 功能"],
+        "detail": "iOS APNs Token（Android 为后续厂商推送标识），仅用于向该设备送达点单与开火提醒，注销时物理删除。"
+      },
+      {
+        "category": "使用数据",
+        "categoryEn": "Usage Data",
+        "dataType": "产品交互",
+        "dataTypeEn": "Product Interaction",
+        "collected": true,
+        "linkedToIdentity": true,
+        "usedForTracking": false,
+        "purposes": ["App 功能"],
+        "detail": "点单、审批、开火、勾选采购等业务操作记录，本身就是家庭要用的数据；不做行为分析、不做用户画像、不做推荐模型训练。"
+      },
+      {
+        "category": "诊断",
+        "categoryEn": "Diagnostics",
+        "dataType": "其他诊断数据",
+        "dataTypeEn": "Other Diagnostic Data",
+        "collected": true,
+        "linkedToIdentity": true,
+        "usedForTracking": false,
+        "purposes": ["App 功能"],
+        "detail": "服务端访问日志（IP、时间、接口路径、错误码、客户端版本），用于安全防护、限流与故障排查，保留 90 天。"
+      }
+    ],
+    "notCollected": [
+      "位置（精确或粗略）",
+      "通讯录",
+      "健康与健身数据",
+      "财务信息与支付信息",
+      "浏览历史与搜索历史",
+      "敏感信息（种族、宗教、性取向、生物识别等）",
+      "音频数据与麦克风",
+      "广告数据与 IDFA",
+      "崩溃数据（未接入第三方崩溃统计 SDK）",
+      "剪贴板、已安装应用列表、短信与通话记录"
+    ],
+    "thirdPartyPartners": [
+      {
+        "name": "Apple（Sign in with Apple）",
+        "purpose": "第三方登录",
+        "dataShared": "Apple 返回的稳定用户标识（sub）、可选中继邮箱、首次授权时的姓名"
+      },
+      {
+        "name": "Apple（APNs 推送通知服务）",
+        "purpose": "消息送达",
+        "dataShared": "推送 Token 与通知内容（仅含「谁点了哪道菜」这类必要信息）"
+      },
+      {
+        "name": "腾讯云（中国大陆）",
+        "purpose": "服务器与数据存储",
+        "dataShared": "全部业务数据存储于该云主机，不出境"
+      }
+    ]
+  },
+  "replaceBeforeSubmit": [
+    "iosInfoPlist 与 privacyNutritionLabel 无需替换，可直接使用。",
+    "app.bundleId：把 <你的域名> 换成已确定的反向域名（一经发布不可再改）。",
+    "appStoreMetadata.supportUrl / privacyPolicyUrl / termsOfServiceUrl / marketingUrl：换成 ICP 备案域名下的真实地址。",
+    "appStoreMetadata.demoAccount.email / 密码：换成提前在正式环境注册好的审核专用账号（含示例家庭与数据）。",
+    "reviewNotes 中的 demo 账号说明需与 demoAccount 保持一致。",
+    "legal/ 两个 HTML 页脚的联系邮箱 support@example.com 需替换为真实可用邮箱（与 App 内「关于」页一致）。"
+  ],
+  "copyNotes": [
+    "所有权限文案遵循「什么时候用、用来做什么、不给会怎样」三段式，避免「为了提升体验」这类空话（App Review 常因此打回）。",
+    "NSUserNotificationsUsageDescription 并非 Apple 定义的 Info.plist 键，系统不会读取它；保留在此是作为 P00 预询问卡片与 App 内「推送设置」说明文案的统一来源。",
+    "App Store 副标题限 30 字符、关键词限 100 字符、宣传文本限 170 字符，均已按上限留出余量。",
+    "关键词不堆竞品名，避免审核以「误导」驳回；家庭场景词优先。"
+  ]
+}

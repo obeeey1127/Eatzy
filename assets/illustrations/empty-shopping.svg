@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 160" width="200" height="160" role="img" aria-labelledby="emptyShoppingTitle emptyShoppingDesc" shape-rendering="geometricPrecision">
+  <title id="emptyShoppingTitle">清单已买齐</title>
+  <desc id="emptyShoppingDesc">一只编织菜篮，篮口探出两片青菜叶，右下角一枚苔绿色勾选徽标。</desc>
+
+  <!-- 米白地面衬底 -->
+  <ellipse cx="100" cy="138" rx="52" ry="6" fill="#EFE8D8" />
+
+  <!-- 提手 -->
+  <path d="M 68 92 C 70 56 130 56 132 92" fill="none" stroke="#4A473F" stroke-width="3" stroke-linecap="round" />
+
+  <!-- 篮口探出的菜叶 -->
+  <path d="M 84 88 C 78 78 84 66 96 66 C 97 76 92 85 84 88 Z" fill="#EFE8D8" stroke="#4A473F" stroke-width="2" stroke-linejoin="round" />
+  <path d="M 88 86 C 88 78 91 71 95 68" fill="none" stroke="#4A473F" stroke-width="1.4" opacity="0.45" stroke-linecap="round" />
+  <path d="M 106 88 C 105 78 112 68 122 68 C 121 78 115 86 106 88 Z" fill="#FFFDF6" stroke="#4A473F" stroke-width="2" stroke-linejoin="round" />
+  <path d="M 108 86 C 110 78 114 72 119 69" fill="none" stroke="#4A473F" stroke-width="1.4" opacity="0.45" stroke-linecap="round" />
+
+  <!-- 篮身 -->
+  <path d="M 56 92 L 144 92 L 134 130 L 66 130 Z" fill="#EFE8D8" stroke="#4A473F" stroke-width="2.4" stroke-linejoin="round" />
+
+  <!-- 编织横纹 -->
+  <g stroke="#4A473F" stroke-width="1.6" opacity="0.35" stroke-linecap="round">
+    <line x1="59" y1="102" x2="141" y2="102" />
+    <line x1="62" y1="112" x2="138" y2="112" />
+    <line x1="65" y1="122" x2="135" y2="122" />
+  </g>
+  <!-- 编织竖纹 -->
+  <g stroke="#4A473F" stroke-width="1.5" opacity="0.28" stroke-linecap="round">
+    <line x1="76" y1="97" x2="76" y2="129" />
+    <line x1="92" y1="97" x2="92" y2="129" />
+    <line x1="108" y1="97" x2="108" y2="129" />
+    <line x1="124" y1="97" x2="124" y2="129" />
+  </g>
+
+  <!-- 篮口 -->
+  <rect x="52" y="86" width="96" height="11" rx="5.5" fill="#FFFDF6" stroke="#4A473F" stroke-width="2.4" />
+
+  <!-- 苔绿勾选徽标 -->
+  <circle cx="142" cy="112" r="17" fill="#5F7E5A" stroke="#FFFDF6" stroke-width="2.5" />
+  <path d="M 134 112 L 139.5 118 L 151 105.5" fill="none" stroke="#FFFDF6" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

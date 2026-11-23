@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 160" width="200" height="160" role="img" aria-labelledby="emptyMenuTitle emptyMenuDesc" shape-rendering="geometricPrecision">
+  <title id="emptyMenuTitle">空菜单</title>
+  <desc id="emptyMenuDesc">素瓷碗与一双筷子，碗上浮着淡淡热气，右下角一枚朱砂小印。</desc>
+
+  <!-- 米白地面衬底 -->
+  <ellipse cx="100" cy="134" rx="54" ry="6" fill="#EFE8D8" />
+
+  <!-- 碗身 -->
+  <path d="M 52 94 C 54 116 70 130 94 130 C 118 130 134 116 136 94 Z" fill="#FFFDF6" stroke="#1C1C26" stroke-width="2.4" stroke-linejoin="round" />
+  <!-- 碗足 -->
+  <path d="M 84 130.5 C 86 134.5 102 134.5 104 130.5" fill="none" stroke="#4A473F" stroke-width="1.8" stroke-linecap="round" />
+  <!-- 碗沿 -->
+  <ellipse cx="94" cy="94" rx="42" ry="8.5" fill="#FFFDF6" stroke="#1C1C26" stroke-width="2.4" />
+  <!-- 碗沿内壁 -->
+  <ellipse cx="94" cy="94" rx="33" ry="6" fill="none" stroke="#4A473F" stroke-width="1.6" opacity="0.45" />
+
+  <!-- 烟火气 -->
+  <g fill="none" stroke="#4A473F" stroke-width="2" stroke-linecap="round" opacity="0.3">
+    <path d="M 78 84 C 71 76 84 71 78 61 C 74 54 82 49 79 41" />
+    <path d="M 96 82 C 89 73 102 67 96 56 C 92 49 100 44 97 36" />
+    <path d="M 113 84 C 107 77 118 72 113 63 C 109 57 116 52 113 45" />
+  </g>
+
+  <!-- 筷子 -->
+  <line x1="130" y1="90" x2="170" y2="48" stroke="#1C1C26" stroke-width="3" stroke-linecap="round" />
+  <line x1="137" y1="95" x2="176" y2="55" stroke="#4A473F" stroke-width="3" stroke-linecap="round" />
+
+  <!-- 朱砂小印 -->
+  <rect x="150" y="112" width="20" height="20" rx="3" fill="#B93B26" />
+  <!-- 印面留白：回字形刻线 -->
+  <rect x="154.5" y="116.5" width="11" height="11" rx="1" fill="none" stroke="#FFFDF6" stroke-width="1.5" />
+</svg>
