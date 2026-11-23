@@ -1,0 +1,53 @@
+{
+  "expo": {
+    "name": "易吃",
+    "slug": "eatzy",
+    "scheme": "eatzy",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "icon": "./assets/brand-logo.jpeg",
+    "splash": {
+      "image": "./assets/brand-logo.jpeg",
+      "resizeMode": "contain",
+      "backgroundColor": "#F6F0E2"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.eatzy.app",
+      "usesAppleSignIn": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "易吃想借一下相机，帮你把刚做好的菜拍成菜品封面。只有你点「拍照」时才会打开，拍下的照片只留在你们家的菜库里。",
+        "NSPhotoLibraryUsageDescription": "易吃想从相册里挑一张照片，当菜品封面或家人头像。只会用到你亲手选中的那一张，不会翻看其他照片。",
+        "NSPhotoLibraryAddUsageDescription": "易吃想把菜品照片或买菜清单存进你的相册。只有你点「保存到相册」时才会写入。"
+      }
+    },
+    "android": {
+      "package": "com.eatzy.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/brand-logo.jpeg",
+        "backgroundColor": "#F6F0E2"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.POST_NOTIFICATIONS"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-apple-authentication",
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "易吃想从相册里挑一张照片，当菜品封面或家人头像。",
+          "cameraPermission": "易吃想借一下相机，帮你把刚做好的菜拍成菜品封面。"
+        }
+      ],
+      "expo-notifications"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

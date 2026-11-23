@@ -1,0 +1,160 @@
+import { z } from 'zod';
+
+export const USER_STATUSES = ['active', 'deleted'] as const;
+export const UserStatusSchema = z.enum(USER_STATUSES);
+export type UserStatus = z.infer<typeof UserStatusSchema>;
+
+export const MEMBER_ROLES = ['CHEF', 'DINER'] as const;
+export const MemberRoleSchema = z.enum(MEMBER_ROLES);
+export type MemberRole = z.infer<typeof MemberRoleSchema>;
+
+export const MEMBER_STATUSES = ['active', 'left'] as const;
+export const MemberStatusSchema = z.enum(MEMBER_STATUSES);
+export type MemberStatus = z.infer<typeof MemberStatusSchema>;
+
+export const DISH_STATUSES = ['CAN_COOK', 'WANT_TO_TRY'] as const;
+export const DishStatusSchema = z.enum(DISH_STATUSES);
+export type DishStatus = z.infer<typeof DishStatusSchema>;
+
+export const DISH_CATEGORIES = [
+  'MEAT',
+  'VEGETABLE',
+  'SOUP',
+  'STAPLE',
+  'DESSERT',
+  'OTHER',
+] as const;
+export const DishCategorySchema = z.enum(DISH_CATEGORIES);
+export type DishCategory = z.infer<typeof DishCategorySchema>;
+
+export const MEAL_TYPES = ['BREAKFAST', 'LUNCH', 'DINNER'] as const;
+export const MealTypeSchema = z.enum(MEAL_TYPES);
+export type MealType = z.infer<typeof MealTypeSchema>;
+
+export const ORDER_STATUSES = [
+  'OPEN',
+  'LOCKED',
+  'APPROVED',
+  'COMPLETED',
+  'CANCELLED',
+] as const;
+export const OrderStatusSchema = z.enum(ORDER_STATUSES);
+export type OrderStatus = z.infer<typeof OrderStatusSchema>;
+
+export const ITEM_STATUSES = [
+  'PENDING',
+  'CONFIRMED',
+  'REJECTED',
+  'ADJUSTED',
+] as const;
+export const ItemStatusSchema = z.enum(ITEM_STATUSES);
+export type ItemStatus = z.infer<typeof ItemStatusSchema>;
+
+export const ORDER_ITEM_ACTIONS = ['CONFIRM', 'REJECT', 'ADJUST'] as const;
+export const OrderItemActionSchema = z.enum(ORDER_ITEM_ACTIONS);
+export type OrderItemAction = z.infer<typeof OrderItemActionSchema>;
+
+export const INGREDIENT_CATEGORIES = [
+  'MAIN',
+  'AUXILIARY',
+  'SEASONING',
+] as const;
+export const IngredientCategorySchema = z.enum(INGREDIENT_CATEGORIES);
+export type IngredientCategory = z.infer<typeof IngredientCategorySchema>;
+
+export const UNIT_GROUPS = [
+  'WEIGHT',
+  'VOLUME',
+  'COUNT',
+  'SPOON',
+  'FUZZY',
+  'OTHER',
+] as const;
+export const UnitGroupSchema = z.enum(UNIT_GROUPS);
+export type UnitGroup = z.infer<typeof UnitGroupSchema>;
+
+export const PUSH_PROVIDERS = [
+  'APNS',
+  'XIAOMI',
+  'HUAWEI',
+  'OPPO',
+  'VIVO',
+  'JPUSH',
+] as const;
+export const PushProviderSchema = z.enum(PUSH_PROVIDERS);
+export type PushProvider = z.infer<typeof PushProviderSchema>;
+
+export const EXTERNAL_LINK_PLATFORMS = [
+  'BILIBILI',
+  'XIAOHONGSHU',
+  'XIACHUFANG',
+  'DOUYIN',
+  'OTHER',
+] as const;
+export const ExternalLinkPlatformSchema = z.enum(EXTERNAL_LINK_PLATFORMS);
+export type ExternalLinkPlatform = z.infer<typeof ExternalLinkPlatformSchema>;
+
+export const DISH_SOURCE_TYPES = ['MANUAL', 'AI_PARSE'] as const;
+export const DishSourceTypeSchema = z.enum(DISH_SOURCE_TYPES);
+export type DishSourceType = z.infer<typeof DishSourceTypeSchema>;
+
+export const AUTH_PROVIDERS = ['apple', 'wechat', 'phone'] as const;
+export const AuthProviderSchema = z.enum(AUTH_PROVIDERS);
+export type AuthProvider = z.infer<typeof AuthProviderSchema>;
+
+export const DEVICE_PLATFORMS = ['ios', 'android'] as const;
+export const DevicePlatformSchema = z.enum(DEVICE_PLATFORMS);
+export type DevicePlatform = z.infer<typeof DevicePlatformSchema>;
+
+export const BLINDBOX_PREFERENCES = ['BALANCED', 'MEAT_HEAVY', 'LIGHT'] as const;
+export const BlindboxPreferenceSchema = z.enum(BLINDBOX_PREFERENCES);
+export type BlindboxPreference = z.infer<typeof BlindboxPreferenceSchema>;
+
+export const DISH_CATEGORY_LABELS: Record<DishCategory, string> = {
+  MEAT: '荤菜',
+  VEGETABLE: '素菜',
+  SOUP: '靓汤',
+  STAPLE: '主食',
+  DESSERT: '甜品',
+  OTHER: '其他',
+};
+
+export const DISH_STATUS_LABELS: Record<DishStatus, string> = {
+  CAN_COOK: '拿手菜',
+  WANT_TO_TRY: '心愿单',
+};
+
+export const MEAL_TYPE_LABELS: Record<MealType, string> = {
+  BREAKFAST: '早餐',
+  LUNCH: '午餐',
+  DINNER: '晚餐',
+};
+
+export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
+  OPEN: '拼单中',
+  LOCKED: '审批锁单',
+  APPROVED: '已开火',
+  COMPLETED: '已完成',
+  CANCELLED: '已取消',
+};
+
+export const ITEM_STATUS_LABELS: Record<ItemStatus, string> = {
+  PENDING: '待审批',
+  CONFIRMED: '已同意',
+  REJECTED: '已驳回',
+  ADJUSTED: '已微调',
+};
+
+export const INGREDIENT_CATEGORY_LABELS: Record<IngredientCategory, string> = {
+  MAIN: '主料',
+  AUXILIARY: '辅料',
+  SEASONING: '佐料',
+};
+
+export const EXTERNAL_LINK_PLATFORM_LABELS: Record<ExternalLinkPlatform, string> = {
+  BILIBILI: 'B站',
+  XIAOHONGSHU: '小红书',
+  XIACHUFANG: '下厨房',
+  DOUYIN: '抖音',
+  OTHER: '外链',
+};

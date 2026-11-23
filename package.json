@@ -1,0 +1,25 @@
+{
+  "name": "eatzy-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@11.6.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build:shared": "pnpm --filter @eatzy/shared build",
+    "build:server": "pnpm --filter @eatzy/server build",
+    "build": "pnpm build:shared && pnpm build:server",
+    "typecheck": "pnpm --filter @eatzy/shared typecheck && pnpm --filter @eatzy/server typecheck && pnpm --filter @eatzy/mobile typecheck",
+    "test:shared": "pnpm --filter @eatzy/shared test",
+    "test:server": "pnpm --filter @eatzy/server test",
+    "test": "pnpm test:shared && pnpm test:server",
+    "dev:server": "pnpm --filter @eatzy/server dev",
+    "dev:mobile": "pnpm --filter @eatzy/mobile start",
+    "db:generate": "pnpm --filter @eatzy/server db:generate",
+    "db:migrate": "pnpm --filter @eatzy/server db:migrate"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

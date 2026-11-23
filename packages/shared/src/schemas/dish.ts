@@ -1,0 +1,128 @@
+import { z } from 'zod';
+import {
+  DishCategorySchema,
+  DishSourceTypeSchema,
+  DishStatusSchema,
+  ExternalLinkPlatformSchema,
+  IngredientCategorySchema,
+  UnitGroupSchema,
+} from '../enums';
+import { IsoDateTimeSchema, UuidSchema } from './auth';
+
+export const ExternalLinkSchema = z.object({
+  platform: ExternalLinkPlatformSchema,
+  title: z.string().trim().min(1).max(80),
+  url: z.string().trim().url('请输入有效的教学链接'),
+});
+export type ExternalLink = z.infer<typeof ExternalLinkSchema>;
+
+export const DishIngredientInputSchema = z.object({
+  displayName: z.string().trim().min(1, '配料名不能为空').max(40),
+  amount: z.number().positive().max(999999).nullable().optional(),
+  unit: z.string().trim().max(20).nullable().optional(),
+  category: IngredientCategorySchema.default('MAIN'),
+  isPantryStaple: z.boolean().default(false),
+  sortOrder: z.number().int().nonnegative().optional(),
+});
+export type DishIngredientInput = z.infer<typeof DishIngredientInputSchema>;
+
+export const DishIngredientSchema = z.object({
+  id: UuidSchema,
+  dishId: UuidSchema,
+  nameNormalized: z.string(),
+  displayName: z.string(),
+  amount: z.number().nullable(),
+  unit: z.string().nullable(),
+  unitGroup: UnitGroupSchema.nullable(),
+  category: IngredientCategorySchema,
+  isPantryStaple: z.boolean(),
+  sortOrder: z.number().int(),
+});
+export type DishIngredient = z.infer<typeof DishIngredientSchema>;
+
+export const CookingReviewItemSchema = z.object({
+  id: UuidSchema,
+  dishId: UuidSchema,
+  orderId: UuidSchema.nullable(),
+  authorId: UuidSchema,
+  authorName: z.string(),
+  content: z.string().min(1).max(2000),
+  createdAt: IsoDateTimeSchema,
+});
+export type CookingReviewItem = z.infer<typeof CookingReviewItemSchema>;
+
+export const DishSummarySchema = z.object({
+  id: UuidSchema,
+  familyId: UuidSchema,
+  name: z.string().min(1).max(50),
+  coverUrl: z.string().nullable(),
+  thumbUrl: z.string().nullable().optional(),
+  category: DishCategorySchema,
+  status: DishStatusSchema,
+  prepTimeMinutes: z.number().int().min(1).max(600).nullable(),
+  myNotes: z.string().nullable(),
+  externalLinks: z.array(ExternalLinkSchema),
+  sourceType: DishSourceTypeSchema,
+  successCookCount: z.number().int().nonnegative(),
+  createdBy: UuidSchema,
+  createdAt: IsoDateTimeSchema,
+  updatedAt: IsoDateTimeSchema,
+});
+export type DishSummary = z.infer<typeof DishSummarySchema>;
+
+export const DishDetailSchema = DishSummarySchema.extend({
+  ingredients: z.array(DishIngredientSchema),
+  recentReviews: z.array(CookingReviewItemSchema),
+});
+export type DishDetail = z.infer<typeof DishDetailSchema>;
+
+// D1: GET /v1/families/:fid/dishes
+export const DishListQuerySchema = z.object({
+  category: DishCategorySchema.optional(),
+  status: DishStatusSchema.optional(),
+  q: z.string().trim().max(50).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
+export type DishListQuery = z.infer<typeof DishListQuerySchema>;
+
+export const DishListResponseSchema = z.object({
+  items: z.array(DishSummarySchema),
+  page: z.number().int().positive(),
+  pageSize: z.number().int().positive(),
+  total: z.number().int().nonnegative(),
+});
+export type DishListResponse = z.infer<typeof DishListResponseSchema>;
+
+// D2: POST /v1/families/:fid/dishes
+export const CreateDishRequestSchema = z.object({
+  name: z.string().trim().min(1, '菜名不能为空').max(50, '菜名最多 50 字'),
+  coverUrl: z.string().trim().min(1).nullable().optional(),
+  category: DishCategorySchema.default('OTHER'),
+  status: DishStatusSchema.default('CAN_COOK'),
+  prepTimeMinutes: z.number().int().min(1).max(600).nullable().optional(),
+  myNotes: z.string().trim().max(5000).nullable().optional(),
+  externalLinks: z.array(ExternalLinkSchema).max(10).optional().default([]),
+  ingredients: z.array(DishIngredientInputSchema).max(60).optional().default([]),
+});
+export type CreateDishRequest = z.infer<typeof CreateDishRequestSchema>;
+
+// D4: PATCH /v1/families/:fid/dishes/:dishId
+export const UpdateDishRequestSchema = CreateDishRequestSchema.partial();
+export type UpdateDishRequest = z.infer<typeof UpdateDishRequestSchema>;
+
+// D6: GET /v1/families/:fid/dishes/:dishId/reviews
+export const DishReviewsResponseSchema = z.object({
+  reviews: z.array(CookingReviewItemSchema),
+});
+export type DishReviewsResponse = z.infer<typeof DishReviewsResponseSchema>;
+
+// D7: POST /v1/families/:fid/uploads
+export const UploadImageResponseSchema = z.object({
+  hash: z.string().min(8),
+  coverUrl: z.string().min(1),
+  thumbUrl: z.string().min(1),
+  originalUrl: z.string().min(1),
+  sizeBytes: z.number().int().positive(),
+});
+export type UploadImageResponse = z.infer<typeof UploadImageResponseSchema>;

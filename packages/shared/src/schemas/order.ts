@@ -1,0 +1,231 @@
+import { z } from 'zod';
+import {
+  IngredientCategorySchema,
+  ItemStatusSchema,
+  MealTypeSchema,
+  OrderItemActionSchema,
+  OrderStatusSchema,
+  UnitGroupSchema,
+} from '../enums';
+import { CalendarDateSchema, IsoDateTimeSchema, UuidSchema } from './auth';
+
+export const OrderItemAdjustmentSchema = z.object({
+  newQuantity: z.number().int().min(1).max(20).optional(),
+  newRemark: z.string().trim().max(200).nullable().optional(),
+  newDishId: UuidSchema.optional(),
+  newDishName: z.string().max(50).optional(),
+  editedBy: UuidSchema,
+  reason: z.string().trim().max(200).optional(),
+});
+export type OrderItemAdjustment = z.infer<typeof OrderItemAdjustmentSchema>;
+
+export const OrderItemSchema = z.object({
+  id: UuidSchema,
+  orderId: UuidSchema,
+  familyId: UuidSchema,
+  requesterId: UuidSchema,
+  requesterName: z.string(),
+  dishId: UuidSchema,
+  dishName: z.string(),
+  quantity: z.number().int().min(1).max(20),
+  remark: z.string().nullable(),
+  status: ItemStatusSchema,
+  rejectReason: z.string().nullable(),
+  adjustment: OrderItemAdjustmentSchema.nullable(),
+  decidedBy: UuidSchema.nullable(),
+  decidedAt: IsoDateTimeSchema.nullable(),
+  createdAt: IsoDateTimeSchema,
+  updatedAt: IsoDateTimeSchema,
+});
+export type OrderItem = z.infer<typeof OrderItemSchema>;
+
+export const MealOrderSchema = z.object({
+  id: UuidSchema,
+  familyId: UuidSchema,
+  mealDate: CalendarDateSchema,
+  mealType: MealTypeSchema,
+  status: OrderStatusSchema,
+  note: z.string().nullable(),
+  lockedBy: UuidSchema.nullable(),
+  lockedByName: z.string().nullable().optional(),
+  lockedAt: IsoDateTimeSchema.nullable(),
+  approvedAt: IsoDateTimeSchema.nullable(),
+  completedAt: IsoDateTimeSchema.nullable(),
+  version: z.number().int().nonnegative(),
+  items: z.array(OrderItemSchema),
+  createdAt: IsoDateTimeSchema,
+  updatedAt: IsoDateTimeSchema,
+});
+export type MealOrder = z.infer<typeof MealOrderSchema>;
+
+// O1: GET /v1/families/:fid/orders
+export const OrderQuerySchema = z.object({
+  date: CalendarDateSchema.optional(),
+  mealType: MealTypeSchema.optional(),
+});
+export type OrderQuery = z.infer<typeof OrderQuerySchema>;
+
+export const OrderListResponseSchema = z.object({
+  orders: z.array(MealOrderSchema),
+});
+export type OrderListResponse = z.infer<typeof OrderListResponseSchema>;
+
+// O2: POST /v1/families/:fid/orders
+export const OrderItemInputSchema = z.object({
+  dishId: UuidSchema,
+  quantity: z.number().int().min(1).max(20).default(1),
+  remark: z.string().trim().max(200).nullable().optional(),
+});
+export type OrderItemInput = z.infer<typeof OrderItemInputSchema>;
+
+export const CreateOrAppendOrderRequestSchema = z.object({
+  mealDate: CalendarDateSchema,
+  mealType: MealTypeSchema,
+  note: z.string().trim().max(300).nullable().optional(),
+  items: z.array(OrderItemInputSchema).min(1, '请至少选择一道菜').max(30),
+});
+export type CreateOrAppendOrderRequest = z.infer<
+  typeof CreateOrAppendOrderRequestSchema
+>;
+
+export const CreateOrAppendOrderResponseSchema = z.object({
+  orderId: UuidSchema,
+  status: OrderStatusSchema,
+  appendedToExisting: z.boolean(),
+  items: z.array(OrderItemSchema),
+});
+export type CreateOrAppendOrderResponse = z.infer<
+  typeof CreateOrAppendOrderResponseSchema
+>;
+
+// O4: PATCH /v1/families/:fid/orders/:orderId/items/:itemId
+export const UpdateOrderItemRequestSchema = z.object({
+  quantity: z.number().int().min(1).max(20).optional(),
+  remark: z.string().trim().max(200).nullable().optional(),
+});
+export type UpdateOrderItemRequest = z.infer<typeof UpdateOrderItemRequestSchema>;
+
+// O6: POST /v1/families/:fid/orders/:orderId/items/:itemId/decision
+export const OrderItemDecisionRequestSchema = z
+  .object({
+    action: OrderItemActionSchema,
+    reason: z.string().trim().max(200).optional(),
+    adjustment: z
+      .object({
+        newQuantity: z.number().int().min(1).max(20).optional(),
+        newRemark: z.string().trim().max(200).nullable().optional(),
+        newDishId: UuidSchema.optional(),
+        reason: z.string().trim().max(200).optional(),
+      })
+      .optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.action === 'REJECT' && (!val.reason || val.reason.trim().length === 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['reason'],
+        message: '驳回菜品时必须填写理由',
+      });
+    }
+    if (val.action === 'ADJUST' && !val.adjustment) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['adjustment'],
+        message: '微调操作需要提供调整内容',
+      });
+    }
+  });
+export type OrderItemDecisionRequest = z.infer<
+  typeof OrderItemDecisionRequestSchema
+>;
+
+// O8: POST /v1/families/:fid/orders/:orderId/approve
+export const ApproveOrderResponseSchema = z.object({
+  orderId: UuidSchema,
+  status: z.literal('APPROVED'),
+  approvedAt: IsoDateTimeSchema,
+  shoppingListSummary: z.object({
+    MAIN: z.number().int().nonnegative(),
+    AUXILIARY: z.number().int().nonnegative(),
+    SEASONING: z.number().int().nonnegative(),
+  }),
+});
+export type ApproveOrderResponse = z.infer<typeof ApproveOrderResponseSchema>;
+
+// O11: GET /v1/families/:fid/orders/:orderId/shopping-list
+export const ShoppingDisplayPartSchema = z.object({
+  text: z.string(),
+  amount: z.number().nullable().optional(),
+  unit: z.string().nullable().optional(),
+});
+export type ShoppingDisplayPart = z.infer<typeof ShoppingDisplayPartSchema>;
+
+export const ShoppingSourceSchema = z.object({
+  dishId: UuidSchema.optional(),
+  dishName: z.string(),
+  amount: z.number().nullable(),
+  unit: z.string().nullable(),
+});
+export type ShoppingSource = z.infer<typeof ShoppingSourceSchema>;
+
+export const ShoppingListItemSchema = z.object({
+  id: UuidSchema,
+  orderId: UuidSchema,
+  familyId: UuidSchema,
+  nameNormalized: z.string(),
+  displayName: z.string().optional(),
+  displayText: z.string(),
+  displayParts: z.array(ShoppingDisplayPartSchema),
+  totalAmount: z.number().nullable(),
+  unit: z.string().nullable(),
+  unitGroup: UnitGroupSchema,
+  category: IngredientCategorySchema,
+  isPantryStaple: z.boolean(),
+  inPantrySection: z.boolean().optional(),
+  isManual: z.boolean(),
+  sources: z.array(ShoppingSourceSchema),
+  isBought: z.boolean(),
+  updatedAt: IsoDateTimeSchema,
+});
+export type ShoppingListItem = z.infer<typeof ShoppingListItemSchema>;
+
+export const ShoppingListGroupSchema = z.object({
+  category: IngredientCategorySchema,
+  items: z.array(ShoppingListItemSchema),
+});
+export type ShoppingListGroup = z.infer<typeof ShoppingListGroupSchema>;
+
+export const ShoppingListResponseSchema = z.object({
+  orderId: UuidSchema,
+  groups: z.array(ShoppingListGroupSchema),
+  pantryItems: z.array(ShoppingListItemSchema),
+});
+export type ShoppingListResponse = z.infer<typeof ShoppingListResponseSchema>;
+
+// O12: PATCH /v1/families/:fid/orders/:orderId/shopping-list/items/:itemId
+export const ToggleShoppingItemRequestSchema = z.object({
+  isBought: z.boolean(),
+});
+export type ToggleShoppingItemRequest = z.infer<
+  typeof ToggleShoppingItemRequestSchema
+>;
+
+// O13: POST /v1/families/:fid/orders/:orderId/shopping-list/items
+export const AddManualShoppingItemRequestSchema = z.object({
+  name: z.string().trim().min(1, '请输入食材或物品名称').max(50),
+  displayText: z.string().trim().min(1).max(40).default('适量'),
+  category: IngredientCategorySchema.default('AUXILIARY'),
+  isPantryStaple: z.boolean().optional().default(false),
+});
+export type AddManualShoppingItemRequest = z.infer<
+  typeof AddManualShoppingItemRequestSchema
+>;
+
+// O14: POST /v1/families/:fid/orders/:orderId/reviews
+export const CreateCookingReviewRequestSchema = z.object({
+  dishId: UuidSchema,
+  content: z.string().trim().min(1, '请输入烹饪复盘内容').max(2000),
+});
+export type CreateCookingReviewRequest = z.infer<
+  typeof CreateCookingReviewRequestSchema
+>;
