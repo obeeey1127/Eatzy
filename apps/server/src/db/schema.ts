@@ -425,6 +425,11 @@ export const orderItems = pgTable(
   },
   (t) => [
     check('order_items_quantity_range', sql`${t.quantity} BETWEEN 1 AND 20`),
+    // v1.4：一顿饭里同一道菜（非 REJECTED）最多 1 条 —— 数据库级防并发撞菜。
+    // 被撤回（DELETE）或被大厨 REJECT 后可重新点，故用部分索引。
+    uniqueIndex('uq_order_active_dish')
+      .on(t.orderId, t.dishId)
+      .where(sql`status <> 'REJECTED'`),
     index('idx_items_order').on(t.orderId),
     index('idx_items_requester').on(t.requesterId, t.createdAt.desc()),
   ],

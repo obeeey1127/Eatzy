@@ -99,14 +99,14 @@ describe('OrdersService — O2 提交/追加拼单', () => {
       userName: '食客',
       body: {
         ...MEAL,
-        items: [{ dishId: dish.id, quantity: 2, remark: '少辣' }],
+        items: [{ dishId: dish.id, quantity: 1, remark: '少辣' }],
       },
     });
     expect(res.appendedToExisting).toBe(false);
     expect(res.status).toBe('OPEN');
     expect(res.items).toHaveLength(1);
     expect(res.items[0]!.dishName).toBe('红烧排骨');
-    expect(res.items[0]!.quantity).toBe(2);
+    expect(res.items[0]!.quantity).toBe(1);
     expect(res.items[0]!.status).toBe('PENDING');
   });
 
@@ -266,9 +266,9 @@ describe('OrdersService — O4/O5 食客增删改', () => {
     });
     const updated = await h.orders.updateItem({
       familyId: family.id, userId: diner.user.id, orderId: created.orderId,
-      itemId: created.items[0]!.id, body: { quantity: 3, remark: '多加辣' },
+      itemId: created.items[0]!.id, body: { quantity: 1, remark: '多加辣' },
     });
-    expect(updated.quantity).toBe(3);
+    expect(updated.quantity).toBe(1);
     expect(updated.remark).toBe('多加辣');
   });
 
@@ -282,7 +282,7 @@ describe('OrdersService — O4/O5 食客增删改', () => {
       () =>
         h.orders.updateItem({
           familyId: family.id, userId: diner2.user.id, orderId: created.orderId,
-          itemId: created.items[0]!.id, body: { quantity: 5 },
+          itemId: created.items[0]!.id, body: { quantity: 1 },
         }),
       ERROR_CODES.ORDER_ITEM_ALREADY_DECIDED,
     );
@@ -509,14 +509,17 @@ describe('OrdersService — O8/O11 开火与采购清单', () => {
 
   it('multiplies ingredient amounts by order-item quantity', async () => {
     const { h, chef, diner, family, dish } = await seedFamily();
+    // v1.4：食客下单 quantity 恒为 1；份数改由大厨 ADJUST 放大到 2 份。
     const created = await h.orders.createOrAppend({
       familyId: family.id, userId: diner.user.id, userName: '食客',
-      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 2 }] },
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
     });
-    await h.orders.decideItem({
+    const adjusted = await h.orders.decideItem({
       familyId: family.id, chefId: chef.user.id, chefName: '大厨',
-      orderId: created.orderId, itemId: created.items[0]!.id, body: { action: 'CONFIRM' },
+      orderId: created.orderId, itemId: created.items[0]!.id,
+      body: { action: 'ADJUST', adjustment: { newQuantity: 2 } },
     });
+    expect(adjusted.quantity).toBe(2);
     await h.orders.lock({ familyId: family.id, chefId: chef.user.id, chefName: '大厨', orderId: created.orderId });
     await h.orders.approve({ familyId: family.id, chefId: chef.user.id, orderId: created.orderId });
     const list = await h.orders.shoppingList(family.id, created.orderId);
@@ -1972,5 +1975,256 @@ describe('OrdersService — v1.3 O17/O12 统计口径与广播', () => {
       isBought: true,
       isPantryStaple: true,
     });
+  });
+});
+
+// ===== v1.4 一顿饭一道菜只点一次（E4009 / uq_order_active_dish） =====
+/** 用可观测的推送派发器重建 OrdersService，捕获离线推送文案。 */
+function withRecordingPush(h: ReturnType<typeof createHarness>) {
+  const messages: { event: string; title: string; body: string }[] = [];
+  const orders = new OrdersService(
+    h.repos,
+    h.clock,
+    h.merge,
+    h.realtime,
+    new PushDispatcherService({
+      dispatch(m) {
+        messages.push({ event: m.event, title: m.title, body: m.body });
+      },
+    }),
+  );
+  return { orders, messages };
+}
+
+describe('OrdersService — v1.4 同餐单菜唯一', () => {
+  it('rejects a second diner ordering the same dish in the same meal (E4009)', async () => {
+    const { h, diner, diner2, family, dish } = await seedFamily();
+    await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+
+    const err = await expectAppError(
+      () =>
+        h.orders.createOrAppend({
+          familyId: family.id, userId: diner2.user.id, userName: '食客二号',
+          body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+        }),
+      ERROR_CODES.ORDER_DISH_ALREADY_SELECTED,
+    );
+    expect(err.details).toMatchObject({ dishId: dish.id, dishName: '红烧排骨' });
+  });
+
+  it('rejects the same diner appending the same dish again (E4009)', async () => {
+    const { h, diner, family, dish } = await seedFamily();
+    await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    await expectAppError(
+      () =>
+        h.orders.createOrAppend({
+          familyId: family.id, userId: diner.user.id, userName: '食客',
+          body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+        }),
+      ERROR_CODES.ORDER_DISH_ALREADY_SELECTED,
+    );
+  });
+
+  it('rejects duplicate dishIds inside a single request (E4009)', async () => {
+    const { h, diner, family, dish } = await seedFamily();
+    const err = await expectAppError(
+      () =>
+        h.orders.createOrAppend({
+          familyId: family.id, userId: diner.user.id, userName: '食客',
+          body: {
+            ...MEAL,
+            items: [
+              { dishId: dish.id, quantity: 1 },
+              { dishId: dish.id, quantity: 1 },
+            ],
+          },
+        }),
+      ERROR_CODES.ORDER_DISH_ALREADY_SELECTED,
+    );
+    expect(err.details).toMatchObject({ dishId: dish.id });
+    // 事务外拦截：订单不应被创建。
+    const list = await h.orders.list(family.id, { date: MEAL.mealDate });
+    expect(list.orders).toHaveLength(0);
+  });
+
+  it('allows re-ordering after the diner withdraws (O5) or the chef rejects (O6)', async () => {
+    const { h, chef, diner, diner2, family, dish, dish2 } = await seedFamily();
+    // 场景 A：发起人撤回后，另一位家人可以再点。
+    const first = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    await h.orders.createOrAppend({
+      familyId: family.id, userId: diner2.user.id, userName: '食客二号',
+      body: { ...MEAL, items: [{ dishId: dish2.id, quantity: 1 }] },
+    });
+    await h.orders.removeItem({
+      familyId: family.id, userId: diner.user.id, orderId: first.orderId,
+      itemId: first.items[0]!.id,
+    });
+    const reordered = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner2.user.id, userName: '食客二号',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    expect(reordered.appendedToExisting).toBe(true);
+
+    // 场景 B：大厨 REJECT 后，另一道被驳回的菜可以重新点。
+    const detail = await h.orders.detail(family.id, first.orderId);
+    const item2 = detail.items.find((i) => i.dishId === dish2.id)!;
+    await h.orders.decideItem({
+      familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+      orderId: first.orderId, itemId: item2.id,
+      body: { action: 'REJECT', reason: '今天买不到番茄' },
+    });
+    const again = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish2.id, quantity: 1 }] },
+    });
+    expect(again.orderId).toBe(first.orderId);
+  });
+
+  it('rejects an O6 ADJUST that swaps to a dish already in the order (E4009)', async () => {
+    const { h, chef, diner, diner2, family, dish, dish2 } = await seedFamily();
+    const created = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    const second = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner2.user.id, userName: '食客二号',
+      body: { ...MEAL, items: [{ dishId: dish2.id, quantity: 1 }] },
+    });
+    const target = second.items[0]!.id;
+
+    await expectAppError(
+      () =>
+        h.orders.decideItem({
+          familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+          orderId: created.orderId, itemId: target,
+          body: { action: 'ADJUST', adjustment: { newDishId: dish.id } },
+        }),
+      ERROR_CODES.ORDER_DISH_ALREADY_SELECTED,
+    );
+    // 事务/ CAS 未写入：该明细仍是 PENDING。
+    const detail = await h.orders.detail(family.id, created.orderId);
+    expect(detail.items.find((i) => i.id === target)!.status).toBe('PENDING');
+  });
+
+  it('keeps breakfast/lunch/dinner independent and labels each fire push correctly', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const { orders, messages } = withRecordingPush(h);
+    const body = { items: [{ dishId: dish.id, quantity: 1 }] };
+    const types = ['BREAKFAST', 'LUNCH', 'DINNER'] as const;
+    const labels = { BREAKFAST: '早餐', LUNCH: '午餐', DINNER: '晚餐' };
+
+    for (const mealType of types) {
+      const created = await orders.createOrAppend({
+        familyId: family.id, userId: diner.user.id, userName: '食客',
+        body: { mealDate: MEAL.mealDate, mealType, ...body },
+      });
+      expect(created.items).toHaveLength(1);
+      await orders.fastApprove({
+        familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+        orderId: created.orderId,
+      });
+    }
+
+    const approvals = messages.filter((m) => m.event === 'order.approved');
+    expect(approvals).toHaveLength(3);
+    for (const mealType of types) {
+      expect(
+        approvals.some(
+          (m) => m.body.includes(labels[mealType]) && m.body.includes(MEAL.mealDate),
+        ),
+      ).toBe(true);
+    }
+    // 三餐各自独立存在
+    const list = await orders.list(family.id, { date: MEAL.mealDate });
+    expect(list.orders.map((o) => o.mealType).sort()).toEqual([
+      'BREAKFAST',
+      'DINNER',
+      'LUNCH',
+    ]);
+  });
+
+  it('labels the O8 approve push by meal type (breakfast shown as 早餐)', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const { orders, messages } = withRecordingPush(h);
+    const created = await orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: {
+        mealDate: MEAL.mealDate, mealType: 'BREAKFAST',
+        items: [{ dishId: dish.id, quantity: 1 }],
+      },
+    });
+    await orders.decideItem({
+      familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+      orderId: created.orderId, itemId: created.items[0]!.id,
+      body: { action: 'CONFIRM' },
+    });
+    await orders.lock({
+      familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+      orderId: created.orderId,
+    });
+    await orders.approve({
+      familyId: family.id, chefId: chef.user.id, orderId: created.orderId,
+    });
+
+    const approval = messages.find((m) => m.event === 'order.approved')!;
+    expect(approval.body).toBe(`${MEAL.mealDate} 早餐已确认`);
+  });
+
+  it('rejects quantity > 1 on O2 create and O4 update (VALIDATION_FAILED)', async () => {
+    const { h, diner, family, dish } = await seedFamily();
+    await expectAppError(
+      () =>
+        h.orders.createOrAppend({
+          familyId: family.id, userId: diner.user.id, userName: '食客',
+          body: { ...MEAL, items: [{ dishId: dish.id, quantity: 2 }] },
+        }),
+      ERROR_CODES.VALIDATION_FAILED,
+    );
+    const created = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    await expectAppError(
+      () =>
+        h.orders.updateItem({
+          familyId: family.id, userId: diner.user.id, orderId: created.orderId,
+          itemId: created.items[0]!.id, body: { quantity: 3 },
+        }),
+      ERROR_CODES.VALIDATION_FAILED,
+    );
+  });
+
+  it('maps a raw uq_order_active_dish violation to E4009 instead of 500', async () => {
+    const { h, diner, family, dish } = await seedFamily();
+    const created = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    // 模拟并发：事务内预读时冲突行尚未可见，写库才被唯一索引挡下。
+    const originalList = h.repos.orderItems.listForOrder.bind(h.repos.orderItems);
+    h.repos.orderItems.listForOrder = async () => [];
+    try {
+      await expectAppError(
+        () =>
+          h.orders.createOrAppend({
+            familyId: family.id, userId: diner.user.id, userName: '食客',
+            body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+          }),
+        ERROR_CODES.ORDER_DISH_ALREADY_SELECTED,
+      );
+    } finally {
+      h.repos.orderItems.listForOrder = originalList;
+    }
+    const detail = await h.orders.detail(family.id, created.orderId);
+    expect(detail.items).toHaveLength(1);
   });
 });

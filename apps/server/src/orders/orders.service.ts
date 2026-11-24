@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import {
   ERROR_CODES,
+  MEAL_TYPE_LABELS,
   type AddManualShoppingItemRequest,
   type ApproveOrderResponse,
   type CreateCookingReviewRequest,
@@ -32,7 +33,10 @@ import {
   type Repositories,
   type ShoppingListRecord,
 } from '../db/repositories/ports';
-import { isUniqueSlotConflict } from '../db/repositories/drizzle-repositories';
+import {
+  isUniqueOrderDishConflict,
+  isUniqueSlotConflict,
+} from '../db/repositories/drizzle-repositories';
 import {
   IngredientMergeService,
   type MergeSourceRow,
@@ -159,6 +163,9 @@ export class OrdersService {
     const { familyId, userId, body } = input;
     const now = this.clock.now();
 
+    // v1.4：一顿饭一道菜只点一次。先做与 DB 无关的入参校验（quantity 恒为 1）。
+    this.assertItemQuantityIsOne(body.items);
+
     // 事务外先取当前厨师做友好校验（不是安全边界，事务内会重做）。
     const chefSnapshot = await this.repos.familyMembers.findActiveChef(
       familyId,
@@ -191,11 +198,15 @@ export class OrdersService {
         return {
           dishId: item.dishId,
           dishName: dish.name,
-          quantity: item.quantity,
+          // v1.4：食客侧数量恒为 1（缺省也归一成 1，份数只能由大厨 ADJUST）。
+          quantity: 1,
           remark: item.remark ?? null,
         };
       }),
     );
+
+    // v1.4：同一次请求内重复 dishId（无论谁点的，一道菜一顿饭只出现一次）。
+    this.assertNoDuplicateDishIds(dishSnapshots);
 
     const tasteTags = normalizeTasteTags(body.tasteTags, TASTE_TAGS_LIMIT);
     const newWishes = buildWishes({
@@ -253,14 +264,11 @@ export class OrdersService {
         const items =
           dishSnapshots.length === 0
             ? []
-            : await tx.orderItems.createMany(
-                dishSnapshots.map((d) => ({
-                  orderId: order.id,
-                  familyId,
-                  requesterId: userId,
-                  ...d,
-                })),
-              );
+            : await this.createItemsGuarded(tx, familyId, {
+                orderId: order.id,
+                requesterId: userId,
+                rows: dishSnapshots,
+              });
         return {
           order,
           items,
@@ -380,14 +388,11 @@ export class OrdersService {
       const items =
         dishSnapshots.length === 0
           ? []
-          : await tx.orderItems.createMany(
-              dishSnapshots.map((d) => ({
-                orderId: fresh.id,
-                familyId,
-                requesterId: userId,
-                ...d,
-              })),
-            );
+          : await this.createItemsGuarded(tx, familyId, {
+              orderId: fresh.id,
+              requesterId: userId,
+              rows: dishSnapshots,
+            });
       return {
         order: updated ?? fresh,
         items,
@@ -404,6 +409,100 @@ export class OrdersService {
       result.newWishCount,
       result.appended,
     );
+  }
+
+  /**
+   * v1.4 防撞菜：事务内读取该单当前全部明细，若本次任一 dishId 已存在
+   * （`status !== 'REJECTED'`，无论此前是谁点的）→ E4009。
+   * 随后写入；极端并发下仍可能被 `uq_order_active_dish` 挡下，
+   * 同样转成 E4009（绝不冒 500）。
+   */
+  private async createItemsGuarded(
+    tx: Repositories,
+    familyId: string,
+    input: {
+      orderId: string;
+      requesterId: string;
+      rows: {
+        dishId: string;
+        dishName: string;
+        quantity: number;
+        remark: string | null;
+      }[];
+    },
+  ): Promise<OrderItemRecord[]> {
+    const existing = await tx.orderItems.listForOrder(input.orderId);
+    const taken = new Map(
+      existing
+        .filter((i) => i.status !== 'REJECTED')
+        .map((i) => [i.dishId, i.dishName] as const),
+    );
+    for (const row of input.rows) {
+      if (taken.has(row.dishId)) {
+        throw this.dishAlreadySelected(row.dishId, taken.get(row.dishId));
+      }
+    }
+    try {
+      return await tx.orderItems.createMany(
+        input.rows.map((d) => ({
+          orderId: input.orderId,
+          familyId,
+          requesterId: input.requesterId,
+          ...d,
+        })),
+      );
+    } catch (err) {
+      if (isUniqueOrderDishConflict(err)) {
+        // PG 的 detail 含冲突的 dish_id；能解析出来就报具体那道菜。
+        const detail = (err as { detail?: unknown }).detail;
+        const clashed =
+          typeof detail === 'string'
+            ? input.rows.find((r) => detail.includes(r.dishId))
+            : undefined;
+        const fallback = clashed ?? input.rows[0]!;
+        throw this.dishAlreadySelected(fallback.dishId, fallback.dishName);
+      }
+      throw err;
+    }
+  }
+
+  private dishAlreadySelected(
+    dishId: string,
+    dishName: string | undefined,
+  ): AppException {
+    return new AppException(ERROR_CODES.ORDER_DISH_ALREADY_SELECTED, undefined, {
+      dishId,
+      ...(dishName !== undefined ? { dishName } : {}),
+    });
+  }
+
+  /** v1.4：每道菜 quantity 恒为 1（按份数点菜已废弃，改由大厨 ADJUST 调整）。 */
+  private assertItemQuantityIsOne(
+    items: { dishId: string; quantity?: number }[],
+  ): void {
+    for (const item of items) {
+      // 缺省视为 schema 默认值 1（HTTP 层 zod 已补齐）。
+      if (item.quantity !== undefined && item.quantity !== 1) {
+        throw new AppException(
+          ERROR_CODES.VALIDATION_FAILED,
+          '每样菜在一顿饭中只能选一次',
+          { field: 'items.quantity', dishId: item.dishId, quantity: item.quantity },
+        );
+      }
+    }
+  }
+
+  /** v1.4：同一次请求内 items 不得出现重复 dishId → E4009。 */
+  private assertNoDuplicateDishIds(
+    items: { dishId: string; dishName: string }[],
+  ): void {
+    const seen = new Set<string>();
+    for (const item of items) {
+      if (seen.has(item.dishId)) {
+        throw this.dishAlreadySelected(item.dishId, item.dishName);
+      }
+      seen.add(item.dishId);
+    }
   }
 
   /** 单餐心愿菜总量上限（含既有 + 本次新增）。 */
@@ -510,6 +609,14 @@ export class OrdersService {
     const order = await this.requireOrder(input.familyId, input.orderId);
     if (order.status !== 'OPEN') {
       throw new AppException(ERROR_CODES.ORDER_LOCKED_FOR_EDIT);
+    }
+    // v1.4：数量不再由食客调节（一顿饭一道菜只点一次），>1 直接拒。
+    if (input.body.quantity !== undefined && input.body.quantity !== 1) {
+      throw new AppException(
+        ERROR_CODES.VALIDATION_FAILED,
+        '每样菜在一顿饭中只能选一次',
+        { field: 'quantity', quantity: input.body.quantity },
+      );
     }
     const updated = await this.repos.orderItems.updatePending({
       familyId: input.familyId,
@@ -626,26 +733,54 @@ export class OrdersService {
           adj.newDishId,
         );
         if (!dish) throw new AppException(ERROR_CODES.DISH_NOT_FOUND);
+        // v1.4 防撞菜：换成的菜不能与本单其他非 REJECTED 明细重复。
+        // 索引只是兜底，这里先给友好错误，并避免把并发冲突变成 500。
+        if (adj.newDishId !== existing.dishId) {
+          const siblings = await this.repos.orderItems.listForOrder(
+            input.orderId,
+          );
+          const clash = siblings.some(
+            (i) =>
+              i.id !== input.itemId &&
+              i.dishId === adj.newDishId &&
+              i.status !== 'REJECTED',
+          );
+          if (clash) {
+            throw this.dishAlreadySelected(dish.id, dish.name);
+          }
+        }
         dishId = dish.id;
         dishName = dish.name;
         adjustment.newDishName = dish.name;
       }
     }
 
-    const updated = await this.repos.orderItems.decide({
-      familyId: input.familyId,
-      orderId: input.orderId,
-      itemId: input.itemId,
-      status,
-      decidedBy: input.chefId,
-      decidedAt: now,
-      rejectReason,
-      adjustment,
-      quantity,
-      remark,
-      dishId,
-      dishName,
-    });
+    let updated: OrderItemRecord | null;
+    try {
+      updated = await this.repos.orderItems.decide({
+        familyId: input.familyId,
+        orderId: input.orderId,
+        itemId: input.itemId,
+        status,
+        decidedBy: input.chefId,
+        decidedAt: now,
+        rejectReason,
+        adjustment,
+        quantity,
+        remark,
+        dishId,
+        dishName,
+      });
+    } catch (err) {
+      // 极端并发：索引兜底撞 uq_order_active_dish → E4009，绝不冒 500。
+      if (isUniqueOrderDishConflict(err)) {
+        throw this.dishAlreadySelected(
+          dishId ?? existing.dishId,
+          dishName ?? existing.dishName,
+        );
+      }
+      throw err;
+    }
     if (!updated) {
       throw new AppException(ERROR_CODES.ORDER_ITEM_ALREADY_DECIDED, undefined, {
         currentStatus: existing.status,
@@ -785,7 +920,7 @@ export class OrdersService {
       familyId: input.familyId,
       title: '大厨已开火',
       body: `${approved.transitioned.mealDate} ${
-        approved.transitioned.mealType === 'DINNER' ? '晚餐' : ''
+        MEAL_TYPE_LABELS[approved.transitioned.mealType]
       }已确认`,
       data: { orderId: input.orderId },
     });
@@ -922,7 +1057,7 @@ export class OrdersService {
       familyId: input.familyId,
       title: '大厨已一键开火',
       body: `${result.transitioned.mealDate} ${
-        result.transitioned.mealType === 'DINNER' ? '晚餐' : '这一餐'
+        MEAL_TYPE_LABELS[result.transitioned.mealType]
       }已确认`,
       data: { orderId: input.orderId },
     });

@@ -1516,11 +1516,16 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
     },
     async createMany(rows) {
       if (rows.length === 0) return [];
-      const inserted = await db
-        .insert(orderItems)
-        .values(rows.map((r) => ({ ...r })))
-        .returning();
-      return inserted.map(toOrderItemRecord);
+      try {
+        const inserted = await db
+          .insert(orderItems)
+          .values(rows.map((r) => ({ ...r })))
+          .returning();
+        return inserted.map(toOrderItemRecord);
+      } catch (err) {
+        // 撞 uq_order_active_dish（并发撞菜）→ 带约束名交给服务层转 E4009。
+        throw mapUniqueViolation(err);
+      }
     },
     async updatePending(input) {
       const [row] = await db
@@ -1543,30 +1548,35 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
       return row ? toOrderItemRecord(row) : null;
     },
     async decide(input) {
-      const [row] = await db
-        .update(orderItems)
-        .set({
-          status: input.status,
-          decidedBy: input.decidedBy,
-          decidedAt: input.decidedAt,
-          rejectReason: input.rejectReason,
-          adjustment: input.adjustment,
-          ...(input.quantity !== undefined ? { quantity: input.quantity } : {}),
-          ...(input.remark !== undefined ? { remark: input.remark } : {}),
-          ...(input.dishId !== undefined ? { dishId: input.dishId } : {}),
-          ...(input.dishName !== undefined ? { dishName: input.dishName } : {}),
-          updatedAt: now(),
-        })
-        .where(
-          and(
-            eq(orderItems.familyId, input.familyId),
-            eq(orderItems.orderId, input.orderId),
-            eq(orderItems.id, input.itemId),
-            eq(orderItems.status, 'PENDING'),
-          ),
-        )
-        .returning();
-      return row ? toOrderItemRecord(row) : null;
+      try {
+        const [row] = await db
+          .update(orderItems)
+          .set({
+            status: input.status,
+            decidedBy: input.decidedBy,
+            decidedAt: input.decidedAt,
+            rejectReason: input.rejectReason,
+            adjustment: input.adjustment,
+            ...(input.quantity !== undefined ? { quantity: input.quantity } : {}),
+            ...(input.remark !== undefined ? { remark: input.remark } : {}),
+            ...(input.dishId !== undefined ? { dishId: input.dishId } : {}),
+            ...(input.dishName !== undefined ? { dishName: input.dishName } : {}),
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(orderItems.familyId, input.familyId),
+              eq(orderItems.orderId, input.orderId),
+              eq(orderItems.id, input.itemId),
+              eq(orderItems.status, 'PENDING'),
+            ),
+          )
+          .returning();
+        return row ? toOrderItemRecord(row) : null;
+      } catch (err) {
+        // ADJUST 换菜撞上本单其他明细 → uq_order_active_dish，交给服务层转 E4009。
+        throw mapUniqueViolation(err);
+      }
     },
     async deletePending(input) {
       const rows = await db
@@ -1760,27 +1770,46 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
 
 /** 把 PG 唯一键冲突（23505）映射为领域错误，供服务层回退处理。 */
 function mapUniqueViolation(err: unknown): unknown {
-  if (
+  // 少数 Drizzle 版本会把驱动错误包一层（`DrizzleQueryError`），这里穿透 cause。
+  const source =
     typeof err === 'object' &&
     err !== null &&
-    'code' in err &&
-    (err as { code?: unknown }).code === '23505'
+    !('code' in err) &&
+    'cause' in err &&
+    typeof (err as { cause?: unknown }).cause === 'object'
+      ? ((err as { cause: unknown }).cause as object)
+      : err;
+  if (
+    typeof source === 'object' &&
+    source !== null &&
+    'code' in source &&
+    (source as { code?: unknown }).code === '23505'
   ) {
-    const constraint = (err as { constraint?: unknown }).constraint;
+    const constraint = (source as { constraint?: unknown }).constraint;
+    const detail = (source as { detail?: unknown }).detail;
     const conflict = new Error(
       typeof constraint === 'string'
         ? `unique conflict: ${constraint}`
         : 'unique slot conflict',
-    ) as Error & { code: string; constraint?: string };
+    ) as Error & { code: string; constraint?: string; detail?: string };
     conflict.name = 'UniqueSlotConflictError';
     conflict.code = '23505';
     if (typeof constraint === 'string') conflict.constraint = constraint;
+    // PG 23505 的 detail 形如 `Key (order_id, dish_id)=(…, <uuid>) already exists.`
+    // 供 `uq_order_active_dish` 撞菜时定位到具体是哪道菜。
+    if (typeof detail === 'string') conflict.detail = detail;
     return conflict;
   }
   return err;
 }
 
-export function isUniqueSlotConflict(err: unknown): boolean {
+/** `meal_orders` 餐次槽位活跃订单唯一索引（同一家庭同一餐次最多一张活跃单）。 */
+export const ORDER_SLOT_CONSTRAINT = 'uq_order_slot_active';
+/** v1.4 `order_items` 单菜唯一索引（同一顿饭同一道菜非 REJECTED 最多 1 条）。 */
+export const ORDER_ACTIVE_DISH_CONSTRAINT = 'uq_order_active_dish';
+
+/** 任意 PG 23505 唯一键冲突（含内存实现的同名错误）。 */
+export function isPgUniqueViolation(err: unknown): boolean {
   return (
     typeof err === 'object' &&
     err !== null &&
@@ -1790,9 +1819,28 @@ export function isUniqueSlotConflict(err: unknown): boolean {
   );
 }
 
+/**
+ * 是否 `meal_orders` 的餐次槽位冲突。
+ *
+ * 必须只匹配 `uq_order_slot_active`：`order_items.uq_order_active_dish`（撞菜）
+ * 也同为 23505，若在这里放行会让「撞菜」被误判成「并发首创」而走追加回退。
+ * 未携带约束名的内存 `UniqueSlotConflictError` 仍按槽位冲突处理。
+ */
+export function isUniqueSlotConflict(err: unknown): boolean {
+  if (!isPgUniqueViolation(err)) return false;
+  const constraint = (err as { constraint?: unknown }).constraint;
+  if (typeof constraint === 'string') return constraint === ORDER_SLOT_CONSTRAINT;
+  return true;
+}
+
+/** 是否 `order_items.uq_order_active_dish` 撞菜冲突（v1.4 E4009）。 */
+export function isUniqueOrderDishConflict(err: unknown): boolean {
+  return isUniqueViolationOf(err, ORDER_ACTIVE_DISH_CONSTRAINT);
+}
+
 /** 判断某个唯一冲突是否来自指定约束名（Drizzle 实现带 constraint 字段）。 */
 export function isUniqueViolationOf(err: unknown, constraint: string): boolean {
-  if (!isUniqueSlotConflict(err)) return false;
+  if (!isPgUniqueViolation(err)) return false;
   const named = (err as { constraint?: unknown }).constraint;
   if (typeof named === 'string') return named === constraint;
   const message = (err as { message?: unknown }).message;

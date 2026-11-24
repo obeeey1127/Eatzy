@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createInMemoryRepositories } from './in-memory-repositories';
-import { UniqueConstraintError } from './ports';
+import { UniqueConstraintError, UniqueSlotConflictError } from './ports';
+import {
+  isUniqueOrderDishConflict,
+  isUniqueSlotConflict,
+} from './drizzle-repositories';
 
 /**
  * 内存仓库必须**忠实模拟** PG 侧的三条硬约束，否则单测抓不到真实顺序 bug：
@@ -206,5 +210,25 @@ describe('InMemoryRepositories — 事务回滚', () => {
     ).rejects.toThrow('boom');
     const row = await repos.familyMembers.findMembership(family.id, chef.id);
     expect(row?.joinedAt).toBeInstanceOf(Date);
+  });
+});
+
+describe('isUniqueSlotConflict / isUniqueOrderDishConflict', () => {
+  it('does not mistake uq_order_active_dish for a meal_orders slot conflict', () => {
+    const dishClash = new UniqueConstraintError('uq_order_active_dish');
+    expect(isUniqueSlotConflict(dishClash)).toBe(false);
+    expect(isUniqueOrderDishConflict(dishClash)).toBe(true);
+  });
+
+  it('still recognises the slot constraint and unnamed slot conflicts', () => {
+    expect(isUniqueSlotConflict(new UniqueConstraintError('uq_order_slot_active'))).toBe(true);
+    expect(isUniqueSlotConflict(new UniqueSlotConflictError('23505'))).toBe(true);
+    expect(isUniqueOrderDishConflict(new UniqueSlotConflictError('23505'))).toBe(false);
+  });
+
+  it('ignores unrelated unique violations', () => {
+    const other = new UniqueConstraintError('uq_family_single_chef');
+    expect(isUniqueSlotConflict(other)).toBe(false);
+    expect(isUniqueOrderDishConflict(other)).toBe(false);
   });
 });

@@ -1049,6 +1049,22 @@ export function createInMemoryRepositories(
       return row ? clone(row) : null;
     },
     async createMany(rows) {
+      // 模拟部分唯一索引 uq_order_active_dish：同单同菜非 REJECTED 至多 1 条。
+      // 同批次内重复也要挡下（PG 在单条 INSERT ... VALUES 内同样会冲突）。
+      const seen = new Set<string>();
+      for (const r of rows) {
+        const key = `${r.orderId}:${r.dishId}`;
+        const conflict =
+          seen.has(key) ||
+          state.orderItems.some(
+            (i) =>
+              i.orderId === r.orderId &&
+              i.dishId === r.dishId &&
+              i.status !== 'REJECTED',
+          );
+        if (conflict) throw new UniqueConstraintError('uq_order_active_dish');
+        seen.add(key);
+      }
       const at = now();
       const created = rows.map((r) => {
         const rec: OrderItemRecord = {
@@ -1097,6 +1113,17 @@ export function createInMemoryRepositories(
           i.status === 'PENDING',
       );
       if (!row) return null;
+      // 模拟 uq_order_active_dish：ADJUST 换菜后若与本单其他非 REJECTED 明细撞菜。
+      if (input.dishId !== undefined) {
+        const conflict = state.orderItems.some(
+          (i) =>
+            i.orderId === input.orderId &&
+            i.id !== input.itemId &&
+            i.dishId === input.dishId &&
+            i.status !== 'REJECTED',
+        );
+        if (conflict) throw new UniqueConstraintError('uq_order_active_dish');
+      }
       row.status = input.status;
       row.decidedBy = input.decidedBy;
       row.decidedAt = input.decidedAt;
