@@ -16,9 +16,11 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { FamilyGuard } from '../common/guards/family.guard';
 import { ChefGuard } from '../common/guards/chef.guard';
 import { FamilyModule } from '../family/family.module';
+import { RealtimeModule } from '../realtime/realtime.module';
+import { UploadsModule } from '../uploads/uploads.module';
 
 @Module({
-  imports: [FamilyModule],
+  imports: [FamilyModule, RealtimeModule, UploadsModule],
   controllers: [AuthController],
   providers: [
     AuthService,

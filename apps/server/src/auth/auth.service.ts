@@ -49,8 +49,10 @@ export class LoggingMailerService implements MailerService {
     token: string;
     expiresAt: Date;
   }): Promise<void> {
+    const tokenDisplay =
+      process.env.NODE_ENV === 'production' ? '[REDACTED]' : input.token;
     this.logger.log(
-      `[password-reset] email=${input.email} expiresAt=${input.expiresAt.toISOString()} token=${input.token}`,
+      `[password-reset] email=${input.email} expiresAt=${input.expiresAt.toISOString()} token=${tokenDisplay}`,
     );
   }
 }

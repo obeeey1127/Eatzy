@@ -37,15 +37,17 @@ pnpm install --frozen-lockfile --filter @eatzy/shared --filter @eatzy/server
 pnpm --filter @eatzy/shared build
 pnpm --filter @eatzy/server build
 
-if [[ -f /etc/eatzy/server.env ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source /etc/eatzy/server.env
-  set +a
-  psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -f /opt/eatzy/apps/server/drizzle/0000_init.sql
+if sudo -n test -f /etc/eatzy/server.env; then
+  sudo -n -u eatzy bash -c '
+    set -euo pipefail
+    set -a
+    source /etc/eatzy/server.env
+    set +a
+    psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -f /opt/eatzy/apps/server/drizzle/0000_init.sql
+  '
 fi
 
-sudo systemctl restart eatzy
+sudo -n systemctl restart eatzy
 sleep 2
 curl -fsS http://127.0.0.1:3000/v1/healthz
 echo ""

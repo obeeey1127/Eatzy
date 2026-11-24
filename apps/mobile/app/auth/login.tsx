@@ -247,13 +247,6 @@ export default function LoginScreen() {
               >
                 <Text style={styles.linkText}>还没有账号？注册一个</Text>
               </Pressable>
-              <Pressable
-                accessibilityRole="link"
-                onPress={() => router.push('/auth/forgot-password')}
-                hitSlop={8}
-              >
-                <Text style={styles.linkText}>忘记密码</Text>
-              </Pressable>
             </View>
           </View>
 

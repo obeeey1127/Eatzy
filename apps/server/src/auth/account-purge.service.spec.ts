@@ -164,4 +164,57 @@ describe('AccountPurgeService — 冷静期到期匿名化', () => {
       h.auth.login({ email: 'gone@example.com', password: PASSWORD }),
     ).rejects.toMatchObject({ code: 'E0001' });
   });
+
+  it('notifies remaining family members and deletes avatar variants on purge', async () => {
+    const h = createHarness();
+    const deletedPaths: string[] = [];
+    const emitted: Array<{ familyId: string; type: string }> = [];
+
+    const { AccountPurgeService } = await import('./account-purge.service');
+    const purgeWithHooks = new AccountPurgeService(
+      h.repos,
+      h.config,
+      h.clock,
+      h.continuity,
+      {
+        familyMemberChanged: (familyId: string, payload: { type: string }) => {
+          emitted.push({ familyId, type: payload.type });
+        },
+      } as never,
+      {
+        save: async () => {
+          throw new Error('unused');
+        },
+        publicUrl: (p: string) => `https://api.example.com/uploads/${p}`,
+        extractRelativePath: (url: string) => url.split('/uploads/')[1] ?? null,
+        delete: async (p: string) => {
+          deletedPaths.push(p);
+        },
+      },
+    );
+
+    const chef = await registerUser(h, 'notify-chef@example.com');
+    const diner = await registerUser(h, 'notify-diner@example.com');
+    const fam = await h.family.createFamily({
+      userId: chef.id,
+      name: '通知测试家',
+    });
+    await h.repos.familyMembers.addOrReactivate({
+      familyId: fam.id,
+      userId: diner.id,
+      role: 'DINER',
+    });
+    await h.repos.users.updateProfile(chef.id, {
+      avatarUrl: `https://api.example.com/uploads/avatars/${chef.id}/202611/abc123_thumb.webp`,
+    });
+
+    await h.auth.requestDeletion({ userId: chef.id, password: PASSWORD });
+    h.clock.advanceDays(31);
+    await purgeWithHooks.purgeAccount(chef.id);
+
+    expect(emitted).toEqual([{ familyId: fam.id, type: 'leave' }]);
+    expect(deletedPaths).toContain(`avatars/${chef.id}/202611/abc123_thumb.webp`);
+    expect(deletedPaths).toContain(`avatars/${chef.id}/202611/abc123_cover.webp`);
+    expect(deletedPaths).toContain(`avatars/${chef.id}/202611/abc123_original.webp`);
+  });
 });

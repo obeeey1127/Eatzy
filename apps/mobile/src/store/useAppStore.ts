@@ -112,6 +112,8 @@ function scheduleRealtimeRefresh(get: () => AppStore): void {
   }, 600);
 }
 
+let realtimeRecoveryInFlight = false;
+
 function getRealtimeClient(get: () => AppStore): RealtimeClient {
   if (realtimeClient) {
     return realtimeClient;
@@ -123,6 +125,24 @@ function getRealtimeClient(get: () => AppStore): RealtimeClient {
     onEvent: (event, payload) => get().applyRealtimeEvent(event, payload),
     onStatusChange: (status) => {
       useAppStore.setState({ realtimeStatus: status });
+      if (status === 'rejected' && realMode() && !realtimeRecoveryInFlight) {
+        const refreshToken = get().tokens?.refreshToken;
+        if (!refreshToken) return;
+        realtimeRecoveryInFlight = true;
+        void remote
+          .refreshRemote(refreshToken)
+          .then(async (nextTokens) => {
+            useAppStore.setState({ tokens: nextTokens });
+            await persistSession(get());
+            get().connectRealtime();
+          })
+          .catch(() => {
+            // 刷新失败保持 rejected，待用户重新登录，避免死循环重连
+          })
+          .finally(() => {
+            realtimeRecoveryInFlight = false;
+          });
+      }
     },
   });
   return realtimeClient;
@@ -917,9 +937,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       } catch (error) {
         return { ok: false, message: errorMessage(error, '注销申请没提交成功') };
       }
-    } else if (!password || password.length === 0) {
-      // Mock 模式也要求一次二次确认，否则页面上的「输入密码」会变成摆设
-      return { ok: false, message: '请再输一次登录密码确认' };
     }
 
     set({ user: { ...user, deleteRequestedAt: requestedAt } });

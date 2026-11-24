@@ -35,6 +35,7 @@ import {
   StackScaffold,
   TagBadge,
 } from '../../src/components';
+import { resolveImageUrl } from '../../src/services/remote';
 import { selectDishDetail, useAppStore } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
@@ -152,8 +153,12 @@ export default function DishDetailScreen() {
     >
       {/* 封面：有图用图，没图用「菜名首字 + 瓷盘」占位，比灰块更像菜单 */}
       <View style={styles.cover}>
-        {detail.coverUrl ? (
-          <Image source={{ uri: detail.coverUrl }} style={styles.coverImage} resizeMode="cover" />
+        {resolveImageUrl(detail.coverUrl) ? (
+          <Image
+            source={{ uri: resolveImageUrl(detail.coverUrl) ?? '' }}
+            style={styles.coverImage}
+            resizeMode="cover"
+          />
         ) : (
           <View style={styles.coverPlaceholder}>
             <Text style={styles.coverChar}>{detail.name.slice(0, 1)}</Text>

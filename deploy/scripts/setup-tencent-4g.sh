@@ -24,9 +24,14 @@ sysctl -w vm.swappiness=10 >/dev/null
 echo 'vm.swappiness=10' > /etc/sysctl.d/99-eatzy-swap.conf
 
 echo "==> 2/7 创建业务系统用户与数据目录"
+DEPLOY_USER="${SUDO_USER:-ubuntu}"
 id -u eatzy >/dev/null 2>&1 || useradd --system --home-dir /opt/eatzy --shell /usr/sbin/nologin eatzy
 mkdir -p /opt/eatzy /etc/eatzy/certs /data/eatzy/uploads /data/backups/postgres
+# /opt/eatzy 归部署用户所有（允许 Tailscale rsync/pnpm），运行用户 eatzy 只读代码、只写 uploads
+chown -R "${DEPLOY_USER}:${DEPLOY_USER}" /opt/eatzy
+chmod -R a+rX /opt/eatzy
 chown -R eatzy:eatzy /data/eatzy/uploads
+chmod 700 /data/backups/postgres
 
 echo "==> 3/7 安装基础工具、Nginx 与 PostgreSQL 16"
 apt-get update -y
@@ -63,18 +68,36 @@ EOF
 systemctl enable --now postgresql
 systemctl reload postgresql
 
-echo "==> 5/7 安装每日 pg_dump 备份任务（保留 14 天）"
+echo "==> 5/7 安装每日 pg_dump 备份任务（14 天轮转）与 30 天冷静期注销兜底 cron"
 cat > /usr/local/bin/eatzy-pg-backup.sh <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 STAMP="$(date +%Y%m%d-%H%M%S)"
 OUT="/data/backups/postgres/eatzy-${STAMP}.sql.gz"
 sudo -u postgres pg_dump eatzy | gzip -9 > "${OUT}"
+chmod 600 "${OUT}"
 find /data/backups/postgres -name 'eatzy-*.sql.gz' -mtime +14 -delete
 EOF
 chmod +x /usr/local/bin/eatzy-pg-backup.sh
 cat > /etc/cron.d/eatzy-pg-backup <<'EOF'
 30 3 * * * root /usr/local/bin/eatzy-pg-backup.sh >/var/log/eatzy-pg-backup.log 2>&1
+EOF
+
+cat > /usr/local/bin/eatzy-purge-accounts.sh <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -f /etc/eatzy/server.env && -f /opt/eatzy/apps/server/dist/scripts/purge-accounts.js ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source /etc/eatzy/server.env
+  set +a
+  node /opt/eatzy/apps/server/dist/scripts/purge-accounts.js
+fi
+EOF
+chmod +x /usr/local/bin/eatzy-purge-accounts.sh
+cat > /etc/cron.d/eatzy-purge <<'EOF'
+45 3 * * * eatzy /usr/local/bin/eatzy-purge-accounts.sh >>/var/log/eatzy-purge.log 2>&1
 EOF
 
 echo "==> 6/7 配置 UFW 防火墙（公网仅开 8443/443，运维 SSH 仅走 Tailscale 网卡）"

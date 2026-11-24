@@ -5,15 +5,13 @@
 
 ## 1. 当前阶段
 
-- **当前状态**：`Phase 2 - MVP 全功能冲刺（Wave 3 后端 + 移动端双线完结中）`
-- **当前进展**：
-  - **Wave 1（已验收提交）**：`WP-P9` 合规页/素材（`f8b06c1`）+ `WP-0/WP-1` Monorepo 骨架与 `@eatzy/shared` 契约（`4ee3d27`）✅
-  - **Wave 2（已验收提交）**：
-    - `T-004` Claude（`WP-C1/C2/C3`）：15 表 Schema/SQL 迁移 + 多家庭隔离 Guard + 认证/SiwA/注销 + 家庭与最后大厨兜底（96 用例全绿，`06723d4`）✅
-    - `T-005` Pi（`WP-P1/P2/P3`）：新中式 Design Token + 15 个通用组件与纯矢量 SVG + API/Mock 状态层 + 引导/登录/家庭页/动态 Tab（0 报错，`7301a71`）✅
-  - **Wave 3（双线冲刺 MVP 全功能，零文件冲突）**：
-    - **Claude（`apps/server/`）**：`T-006`（`WP-C4/C5/C6/C7`）菜品上传 + 并发点单状态机 + 食材合并算法 + WebSocket 实时层 🔄
-    - **Pi（`apps/mobile/`）**：`T-007`（`WP-P4~P8`）全套业务子页（菜品详情/编辑、盲盒、买菜、大字号常亮厨房模式、复盘、保活指引、30 天注销）+ 真实 API/WS 双模式接线 🔄
+- **当前状态**：`✅ MVP v1.0 正式验收放行（Phase 0 ~ Phase 3 全部闭环）`
+- **交付成果总览**：
+  - **架构与设计文档**：`docs/requirements.md`、`docs/01-architecture.md` ~ `docs/04-compliance-and-roadmap.md`、`docs/phase3-review.md` ✅
+  - **共享契约（`@eatzy/shared`）**：17 组枚举、24 错误码、全部 REST 路由与 Zod Schema、WebSocket 协议（**5/5 单测通过**）✅
+  - **后端服务（`@eatzy/server`）**：15 表 Drizzle Schema + 可重入 PG16 SQL 迁移、强制多家庭隔离 Guard、邮箱+SiwA+JWT 旋转复用检测+30 天冷静期自动清理（进程内定时 + 独立 cron 双保险）、家庭邀请码与最后大厨兜底、菜品库+`sharp` 三档 WebP 上传（含大厨菜品上传 + 全员头像上传）、并发拼单锁单双状态机、90+ 别名中式食材智能合并引擎、WebSocket `/ws` 实时房间广播（**15 文件 / 187 单测全绿 + 实机 `/v1/healthz` 冒烟通过**）✅
+  - **移动端 App（`@eatzy/mobile`）**：新中式 Design Token、15 个通用组件与纯矢量 SVG 插画、33 页全业务闭环（食客点餐/盲盒/购物车、大厨拼单审批/微调、智能买菜清单、大字号常亮防误触厨房模式+复盘、菜库与配料行编辑器、安卓各厂商自启动保活指引、Apple 5.1.1(v) 30 天注销向导）+ Mock/真接口/WS 自动刷新重连双模式（**`tsc` 0 错 + Android 1281 模块 & iOS 1282 模块真实 Hermes 打包通过**）✅
+  - **合规静态页与运维部署**：零外链响应式《隐私政策》《用户协议》（`legal/`）、上架与保活文案（`assets/`）、4GB 腾讯云 + Tailscale + Cloudflare 灰云 8443/443 一键部署套件与 10 项上架前替换清单（`deploy/`）✅
 
 ---
 
@@ -22,10 +20,10 @@
 | 阶段 | 内容 | 负责 Agent | 状态 | 产物 |
 |---|---|---|---|---|
 | Phase 0 | 需求勘察、环境摸底与边界对齐 | Antigravity | ✅ 已完成 | [docs/requirements.md](./requirements.md) |
-| Phase 1 | 技术选型、页面 IA/原型、DB/API 规范、上架合规与路线图 | Claude（DeepSeek V4 Pro） | ✅ 已完成（指挥官初审修正 5 处细节后放行） | [01-architecture.md](./01-architecture.md) · [02-product-ux-spec.md](./02-product-ux-spec.md) · [03-database-and-api.md](./03-database-and-api.md) · [04-compliance-and-roadmap.md](./04-compliance-and-roadmap.md) |
-| Phase 1.5 | 方案初审与用户通俗汇报、拍板确认 | Antigravity + 用户 | ✅ 已拍板 | 按全部 5 项推荐方案开工 + 复用现有 CF 托管域名（内测 ¥0） |
-| Phase 2 | 仓库初始化、工程脚手架与 MVP 研发 | Antigravity + Claude + Pi（已停用 Codex） | 🔄 进行中（Wave 3 冲刺完结） | Wave 1 & Wave 2 全部提交；Wave 3 双线收官中 |
-| Phase 3 | 架构与代码审查、部署脚本与整体验收 | Claude（审查）+ Antigravity（交叉验收） | ⏳ 待开始 | 评审报告 + 4G 腾讯云部署套件 + MVP 交付 |
+| Phase 1 | 技术选型、页面 IA/原型、DB/API 规范、上架合规与路线图 | Claude（DeepSeek V4 Pro） | ✅ 已完成 | [01-architecture.md](./01-architecture.md) · [02-product-ux-spec.md](./02-product-ux-spec.md) · [03-database-and-api.md](./03-database-and-api.md) · [04-compliance-and-roadmap.md](./04-compliance-and-roadmap.md) |
+| Phase 1.5 | 方案初审与用户通俗汇报、拍板确认 | Antigravity + 用户 | ✅ 已拍板 | 5 项推荐方案 + 复用现有 CF 托管域名（内测 ¥0） |
+| Phase 2 | 仓库初始化、工程脚手架与 MVP 研发 | Antigravity + Claude + Pi（已停用 Codex） | ✅ 已完成 | 189 单测 + Android/iOS 双端 Hermes 打包 + 4G 部署套件 |
+| Phase 3 | 架构师终审、P0/P1 修复与最终验收放行 | Claude（终审）+ Antigravity（修复与放行） | ✅ **已验收放行** | [phase3-review.md](./phase3-review.md) + 4 P0 & 9 P1 全部闭环（**192/192 单测全绿**） |
 
 ---
 
@@ -52,5 +50,6 @@
 | T-004 | Claude（核心攻坚 · DeepSeek V4.1 Flash） | `WP-C1/C2/C3` 15 表 Schema/SQL 迁移 + 多家庭隔离 Guard + 认证/SiwA/注销 + 家庭邀请码/最后大厨兜底 | ✅ 已验收 | `nest build` / `tsc` / 9 文件 96 用例全绿，已提交；见 [T-004 Claude: 后端核心基座 (WP-C1/C2/C3 DB+隔离Guard+认证注销+家庭管理)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3Af5707eff-eef9-4a9b-857d-dcf8cb5a9f89%3Adelegate-task%3Aeatzy-wave2-claude-c1-c2-c3) |
 | T-005 | Pi（并行主力 · DeepSeek V4.1 Flash） | `WP-P1/P2/P3` 新中式 Design Token + 组件库 + API/Mock 状态层 + P00/P01/P02 页面 + 动态 Tab 骨架 | ✅ 已验收 | `tsc --noEmit` 与 `--noUnusedLocals/Parameters` 均 0 报错，契约/合并/store 全流程自测通过，已提交；见 [T-005 Pi: 移动端基础与首批页面 (WP-P1/P2/P3 Token+组件库+状态层+引导登录家庭页)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3Af5707eff-eef9-4a9b-857d-dcf8cb5a9f89%3Adelegate-task%3Aeatzy-wave2-pi-p1-p2-p3) |
 | T-006 | Claude（核心攻坚 · DeepSeek V4.1 Flash） | `WP-C4/C5/C6/C7` 菜品库与 sharp/WebP 上传 + 并发点单状态机 + 食材智能合并算法 + WebSocket 实时层与推送注册 | ✅ 已验收 | `nest build` / `tsc` / **15 文件 184 用例全绿**，`FamilyGuard` 安全顺序已加固，已提交；见 [T-006 Claude: 后端业务引擎完结 (WP-C4菜品上传 + WP-C5并发点单状态机 + WP-C6食材合并算法 + WP-C...](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3Af5707eff-eef9-4a9b-857d-dcf8cb5a9f89%3Adelegate-task%3Aeatzy-wave3-claude-c4-c5-c6-c7) |
-| T-007 | Pi（并行主力 · DeepSeek V4.1 Flash） | `WP-P4~P8` 菜品详情/编辑、盲盒弹窗、买菜清单、大字号常亮厨房模式、复盘、保活指引、30 天注销 + 真接口/WS 双模式接线 | 🔄 进行中 | Wave 3 移动端全套业务页完结（仅写 `apps/mobile/`）；见 [T-007 Pi: 移动端全套MVP业务页完结 (WP-P4~P8 详情/盲盒/审批/买菜/厨房模式/菜品编辑/设置注销 + 真接口与WS接线)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3Af5707eff-eef9-4a9b-857d-dcf8cb5a9f89%3Adelegate-task%3Aeatzy-wave3-pi-p4-to-p8) |
-| T-008 | Antigravity（指挥官） | `WP-C8` 4GB 腾讯云 + Tailscale + Cloudflare 灰云 8443/443 一键部署套件 | ✅ 已完成 | `deploy/` 下 Nginx 内测/正式配置、systemd 600M 护栏、Ubuntu 原生初始化与 Tailscale 一键发布脚本 + 傻瓜手册 |
+| T-007 | Pi（并行主力 · DeepSeek V4.1 Flash） | `WP-P4~P8` 菜品详情/编辑、盲盒弹窗、买菜清单、大字号常亮厨房模式、复盘、保活指引、30 天注销 + 真接口/WS 双模式接线 | ✅ 已验收 | `tsc` 0 错 + 补齐跨端契约/hoisted/query-string 后 **Android（1281 模块）& iOS（1282 模块）双端真实 Hermes 打包通过**，已提交 `9426320`；见 [T-007 Pi: 移动端全套MVP业务页完结 (WP-P4~P8 详情/盲盒/审批/买菜/厨房模式/菜品编辑/设置注销 + 真接口与WS接线)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3Af5707eff-eef9-4a9b-857d-dcf8cb5a9f89%3Adelegate-task%3Aeatzy-wave3-pi-p4-to-p8) |
+| T-008 | Antigravity（指挥官） | `WP-C8` 4GB 腾讯云 + Tailscale + Cloudflare 灰云 8443/443 一键部署套件 | ✅ 已完成 | `deploy/` 下 Nginx 内测/正式配置、systemd 600M 护栏、Ubuntu 原生初始化与 Tailscale 一键发布脚本 + 傻瓜手册（`3ff057d`） |
+| T-009 | Claude（架构师 · 终审把关） | Phase 3 终审 Code Review（移动端跨端契约、部署脚本安全性、合规静态页） | ✅ 已完成 | 产出 [phase3-review.md](./phase3-review.md)（4 P0 + 9 P1 + 跨端 42 路由/10 WS 事件全对齐确认）；指挥官已全部修复并复验通过（192/192 测试 + 双端打包全绿）；见 [T-009 Claude: Phase 3 终审 Code Review（移动端+部署套件+合规页交叉审查）](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3Ad044237d-e368-4dad-aaef-8c32f0a1a330%3Adelegate-task%3Aeatzy-phase3-claude-review) |

@@ -5,7 +5,7 @@
   "app": {
     "nameZh": "易吃",
     "nameEn": "Eatzy",
-    "bundleId": "com.<你的域名>.eatzy",
+    "bundleId": "com.eatzy.app",
     "platforms": ["ios", "android"],
     "positioning": "家庭私有外卖点单 + 智能买菜清单 + 私房菜谱库"
   },

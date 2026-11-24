@@ -1,4 +1,11 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+  Optional,
+} from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from '../common/config/app-config';
 import { CLOCK, type Clock } from '../common/clock';
 import {
@@ -6,6 +13,11 @@ import {
   type Repositories,
 } from '../db/repositories/ports';
 import { ChefContinuityService } from '../family/chef-continuity.service';
+import { RealtimeService } from '../realtime/realtime.service';
+import {
+  STORAGE_SERVICE,
+  type StorageService,
+} from '../uploads/storage.service';
 
 export interface PurgeCandidate {
   userId: string;
@@ -20,29 +32,79 @@ export interface PurgeResult {
 }
 
 const ANONYMIZED_NICKNAME = '已注销用户';
+const DEFAULT_PURGE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 /**
  * 30 天冷静期到期后的账号匿名化批处理（docs/03 §7.1）。
  *
- * 供定时任务与单测直接调用；幂等：对同一用户重复执行不会产生副作用
- * （已 deleted 且已匿名化的账号会被跳过）。
- *
- * 顺序很重要：
- * 1. 逐家庭执行强制退出（先提升继任大厨，家庭空了则休眠）；
- * 2. 清凭证/第三方绑定/会话/推送令牌；
- * 3. users 行匿名化（email → deleted+<uuid>@invalid，status='deleted'）；
- * 4. 写 delete_audit_logs（仅时间/原因码，无内容）。
+ * - 生产进程内通过 OnModuleInit/OnModuleDestroy 每 6 小时自动调度一次（unref 防阻塞退出），
+ *   同时提供独立脚本 `src/scripts/purge-accounts.ts` 供系统级 cron 兜底；
+ * - 幂等：对同一用户重复执行不会产生副作用；
+ * - 顺序：逐家庭强制退出 + 广播成员离开 → 清理头像文件 → 清凭证/绑定/会话/推送 → 匿名化 users → 写审计。
  */
 @Injectable()
-export class AccountPurgeService {
+export class AccountPurgeService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AccountPurgeService.name);
+  private schedulerTimer: NodeJS.Timeout | null = null;
 
   constructor(
     @Inject(REPOSITORIES) private readonly repos: Repositories,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly continuity: ChefContinuityService,
+    @Optional() private readonly realtime?: RealtimeService,
+    @Optional() @Inject(STORAGE_SERVICE) private readonly storage?: StorageService,
   ) {}
+
+  onModuleInit(): void {
+    const enabled =
+      process.env.PURGE_SCHEDULER_ENABLED !== 'false' &&
+      process.env.NODE_ENV !== 'test' &&
+      !process.env.VITEST;
+    if (!enabled) return;
+
+    const intervalMs = Number(
+      process.env.PURGE_INTERVAL_MS ?? DEFAULT_PURGE_INTERVAL_MS,
+    );
+    const safeInterval =
+      Number.isFinite(intervalMs) && intervalMs >= 60_000
+        ? intervalMs
+        : DEFAULT_PURGE_INTERVAL_MS;
+
+    this.schedulerTimer = setInterval(() => {
+      void this.runScheduledPurge();
+    }, safeInterval);
+    if (typeof this.schedulerTimer.unref === 'function') {
+      this.schedulerTimer.unref();
+    }
+    this.logger.log(
+      `账号注销冷静期定时批处理已注册（间隔 ${Math.round(safeInterval / 60_000)} 分钟）`,
+    );
+  }
+
+  onModuleDestroy(): void {
+    if (this.schedulerTimer) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
+  }
+
+  isSchedulerActive(): boolean {
+    return this.schedulerTimer !== null;
+  }
+
+  private async runScheduledPurge(): Promise<void> {
+    try {
+      const results = await this.purgeDueAccounts();
+      if (results.length > 0) {
+        this.logger.log(`定时清理完成：共处理 ${results.length} 个冷静期届满账号`);
+      }
+    } catch (err) {
+      this.logger.error(
+        `定时清理冷静期账号失败: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
 
   /** 冷静期到期（>= N 天）的候选账号。 */
   async findDueCandidates(): Promise<PurgeCandidate[]> {
@@ -78,7 +140,7 @@ export class AccountPurgeService {
     const user = await this.repos.users.findById(userId);
     if (!user) return result;
 
-    // 1) 逐家庭强制退出（不阻塞注销）
+    // 1) 逐家庭强制退出（不阻塞注销），并通知剩余成员
     const memberships = await this.repos.families.listActiveForUser(userId);
     for (const membership of memberships) {
       try {
@@ -87,7 +149,14 @@ export class AccountPurgeService {
           userId,
         });
         result.familiesLeft += 1;
-        if (outcome.familyDormant) result.familiesDormant += 1;
+        if (outcome.familyDormant) {
+          result.familiesDormant += 1;
+        } else {
+          this.realtime?.familyMemberChanged(membership.family.id, {
+            type: 'leave',
+            userName: ANONYMIZED_NICKNAME,
+          });
+        }
       } catch (err) {
         this.logger.error(
           `注销时退出家庭 ${membership.family.id} 失败: ${
@@ -97,20 +166,42 @@ export class AccountPurgeService {
       }
     }
 
-    // 2) 清理凭证与关联记录
+    // 2) 清理个人头像文件（容错，不阻断注销）
+    if (user.avatarUrl && this.storage?.delete && this.storage?.extractRelativePath) {
+      const rel = this.storage.extractRelativePath(user.avatarUrl);
+      if (rel) {
+        const variants = [
+          rel,
+          rel.replace(/_(thumb|cover|original)\.webp$/, '_thumb.webp'),
+          rel.replace(/_(thumb|cover|original)\.webp$/, '_cover.webp'),
+          rel.replace(/_(thumb|cover|original)\.webp$/, '_original.webp'),
+        ];
+        for (const p of new Set(variants)) {
+          try {
+            await this.storage.delete(p);
+          } catch (err) {
+            this.logger.warn(
+              `清理注销用户头像文件失败 (${p}): ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+      }
+    }
+
+    // 3) 清理凭证与关联记录
     await this.repos.credentials.deleteByUserId(userId);
     await this.repos.externalIdentities.deleteAllForUser(userId);
     await this.repos.refreshTokens.deleteAllForUser(userId);
     await this.repos.devicePushTokens.deleteAllForUser(userId);
 
-    // 3) 匿名化 users 行
+    // 4) 匿名化 users 行
     await this.repos.users.anonymize(userId, {
       email: `deleted+${userId}@invalid`,
       nickname: ANONYMIZED_NICKNAME,
     });
     result.anonymized = true;
 
-    // 4) 审计
+    // 5) 审计
     await this.repos.deleteAudit.append({
       userId,
       action: 'ACCOUNT_PURGED',

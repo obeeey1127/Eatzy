@@ -11,19 +11,18 @@ import { Image, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Button, Card, StackScaffold } from '../../src/components';
 import { isMockMode } from '../../src/services/api-client';
 import { pickCompressedImage } from '../../src/services/image-picker';
-import { uploadDishImageRemote } from '../../src/services/remote';
+import { resolveImageUrl, uploadAvatarRemote } from '../../src/services/remote';
 import { useAppStore } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
 export default function ProfileSettingsScreen() {
   const user = useAppStore((state) => state.user);
-  const activeFamilyId = useAppStore((state) => state.activeFamilyId);
   const updateProfile = useAppStore((state) => state.updateProfile);
   const showToast = useAppStore((state) => state.showToast);
 
   const [nickname, setNickname] = useState(user?.nickname ?? '');
-  const [avatarUri, setAvatarUri] = useState<string | null>(user?.avatarUrl ?? null);
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(user?.avatarUrl ?? null);
+  const [avatarUri, setAvatarUri] = useState<string | null>(resolveImageUrl(user?.avatarUrl));
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(resolveImageUrl(user?.avatarUrl));
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -48,7 +47,7 @@ export default function ProfileSettingsScreen() {
 
     setAvatarUri(result.uri);
 
-    if (isMockMode() || !activeFamilyId) {
+    if (isMockMode()) {
       setAvatarUrl(result.uri);
       showToast('头像选好了（Mock 模式只存在本机）', 'info');
       return;
@@ -56,12 +55,14 @@ export default function ProfileSettingsScreen() {
 
     setBusy(true);
     try {
-      const uploaded = await uploadDishImageRemote(activeFamilyId, {
+      const uploaded = await uploadAvatarRemote({
         uri: result.uri,
         mimeType: result.mimeType,
         fileName: `avatar-${Date.now()}.jpg`,
       });
-      setAvatarUrl(uploaded.thumbUrl || uploaded.coverUrl);
+      const resolved = resolveImageUrl(uploaded.thumbUrl || uploaded.coverUrl);
+      setAvatarUri(resolved);
+      setAvatarUrl(resolved);
       showToast('头像传上去了', 'success');
     } catch {
       showToast('头像上传失败，可以稍后再试', 'warn');

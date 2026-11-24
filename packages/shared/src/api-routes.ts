@@ -9,6 +9,7 @@ export const API_ROUTES = {
     refresh: `${API_PREFIX}/auth/refresh`,
     logout: `${API_PREFIX}/auth/logout`,
     me: `${API_PREFIX}/auth/me`,
+    avatar: `${API_PREFIX}/auth/me/avatar`,
     deleteRequest: `${API_PREFIX}/auth/me/delete-request`,
     cancelDelete: `${API_PREFIX}/auth/me/cancel-delete`,
     passwordReset: `${API_PREFIX}/auth/password-reset`,

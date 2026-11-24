@@ -6,6 +6,7 @@
     "build": "nest build",
     "dev": "nest start --watch",
     "start:prod": "node dist/main.js",
+    "purge:accounts": "node dist/scripts/purge-accounts.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",

@@ -45,6 +45,7 @@ export default function AccountSettingsScreen() {
 
   const [step, setStep] = useState<Step>('overview');
   const [password, setPassword] = useState('');
+  const [acknowledged, setAcknowledged] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [candidateSheet, setCandidateSheet] = useState(false);
   const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
@@ -238,30 +239,51 @@ export default function AccountSettingsScreen() {
           <Card padding={space.md} style={styles.confirmCard}>
             <Text style={styles.confirmTitle}>二次确认</Text>
             <Text style={[typography.caption, styles.confirmHint]}>
-              请输入当前账号的登录密码。用 Sign in with Apple 注册的账号，也请填写 App 内的登录密码。
+              邮箱注册账号请输入登录密码；使用 Sign in with Apple 注册且未设密码的账号可留空，勾选下方确认后即可提交。
             </Text>
             <TextInput
               value={password}
               onChangeText={setPassword}
-              placeholder="登录密码"
+              placeholder="登录密码（Apple 登录用户可留空）"
               placeholderTextColor={colors.inkMuted}
               secureTextEntry
               autoCapitalize="none"
               maxLength={72}
               style={styles.input}
             />
+            <Pressable
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: acknowledged }}
+              onPress={() => setAcknowledged((prev) => !prev)}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingVertical: space.xs }}
+            >
+              <Text style={{ fontSize: 16, color: acknowledged ? colors.cinnabar : colors.inkMuted }}>
+                {acknowledged ? '☑' : '☐'}
+              </Text>
+              <Text style={[typography.caption, { flex: 1, color: colors.inkSoft }]}>
+                我已阅读并知晓注销影响，确认进入 30 天冷静期
+              </Text>
+            </Pressable>
             <Button
               label="确认提交注销申请"
               variant="danger"
               size="lg"
               fullWidth
               loading={submitting}
-              disabled={password.trim().length === 0}
+              disabled={!acknowledged}
               onPress={() => {
                 void submitDeletion();
               }}
             />
-            <Button label="我再想想" variant="ghost" size="md" onPress={() => setStep('overview')} />
+            <Button
+              label="我再想想"
+              variant="ghost"
+              size="md"
+              onPress={() => {
+                setAcknowledged(false);
+                setStep('overview');
+              }}
+            />
           </Card>
         </>
       )}

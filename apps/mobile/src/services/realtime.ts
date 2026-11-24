@@ -41,6 +41,7 @@ export interface RealtimeClientOptions {
 
 export class RealtimeClient {
   private socket: Socket | null = null;
+  private authTimer: ReturnType<typeof setTimeout> | null = null;
   private currentStatus: RealtimeStatus = 'idle';
   private readonly options: RealtimeClientOptions;
 
@@ -62,14 +63,12 @@ export class RealtimeClient {
     }
     const token = this.options.getAccessToken();
     if (!token) {
-      // 没登录就不该开长连接：Wave 4 里登录成功后会再调一次 connect()
       return;
     }
 
     this.setStatus('connecting');
     const socket = io(this.options.baseUrl, {
       path: this.options.path ?? '/ws',
-      // 优先 WebSocket，失败再回退 polling：国内网络对长连接握手偶尔会拦
       transports: ['websocket', 'polling'],
       reconnection: true,
       reconnectionDelay: 1500,
@@ -80,33 +79,54 @@ export class RealtimeClient {
     });
     this.socket = socket;
 
+    const clearAuthTimer = () => {
+      if (this.authTimer) {
+        clearTimeout(this.authTimer);
+        this.authTimer = null;
+      }
+    };
+
     socket.on('connect', () => {
       const freshToken = this.options.getAccessToken();
       if (!freshToken) {
-        socket.disconnect();
+        this.teardownSocket();
         this.setStatus('offline');
         return;
       }
-      // 协议要求：连上后第一帧就是 AUTH，待服务端回 AUTH_OK 后进入 online
+      clearAuthTimer();
+      this.authTimer = setTimeout(() => {
+        if (this.currentStatus !== 'online') {
+          this.teardownSocket();
+          this.setStatus('rejected');
+        }
+      }, 6000);
       socket.emit(WS_EVENTS.AUTH, { type: 'AUTH', token: freshToken });
     });
 
     socket.on(WS_EVENTS.AUTH_OK, () => {
+      clearAuthTimer();
       this.setStatus('online');
     });
 
     socket.on(WS_EVENTS.AUTH_ERROR, () => {
-      // token 过期且刷新失败：先断开，等下一次登录态变化再重连，避免死循环重试
+      // 彻底清理 socket 引用，让上层刷新 Token 后可以重新 connect() 恢复实时推送
+      clearAuthTimer();
+      this.teardownSocket();
       this.setStatus('rejected');
-      socket.disconnect();
     });
 
     socket.on('disconnect', () => {
-      this.setStatus('offline');
+      clearAuthTimer();
+      if (this.socket === socket) {
+        this.setStatus('offline');
+      }
     });
 
     socket.on('connect_error', () => {
-      this.setStatus('offline');
+      clearAuthTimer();
+      if (this.socket === socket) {
+        this.setStatus('offline');
+      }
     });
 
     for (const eventName of REALTIME_EVENTS) {
@@ -117,13 +137,21 @@ export class RealtimeClient {
   }
 
   disconnect(): void {
+    this.teardownSocket();
+    this.setStatus('idle');
+  }
+
+  private teardownSocket(): void {
+    if (this.authTimer) {
+      clearTimeout(this.authTimer);
+      this.authTimer = null;
+    }
     const socket = this.socket;
     this.socket = null;
     if (socket) {
       socket.removeAllListeners();
       socket.disconnect();
     }
-    this.setStatus('idle');
   }
 
   private setStatus(status: RealtimeStatus): void {

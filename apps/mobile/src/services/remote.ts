@@ -244,45 +244,84 @@ export interface UploadableImage {
   fileName?: string | null;
 }
 
-/** D7：multipart 上传，成功回 { coverUrl, thumbUrl, ... } */
-export async function uploadDishImageRemote(
-  familyId: string,
+/** 将服务端可能返回的相对路径（如 /uploads/...）规范为 React Native 可加载的绝对 URL。 */
+export function resolveImageUrl(url: string | null | undefined): string | null {
+  if (!url) {
+    return null;
+  }
+  const trimmed = url.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (/^(https?:|file:|data:|content:)/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/')) {
+    const base = getApiClientConfig().baseUrl.replace(/\/+$/, '');
+    return `${base}${trimmed}`;
+  }
+  return trimmed;
+}
+
+async function uploadMultipartImage(
+  route: string,
   image: UploadableImage,
+  fallbackName: string,
 ): Promise<{ coverUrl: string; thumbUrl: string; hash: string }> {
   const { getAccessToken } = getApiClientConfig();
   const token = getAccessToken();
   const form = new FormData();
-  // RN 的 FormData 接受 { uri, name, type } 这种「文件对象」，浏览器类型定义里没有，
-  // 只能显式断言成 Blob，运行期才会被 RN 的网络层识别。
   form.append('file', {
     uri: image.uri,
-    name: image.fileName ?? `dish-${Date.now()}.jpg`,
+    name: image.fileName ?? fallbackName,
     type: image.mimeType ?? 'image/jpeg',
   } as unknown as Blob);
 
-  const response = await fetch(buildUrl(API_ROUTES.dishes.uploads(familyId)), {
+  const response = await fetch(buildUrl(route), {
     method: 'POST',
     headers: {
       Accept: 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      // 不要手写 Content-Type：让 RN 自己带 boundary，否则服务端解析失败
     },
     body: form,
   });
 
   const raw = await response.text();
   if (!response.ok) {
-    throw new ApiError('E1002', '图片上传失败，可以先用占位图，稍后再补');
+    throw new ApiError('E1002', '图片上传失败，请稍后再试');
   }
   const parsed = UploadImageResponseSchema.safeParse(JSON.parse(raw || '{}'));
   if (!parsed.success) {
     throw new ApiError('E1002', '图片上传成功，但返回地址格式不对');
   }
   return {
-    coverUrl: parsed.data.coverUrl,
-    thumbUrl: parsed.data.thumbUrl,
+    coverUrl: resolveImageUrl(parsed.data.coverUrl) ?? parsed.data.coverUrl,
+    thumbUrl: resolveImageUrl(parsed.data.thumbUrl) ?? parsed.data.thumbUrl,
     hash: parsed.data.hash,
   };
+}
+
+/** D7：菜品封面上传（大厨专属） */
+export async function uploadDishImageRemote(
+  familyId: string,
+  image: UploadableImage,
+): Promise<{ coverUrl: string; thumbUrl: string; hash: string }> {
+  return uploadMultipartImage(
+    API_ROUTES.dishes.uploads(familyId),
+    image,
+    `dish-${Date.now()}.jpg`,
+  );
+}
+
+/** 个人头像上传（所有已登录成员含食客可用） */
+export async function uploadAvatarRemote(
+  image: UploadableImage,
+): Promise<{ coverUrl: string; thumbUrl: string; hash: string }> {
+  return uploadMultipartImage(
+    API_ROUTES.auth.avatar,
+    image,
+    `avatar-${Date.now()}.jpg`,
+  );
 }
 
 // ------------------------------------------------------------------ 点单与审批

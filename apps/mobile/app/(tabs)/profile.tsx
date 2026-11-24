@@ -14,6 +14,7 @@ import type { MemberRole } from '@eatzy/shared';
 import { Button, Card, TabScaffold, TagBadge } from '../../src/components';
 import { BRAND } from '../../src/content/onboarding';
 import { VIEW_MODE_HINT, VIEW_MODE_LABEL } from '../../src/content/labels';
+import { resolveImageUrl } from '../../src/services/remote';
 import {
   ACCOUNT_DELETION_COOLDOWN_DAYS,
   selectActiveFamily,
@@ -72,8 +73,12 @@ export default function ProfileScreen() {
       >
         <View style={styles.profileRow}>
           <View style={styles.avatar}>
-            {user?.avatarUrl ? (
-              <Image source={{ uri: user.avatarUrl }} style={styles.avatarImage} resizeMode="cover" />
+            {resolveImageUrl(user?.avatarUrl) ? (
+              <Image
+                source={{ uri: resolveImageUrl(user?.avatarUrl) ?? '' }}
+                style={styles.avatarImage}
+                resizeMode="cover"
+              />
             ) : (
               <Text style={styles.avatarText}>{(user?.nickname ?? '家').slice(0, 1)}</Text>
             )}

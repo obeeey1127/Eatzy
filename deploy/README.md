@@ -43,7 +43,8 @@ JWT_ACCESS_TTL_SECONDS=900
 JWT_REFRESH_TTL_DAYS=30
 APPLE_BUNDLE_ID=com.eatzy.app
 UPLOAD_DIR=/data/eatzy/uploads
-PUBLIC_BASE_URL=https://api.你的域名:8443
+UPLOAD_PUBLIC_BASE_URL=https://api.你的域名:8443/uploads
+PURGE_SCHEDULER_ENABLED=true
 APP_LATEST_VERSION=0.1.0
 APP_MIN_SUPPORTED_VERSION=0.1.0
 APP_ANDROID_APK_URL=
@@ -78,6 +79,13 @@ sudo systemctl daemon-reload && sudo systemctl enable --now eatzy
 
 ## 二、日常一键发布（在你的 Mac 上执行）
 
+> **前置权限配置（一次性，防非交互 SSH 报 sudo 密码错误）**：
+> 代码目录 `/opt/eatzy` 归部署用户（默认 `ubuntu`）所有，`/data/eatzy/uploads` 与 `/etc/eatzy/server.env`（600）归运行用户 `eatzy` 所有。请在服务器上运行 `sudo visudo -f /etc/sudoers.d/eatzy-deploy` 添加：
+> ```text
+> ubuntu ALL=(eatzy) NOPASSWD: /usr/bin/bash
+> ubuntu ALL=(root) NOPASSWD: /usr/bin/systemctl restart eatzy, /usr/bin/test -f /etc/eatzy/server.env
+> ```
+
 ```bash
 bash deploy/scripts/deploy-via-tailscale.sh 100.x.x.x ubuntu
 ```
@@ -108,5 +116,20 @@ EXPO_PUBLIC_USE_MOCK=false EXPO_PUBLIC_API_URL=https://api.你的域名:8443 npx
 
 ### 方式 C：正式上架切换 443（ICP + App 备案通过后）
 1. 将 `/etc/nginx/sites-available/eatzy.conf` 换为 `deploy/nginx/eatzy-prod-443.conf` 并 `nginx -t && systemctl reload nginx`。
-2. 更新 `/etc/eatzy/server.env` 中的 `PUBLIC_BASE_URL` 去掉 `:8443` 并重启 `sudo systemctl restart eatzy`。
+2. 更新 `/etc/eatzy/server.env` 中的 `UPLOAD_PUBLIC_BASE_URL` 去掉 `:8443`（如 `https://api.你的域名/uploads`）并重启 `sudo systemctl restart eatzy`。
 3. 购买 Apple Developer Program（$99/年）后执行 `npx eas-cli build -p ios --profile production` 与 `eas submit` 推送 TestFlight / App Store。
+
+---
+
+## 四、正式提交 App Store 上架前 10 项必检替换清单
+
+1. **真实客服邮箱**：将 `legal/privacy-policy.html`、`legal/terms-of-service.html` 及 `apps/mobile/app/settings/about.tsx` 中的 `support@example.com` 替换为真实长期可用邮箱，并删除 HTML 页内的「替换处说明」提示框。
+2. **正式合规页 URL**：将 `assets/store-copy.json` 与 `apps/mobile/src/content/onboarding.ts` 中的 `privacyPolicyUrl`、`termsOfServiceUrl` 替换为真实域名并验证 `curl -I https://api.你的域名/legal/privacy-policy.html` 返回 200 且含 HSTS/安全头。
+3. **ICP + 工信部 App 备案号**：回填至 `legal/` 页脚及 App Store Connect「China mainland」字段。
+4. **审核专用 Demo 账号**：在生产库创建审核家庭（含 3~8 道菜与 2 条点单），把真实账号密码填入 `assets/store-copy.json → demoAccount` 及 App Store Connect Review Notes。
+5. **1024×1024 PNG 图标**：将 `apps/mobile/assets/brand-logo.jpeg` 导出为 1024×1024 PNG（无透明通道供 iOS 商店图标，另备前景透明 PNG 供 Android Adaptive Icon）并更新 `apps/mobile/app.json`。
+6. **生产环境变量核对**：确认 `UPLOAD_PUBLIC_BASE_URL` 为 `https://.../uploads`、`JWT_*_SECRET` 为随机 64 位 hex、`PURGE_SCHEDULER_ENABLED=true`。
+7. **注销清理验证**：测试账号执行 `sudo -u eatzy /usr/local/bin/eatzy-purge-accounts.sh` 验证冷静期届满账号匿名化与头像文件删除。
+8. **真机权限实测**：验证大厨传菜品图、食客改头像（`POST /v1/auth/me/avatar`）、Apple 登录用户留空密码注销均返回 200。
+9. **Android Keystore 离线备份**：下载并妥善保管 EAS 托管的签名密钥。
+10. **数据备份恢复演练**：抽查 `/data/backups/postgres/eatzy-*.sql.gz` 权限为 `600` 并演练一次恢复。
