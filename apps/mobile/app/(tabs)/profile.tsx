@@ -1,27 +1,24 @@
 /**
- * P40 我的：账号、家庭入口、视角切换、推送设置说明、关于与合规。
- * 推送设置直接复用 assets/android-autostart-guides.json 的文案（国内安卓省电策略那段），
- * 避免同一套操作步骤在文档和 App 里写成两个版本。
+ * P40 我的：账号、家庭入口、视角切换、设置入口。
+ *
+ * 这一页只做「导航 + 一眼看清身份」，具体设置都落到独立子页：
+ *   个人资料 P40-1 · 推送与保活 P40-3 · 关于与合规 P40-4 · 账号与注销 P40-5。
+ * 厂商保活指引不再是这里的弹层，而是 P40-3 的正文，避免同一套步骤在两处维护。
  */
 import { useRouter } from 'expo-router';
 import Constants from 'expo-constants';
-import { useMemo, useState } from 'react';
-import {
-  Linking,
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { useMemo } from 'react';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { MemberRole } from '@eatzy/shared';
 
-import autostartGuides from '../../../../assets/android-autostart-guides.json';
 import { Button, Card, TabScaffold, TagBadge } from '../../src/components';
-import { BRAND, LEGAL_COPY } from '../../src/content/onboarding';
+import { BRAND } from '../../src/content/onboarding';
 import { VIEW_MODE_HINT, VIEW_MODE_LABEL } from '../../src/content/labels';
-import { selectActiveFamily, useAppStore } from '../../src/store/useAppStore';
+import {
+  ACCOUNT_DELETION_COOLDOWN_DAYS,
+  selectActiveFamily,
+  useAppStore,
+} from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
 export default function ProfileScreen() {
@@ -33,9 +30,6 @@ export default function ProfileScreen() {
   const activeViewMode = useAppStore((state) => state.activeViewMode);
   const toggleViewMode = useAppStore((state) => state.toggleViewMode);
   const logout = useAppStore((state) => state.logout);
-  const showToast = useAppStore((state) => state.showToast);
-
-  const [pushSheetOpen, setPushSheetOpen] = useState(false);
 
   const myMember = useMemo(() => {
     if (!activeFamilyId || !user) {
@@ -56,13 +50,33 @@ export default function ProfileScreen() {
   );
 
   const version = Constants.expoConfig?.version ?? '0.1.0';
+  const inCooldown = Boolean(user?.deleteRequestedAt);
 
   return (
     <TabScaffold title="我的" subtitle={family?.name ?? '还没进家庭'}>
-      <Card padding={space.md} style={styles.profileCard}>
+      {inCooldown ? (
+        <Card tone="wash" padding={space.sm}>
+          <Pressable onPress={() => router.push('/settings/account')}>
+            <Text style={[typography.caption, styles.cooldownText]}>
+              你的账号正在 {ACCOUNT_DELETION_COOLDOWN_DAYS} 天注销冷静期里。点这里可以撤回申请 →
+            </Text>
+          </Pressable>
+        </Card>
+      ) : null}
+
+      <Card
+        padding={space.md}
+        style={styles.profileCard}
+        onPress={() => router.push('/settings/profile')}
+        accessibilityLabel="打开个人资料"
+      >
         <View style={styles.profileRow}>
           <View style={styles.avatar}>
-            <Text style={styles.avatarText}>{(user?.nickname ?? '家').slice(0, 1)}</Text>
+            {user?.avatarUrl ? (
+              <Image source={{ uri: user.avatarUrl }} style={styles.avatarImage} resizeMode="cover" />
+            ) : (
+              <Text style={styles.avatarText}>{(user?.nickname ?? '家').slice(0, 1)}</Text>
+            )}
           </View>
           <View style={styles.profileText}>
             <View style={styles.nameRow}>
@@ -73,6 +87,7 @@ export default function ProfileScreen() {
               />
             </View>
             <Text style={[typography.caption, styles.email]}>{user?.email ?? '—'}</Text>
+            <Text style={[typography.caption, styles.editHint]}>点这里改昵称和头像 ›</Text>
           </View>
         </View>
         <View style={styles.viewModeRow}>
@@ -106,43 +121,35 @@ export default function ProfileScreen() {
         <Divider />
         <Row label="邀请家人" hint="8 位邀请码" onPress={() => router.push('/family/invite')} />
         <Divider />
-        <Row
-          label="再建一个家庭"
-          hint="当大厨"
-          onPress={() => router.push('/family/setup')}
-        />
+        <Row label="再建一个家庭" hint="当大厨" onPress={() => router.push('/family/setup')} />
       </Card>
 
       <Card padding={0} style={styles.listCard}>
-        <Row label="推送设置" hint="安卓自启动指引" onPress={() => setPushSheetOpen(true)} />
+        <Row label="个人资料" hint="昵称 / 头像" onPress={() => router.push('/settings/profile')} />
+        <Divider />
+        <Row
+          label="推送与保活"
+          hint="安卓自启动指引"
+          onPress={() => router.push('/settings/notifications')}
+        />
         <Divider />
         <Row
           label="关于易吃"
           hint={`v${version}`}
-          onPress={() => showToast(`${BRAND.nameZh} v${version} · ${BRAND.tagline}`, 'info')}
+          onPress={() => router.push('/settings/about')}
         />
         <Divider />
         <Row
-          label="隐私政策"
+          label="隐私政策与用户协议"
           hint="上架合规"
-          onPress={() => {
-            void Linking.openURL(LEGAL_COPY.privacyPolicyUrl);
-          }}
+          onPress={() => router.push('/settings/about')}
         />
         <Divider />
         <Row
-          label="用户协议"
-          hint=""
-          onPress={() => {
-            void Linking.openURL(LEGAL_COPY.termsOfServiceUrl);
-          }}
-        />
-        <Divider />
-        <Row
-          label="注销账号"
-          hint="30 天冷静期（Wave 3）"
-          onPress={() => showToast('注销流程（P40-5）在 Wave 3 上线，先不给你挖坑', 'info')}
-          tone="warn"
+          label="账号管理"
+          hint={inCooldown ? '冷静期中' : '退出家庭 / 注销账号'}
+          onPress={() => router.push('/settings/account')}
+          tone={inCooldown ? 'warn' : 'plain'}
         />
       </Card>
 
@@ -159,37 +166,6 @@ export default function ProfileScreen() {
       <Text style={[typography.caption, styles.footerNote]}>
         {BRAND.nameZh}（{BRAND.nameEn}）· 家庭私有外卖点单，不做配送与支付
       </Text>
-
-      <Modal
-        visible={pushSheetOpen}
-        transparent
-        animationType="fade"
-        statusBarTranslucent
-        onRequestClose={() => setPushSheetOpen(false)}
-      >
-        <Pressable style={styles.scrim} onPress={() => setPushSheetOpen(false)}>
-          <Pressable style={styles.sheet} onPress={() => undefined}>
-            <View style={styles.sheetHandle} />
-            <Text style={[typography.h2, styles.sheetTitle]}>推送设置</Text>
-            <ScrollView style={styles.sheetScroll} contentContainerStyle={styles.sheetContent}>
-              <Text style={[typography.body, styles.sheetIntro]}>{autostartGuides.intro}</Text>
-              <Text style={[typography.caption, styles.sheetWhy]}>{autostartGuides.why}</Text>
-              {autostartGuides.guides.map((guide) => (
-                <Card key={guide.id} padding={space.sm} style={styles.guideCard}>
-                  <Text style={styles.guideTitle}>{guide.displayName}</Text>
-                  {guide.steps.map((step, index) => (
-                    <Text key={`${guide.id}-${index}`} style={[typography.caption, styles.step]}>
-                      {index + 1}. {step}
-                    </Text>
-                  ))}
-                  <Text style={[typography.caption, styles.guideTip]}>{guide.tip}</Text>
-                </Card>
-              ))}
-            </ScrollView>
-            <Button label="知道了" size="md" fullWidth onPress={() => setPushSheetOpen(false)} />
-          </Pressable>
-        </Pressable>
-      </Modal>
     </TabScaffold>
   );
 }
@@ -226,6 +202,9 @@ function Divider() {
 }
 
 const styles = StyleSheet.create({
+  cooldownText: {
+    color: colors.cinnabar,
+  },
   profileCard: {
     gap: space.sm,
   },
@@ -241,6 +220,11 @@ const styles = StyleSheet.create({
     backgroundColor: colors.cinnabar,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarImage: {
+    width: '100%',
+    height: '100%',
   },
   avatarText: {
     fontFamily: fonts.brand,
@@ -266,6 +250,9 @@ const styles = StyleSheet.create({
   },
   email: {
     color: colors.inkMuted,
+  },
+  editHint: {
+    color: colors.cinnabar,
   },
   viewModeRow: {
     flexDirection: 'row',
@@ -330,58 +317,5 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     color: colors.inkMuted,
     marginTop: space.xs,
-  },
-  scrim: {
-    flex: 1,
-    backgroundColor: colors.scrim,
-    justifyContent: 'flex-end',
-  },
-  sheet: {
-    maxHeight: '86%',
-    backgroundColor: colors.bgCard,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
-    paddingHorizontal: space.lg,
-    paddingTop: space.xs,
-    paddingBottom: space.xl,
-    gap: space.sm,
-  },
-  sheetHandle: {
-    alignSelf: 'center',
-    width: 40,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.line,
-    marginBottom: space.xs,
-  },
-  sheetTitle: {
-    fontFamily: fonts.brand,
-  },
-  sheetScroll: {
-    flexGrow: 0,
-  },
-  sheetContent: {
-    gap: space.sm,
-  },
-  sheetIntro: {
-    color: colors.inkSoft,
-  },
-  sheetWhy: {
-    color: colors.inkMuted,
-  },
-  guideCard: {
-    gap: 4,
-  },
-  guideTitle: {
-    fontFamily: fonts.body,
-    fontSize: 15,
-    fontWeight: '600',
-    color: colors.ink,
-  },
-  step: {
-    color: colors.inkSoft,
-  },
-  guideTip: {
-    color: colors.cinnabar,
   },
 });

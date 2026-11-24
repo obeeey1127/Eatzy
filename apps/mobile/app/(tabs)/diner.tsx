@@ -1,7 +1,7 @@
 /**
- * P10 点餐首页（食客视角门面）——Wave 2 骨架版：
- *   家庭胶囊 → 餐次切换 → 盲盒 → 分类筛选 → 菜品卡片流 → 购物车浮条 → 购物车浮层。
- * 菜品详情（P10-1）、盲盒参数弹窗（P10-2）留到 Wave 3，这里先把数据流与 store 打通。
+ * P10 点餐首页（食客视角门面）：
+ *   家庭胶囊 → 餐次切换 → 盲盒入口 → 分类筛选 → 菜品卡片流 → 购物车浮条 → 购物车浮层 → P12 结果页。
+ * 卡片点进去是 P10-1 菜品详情；盲盒是 P10-2 独立弹层组件。
  */
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
@@ -24,6 +24,7 @@ import {
 } from '@eatzy/shared';
 
 import {
+  BlindboxModal,
   Button,
   Card,
   DishStatusTag,
@@ -35,7 +36,6 @@ import {
 import {
   addDaysToCalendarDate,
   mealSlotLabel,
-  rollBlindbox,
   todayCalendarDate,
 } from '../../src/services/mock-data';
 import {
@@ -67,6 +67,8 @@ export default function DinerScreen() {
 
   const [category, setCategory] = useState<DishCategory | 'ALL'>('ALL');
   const [cartOpen, setCartOpen] = useState(false);
+  const [blindboxOpen, setBlindboxOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const today = todayCalendarDate();
   const tomorrow = addDaysToCalendarDate(today, 1);
@@ -98,23 +100,23 @@ export default function DinerScreen() {
       showToast('拿手菜太少了，盲盒不够摇 🎲 先去菜库添两道', 'warn');
       return;
     }
-    const plan = rollBlindbox(dishes, 3, 'BALANCED');
-    applyBlindbox(plan);
+    setBlindboxOpen(true);
   }
 
-  function handleSubmit() {
-    const result = submitOrder();
+  async function handleSubmit() {
+    if (submitting) {
+      return;
+    }
+    setSubmitting(true);
+    const result = await submitOrder();
+    setSubmitting(false);
     if (!result.ok) {
       showToast(result.message, 'warn');
       return;
     }
     setCartOpen(false);
-    showToast(
-      existingOrder
-        ? `已经追加到${mealSlotLabel(cartMealDate, cartMealType)}`
-        : `${mealSlotLabel(cartMealDate, cartMealType)}点好了，等大厨点头`,
-      'success',
-    );
+    const orderId = result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '';
+    router.push({ pathname: '/order/result', params: { orderId } });
   }
 
   return (
@@ -179,13 +181,15 @@ export default function DinerScreen() {
 
       {existingOrder ? (
         <Card tone="wash" padding={space.sm}>
-          <Text style={[typography.caption, styles.existingHint]}>
-            {existingOrder.status === 'OPEN'
-              ? `${mealSlotLabel(existingOrder.mealDate, existingOrder.mealType)}已经有单子了，提交会追加进同一单。`
-              : existingOrder.status === 'LOCKED'
-                ? '这餐大厨已经锁单在备菜，暂时不能再追加，下一餐再点吧。'
-                : '这餐已经开火了，下一餐再点吧。'}
-          </Text>
+          <Pressable onPress={() => router.push({ pathname: '/order/[orderId]', params: { orderId: existingOrder.id } })}>
+            <Text style={[typography.caption, styles.existingHint]}>
+              {existingOrder.status === 'OPEN'
+                ? `${mealSlotLabel(existingOrder.mealDate, existingOrder.mealType)}已经有单子了，提交会追加进同一单。点这里看已点的菜 →`
+                : existingOrder.status === 'LOCKED'
+                  ? '这餐大厨已经锁单在备菜，暂时不能再追加，下一餐再点吧。'
+                  : '这餐已经开火了，下一餐再点吧。'}
+            </Text>
+          </Pressable>
         </Card>
       ) : null}
 
@@ -224,10 +228,8 @@ export default function DinerScreen() {
           illustration="empty-menu"
           title="大厨还没上传菜单"
           description="催一催 TA，把拿手菜放进来，今晚就不用再问了。"
-          actionLabel="催大厨上菜单"
-          onAction={() => showToast('提醒已经捎给大厨了（Wave 3 接 WS 推送）', 'info')}
-          secondaryLabel="去菜库看看"
-          onSecondary={() => router.push('/(tabs)/dishes')}
+          actionLabel="去菜库看看"
+          onAction={() => router.push('/(tabs)/dishes')}
         />
       ) : filtered.length === 0 ? (
         <EmptyState
@@ -244,7 +246,7 @@ export default function DinerScreen() {
             <DishCard
               key={dish.id}
               dish={dish}
-              onPress={() => showToast('菜品详情在 Wave 3 上线，先加进购物车吧', 'info')}
+              onPress={() => router.push({ pathname: '/dish/[dishId]', params: { dishId: dish.id } })}
               onAdd={() => {
                 addToCart(dish, 1);
                 showToast(`「${dish.name}」进购物车了`, 'success');
@@ -330,12 +332,24 @@ export default function DinerScreen() {
               label={existingOrder?.status === 'OPEN' ? '追加进这一单' : '提交点单'}
               size="lg"
               fullWidth
-              disabled={cart.length === 0 || (existingOrder != null && existingOrder.status !== 'OPEN')}
-              onPress={handleSubmit}
+              loading={submitting}
+              disabled={
+                cart.length === 0 || (existingOrder != null && existingOrder.status !== 'OPEN')
+              }
+              onPress={() => {
+                void handleSubmit();
+              }}
             />
           </Pressable>
         </Pressable>
       </Modal>
+
+      <BlindboxModal
+        visible={blindboxOpen}
+        onClose={() => setBlindboxOpen(false)}
+        onApply={(plan) => applyBlindbox(plan)}
+        onGoToDishes={() => router.push('/(tabs)/dishes')}
+      />
     </TabScaffold>
   );
 }

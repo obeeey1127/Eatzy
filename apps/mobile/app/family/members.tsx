@@ -50,10 +50,12 @@ export default function FamilyMembersScreen() {
           text: promoting ? '升级' : '降级',
           style: promoting ? 'default' : 'destructive',
           onPress: () => {
-            const result = updateMemberRole(userId, nextRole);
-            if (!result.ok) {
-              Alert.alert('这一步做不了', result.message, [{ text: '知道了' }]);
-            }
+            void (async () => {
+              const result = await updateMemberRole(userId, nextRole);
+              if (!result.ok) {
+                Alert.alert('这一步做不了', result.message, [{ text: '知道了' }]);
+              }
+            })();
           },
         },
       ],
@@ -70,10 +72,12 @@ export default function FamilyMembersScreen() {
           text: '移出',
           style: 'destructive',
           onPress: () => {
-            const result = removeMember(userId);
-            if (!result.ok) {
-              Alert.alert('这一步做不了', result.message, [{ text: '知道了' }]);
-            }
+            void (async () => {
+              const result = await removeMember(userId);
+              if (!result.ok) {
+                Alert.alert('这一步做不了', result.message, [{ text: '知道了' }]);
+              }
+            })();
           },
         },
       ],

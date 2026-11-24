@@ -1,18 +1,16 @@
 /**
- * P20 厨房今日看板（大厨视角第二门面）——Wave 2 骨架版。
- * 已接通：拼单汇总、逐菜同意/微调/驳回（驳回必填理由）、锁单、开火、
- * 买菜清单勾选（双单位并排 + 「家里已有」折叠）、完成收尾。
- * 烹饪视图 P22 / 复盘弹层 P22-1 留到 Wave 3。
+ * P20 厨房今日看板（大厨视角第二门面）。
+ *
+ * 这一页只做「决策」，不把长内容塞进来：
+ *  - P20-1 逐菜审批（同意 / 微调 / 驳回必填理由）→ 锁单 → 开火，都在卡片里完成；
+ *  - P20-2 拼单汇总：同一餐次按人 / 按菜两种看法一键切换；
+ *  - P21 买菜清单与 P22 烹饪视图是独立沉浸页，卡片上只放入口按钮。
+ * 这样大厨在菜市场或灶台前能直接进对应的沉浸页，而不是在长列表里滚。
  */
+import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import {
-  INGREDIENT_CATEGORY_LABELS,
-  type IngredientCategory,
-  type MealOrder,
-  type OrderItem,
-  type ShoppingListResponse,
-} from '@eatzy/shared';
+import type { MealOrder, OrderItem, ShoppingListResponse } from '@eatzy/shared';
 
 import {
   Button,
@@ -40,6 +38,7 @@ interface DecisionDraft {
 type DecideHandler = (item: OrderItem, mode: 'REJECT' | 'ADJUST') => void;
 
 export default function KitchenScreen() {
+  const router = useRouter();
   const activeFamilyId = useAppStore((state) => state.activeFamilyId);
   const ordersByFamily = useAppStore((state) => state.ordersByFamily);
   const shoppingListByOrder = useAppStore((state) => state.shoppingListByOrder);
@@ -49,7 +48,6 @@ export default function KitchenScreen() {
   const showToast = useAppStore((state) => state.showToast);
 
   const [draft, setDraft] = useState<DecisionDraft | null>(null);
-  const [pantryOpen, setPantryOpen] = useState<Record<string, boolean>>({});
 
   const today = todayCalendarDate();
 
@@ -70,6 +68,12 @@ export default function KitchenScreen() {
 
   const todayOrders = sortedOrders.filter((order) => order.mealDate === today);
   const otherOrders = sortedOrders.filter((order) => order.mealDate !== today);
+
+  /** 最近一个已开火的餐次：给「去买菜 / 去做菜」两个快捷入口用 */
+  const latestApproved = useMemo(
+    () => sortedOrders.find((order) => order.status === 'APPROVED') ?? null,
+    [sortedOrders],
+  );
 
   if (activeViewMode !== 'CHEF') {
     return (
@@ -103,14 +107,17 @@ export default function KitchenScreen() {
     });
   };
 
-  function submitDraft() {
+  const submitDraft = async () => {
     if (!draft) {
       return;
     }
     const result =
       draft.mode === 'REJECT'
-        ? decideItem(draft.orderId, draft.itemId, { action: 'REJECT', reason: draft.reason })
-        : decideItem(draft.orderId, draft.itemId, {
+        ? await decideItem(draft.orderId, draft.itemId, {
+            action: 'REJECT',
+            reason: draft.reason,
+          })
+        : await decideItem(draft.orderId, draft.itemId, {
             action: 'ADJUST',
             newQuantity: draft.quantity,
             newRemark: draft.remark.trim().length > 0 ? draft.remark : null,
@@ -121,19 +128,17 @@ export default function KitchenScreen() {
       return;
     }
     setDraft(null);
-  }
+  };
 
-  /** 每个订单卡片只传「跟卡片自身相关的」状态，其余动作由卡片直接调 store */
   const renderOrder = (order: MealOrder) => (
     <KitchenOrderCard
       key={order.id}
       order={order}
       shoppingList={shoppingListByOrder[order.id] ?? null}
-      pantryOpen={pantryOpen[order.id] ?? false}
-      onTogglePantry={() =>
-        setPantryOpen((current) => ({ ...current, [order.id]: !current[order.id] }))
-      }
       onDecide={openDraft}
+      onOpenShopping={() => router.push({ pathname: '/kitchen/shopping/[orderId]', params: { orderId: order.id } })}
+      onOpenCook={() => router.push({ pathname: '/kitchen/cook/[orderId]', params: { orderId: order.id } })}
+      onOpenOrder={() => router.push({ pathname: '/order/[orderId]', params: { orderId: order.id } })}
     />
   );
 
@@ -141,14 +146,50 @@ export default function KitchenScreen() {
     <TabScaffold
       title="厨房看板"
       subtitle={`今天 · ${today} · ${todayOrders.length} 个餐次有动静`}
+      headerRight={
+        <Button
+          label="＋ 新建菜品"
+          variant="ghost"
+          size="sm"
+          onPress={() => router.push('/dish/edit')}
+        />
+      }
     >
+      {/* 大厨常用三件事的直达入口 */}
+      <View style={styles.quickRow}>
+        <Button
+          label="菜库"
+          variant="secondary"
+          size="sm"
+          onPress={() => router.push('/(tabs)/dishes')}
+        />
+        <Button
+          label="买菜清单"
+          variant={latestApproved ? 'primary' : 'secondary'}
+          size="sm"
+          disabled={!latestApproved}
+          onPress={() =>
+            latestApproved ? router.push({ pathname: '/kitchen/shopping/[orderId]', params: { orderId: latestApproved.id } }) : undefined
+          }
+        />
+        <Button
+          label="进厨房做菜"
+          variant={latestApproved ? 'primary' : 'secondary'}
+          size="sm"
+          disabled={!latestApproved}
+          onPress={() =>
+            latestApproved ? router.push({ pathname: '/kitchen/cook/[orderId]', params: { orderId: latestApproved.id } }) : undefined
+          }
+        />
+      </View>
+
       {sortedOrders.length === 0 ? (
         <EmptyState
           illustration="empty-orders"
           title="今天还没有人点单"
           description="把菜单放进菜库，家人就能像点外卖一样点了。"
           actionLabel="去菜库添菜"
-          onAction={() => showToast('菜库编辑在 Wave 3 上线', 'info')}
+          onAction={() => router.push('/(tabs)/dishes')}
         />
       ) : (
         <>
@@ -243,7 +284,14 @@ export default function KitchenScreen() {
               </>
             ) : null}
 
-            <Button label="确认" size="lg" fullWidth onPress={submitDraft} />
+            <Button
+              label="确认"
+              size="lg"
+              fullWidth
+              onPress={() => {
+                void submitDraft();
+              }}
+            />
             <Button label="先不处理" variant="ghost" size="sm" onPress={() => setDraft(null)} />
           </Pressable>
         </Pressable>
@@ -255,25 +303,28 @@ export default function KitchenScreen() {
 interface KitchenOrderCardProps {
   order: MealOrder;
   shoppingList: ShoppingListResponse | null;
-  pantryOpen: boolean;
-  onTogglePantry: () => void;
   onDecide: DecideHandler;
+  onOpenShopping: () => void;
+  onOpenCook: () => void;
+  onOpenOrder: () => void;
 }
 
 function KitchenOrderCard({
   order,
   shoppingList,
-  pantryOpen,
-  onTogglePantry,
   onDecide,
+  onOpenShopping,
+  onOpenCook,
+  onOpenOrder,
 }: KitchenOrderCardProps) {
   const decideItem = useAppStore((state) => state.decideItem);
   const lockOrder = useAppStore((state) => state.lockOrder);
   const approveOrder = useAppStore((state) => state.approveOrder);
   const completeOrder = useAppStore((state) => state.completeOrder);
-  const toggleShoppingItem = useAppStore((state) => state.toggleShoppingItem);
-  const markAllShoppingBought = useAppStore((state) => state.markAllShoppingBought);
   const showToast = useAppStore((state) => state.showToast);
+
+  const [byPerson, setByPerson] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   const pendingCount = order.items.filter((item) => item.status === 'PENDING').length;
   const confirmedCount = order.items.filter(
@@ -281,79 +332,136 @@ function KitchenOrderCard({
   ).length;
   const requesters = Array.from(new Set(order.items.map((item) => item.requesterName)));
 
-  function run(action: { ok: boolean; message: string }) {
-    if (!action.ok) {
-      showToast(action.message, 'warn');
+  const allShoppingItems = shoppingList
+    ? [...shoppingList.groups.flatMap((group) => group.items), ...shoppingList.pantryItems]
+    : [];
+  const boughtCount = allShoppingItems.filter((item) => item.isBought).length;
+
+  const personGroups = useMemo(() => {
+    const buckets = new Map<string, OrderItem[]>();
+    for (const item of order.items) {
+      const list = buckets.get(item.requesterName) ?? [];
+      list.push(item);
+      buckets.set(item.requesterName, list);
     }
-  }
+    return Array.from(buckets.entries());
+  }, [order.items]);
+
+  const run = async (action: Promise<{ ok: boolean; message: string }>) => {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    const result = await action;
+    setBusy(false);
+    if (!result.ok) {
+      showToast(result.message, 'warn');
+    }
+  };
+
+  const renderItem = (item: OrderItem) => (
+    <View key={item.id} style={styles.itemBlock}>
+      <View style={styles.itemRow}>
+        <View style={styles.itemMain}>
+          <Text style={styles.itemName}>
+            {item.dishName}
+            <Text style={styles.itemQty}> ×{item.quantity}</Text>
+            {byPerson ? null : (
+              <Text style={styles.itemRequester}> · {item.requesterName}</Text>
+            )}
+          </Text>
+          {item.remark ? (
+            <Text style={[typography.caption, styles.itemRemark]}>备注：{item.remark}</Text>
+          ) : null}
+          {item.status === 'REJECTED' && item.rejectReason ? (
+            <Text style={[typography.caption, styles.rejectReason]}>
+              驳回理由：{item.rejectReason}
+            </Text>
+          ) : null}
+          {item.status === 'ADJUSTED' ? (
+            <Text style={[typography.caption, styles.itemRemark]}>
+              微调为 ×{item.adjustment?.newQuantity ?? item.quantity}
+              {item.adjustment?.newRemark ? ` · ${item.adjustment.newRemark}` : ''}
+            </Text>
+          ) : null}
+        </View>
+        <ItemStatusTag status={item.status} />
+      </View>
+      {item.status === 'PENDING' && order.status === 'OPEN' ? (
+        <View style={styles.decisionRow}>
+          <Button
+            label="同意"
+            size="sm"
+            onPress={() => {
+              void run(decideItem(order.id, item.id, { action: 'CONFIRM' }));
+            }}
+          />
+          <Button
+            label="微调"
+            variant="secondary"
+            size="sm"
+            onPress={() => onDecide(item, 'ADJUST')}
+          />
+          <Button
+            label="驳回"
+            variant="ghost"
+            size="sm"
+            onPress={() => onDecide(item, 'REJECT')}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
 
   return (
     <Card padding={space.md} style={styles.orderCard}>
-      <View style={styles.orderHeader}>
-        <View style={styles.orderHeaderText}>
-          <Text style={styles.orderTitle}>{mealSlotLabel(order.mealDate, order.mealType)}</Text>
-          <Text style={[typography.caption, styles.orderMeta]}>
-            {requesters.join('、')} · 共 {order.items.length} 道
-          </Text>
+      <Pressable onPress={onOpenOrder} accessibilityLabel="查看这一餐的完整订单">
+        <View style={styles.orderHeader}>
+          <View style={styles.orderHeaderText}>
+            <Text style={styles.orderTitle}>{mealSlotLabel(order.mealDate, order.mealType)}</Text>
+            <Text style={[typography.caption, styles.orderMeta]}>
+              {requesters.join('、')} · 共 {order.items.length} 道
+            </Text>
+          </View>
+          <View style={styles.headerTags}>
+            {pendingCount > 0 ? (
+              <TagBadge label={`${pendingCount} 待处理`} tone="cinnabar" solid />
+            ) : null}
+            <OrderStatusTag status={order.status} />
+          </View>
         </View>
-        <View style={styles.headerTags}>
-          {pendingCount > 0 ? (
-            <TagBadge label={`${pendingCount} 待处理`} tone="cinnabar" solid />
-          ) : null}
-          <OrderStatusTag status={order.status} />
-        </View>
+      </Pressable>
+
+      {/* P20-2 拼单汇总：同一批数据，按人看还是按菜看由大厨决定 */}
+      <View style={styles.viewToggle}>
+        <Button
+          label="按菜看"
+          size="sm"
+          variant={byPerson ? 'ghost' : 'secondary'}
+          onPress={() => setByPerson(false)}
+        />
+        <Button
+          label="按人看"
+          size="sm"
+          variant={byPerson ? 'secondary' : 'ghost'}
+          onPress={() => setByPerson(true)}
+        />
+        <Text style={[typography.caption, styles.toggleHint]}>
+          {byPerson ? '同一个人点的菜并在一起' : '按点单先后排列'}
+        </Text>
       </View>
 
       <View style={styles.items}>
-        {order.items.map((item) => (
-          <View key={item.id} style={styles.itemBlock}>
-            <View style={styles.itemRow}>
-              <View style={styles.itemMain}>
-                <Text style={styles.itemName}>
-                  {item.dishName}
-                  <Text style={styles.itemQty}> ×{item.quantity}</Text>
-                  <Text style={styles.itemRequester}> · {item.requesterName}</Text>
+        {byPerson
+          ? personGroups.map(([name, items]) => (
+              <View key={name} style={styles.personGroup}>
+                <Text style={styles.personName}>
+                  {name} · {items.length} 道
                 </Text>
-                {item.remark ? (
-                  <Text style={[typography.caption, styles.itemRemark]}>备注：{item.remark}</Text>
-                ) : null}
-                {item.status === 'REJECTED' && item.rejectReason ? (
-                  <Text style={[typography.caption, styles.rejectReason]}>
-                    驳回理由：{item.rejectReason}
-                  </Text>
-                ) : null}
-                {item.status === 'ADJUSTED' ? (
-                  <Text style={[typography.caption, styles.itemRemark]}>
-                    微调为 ×{item.adjustment?.newQuantity ?? item.quantity}
-                    {item.adjustment?.newRemark ? ` · ${item.adjustment.newRemark}` : ''}
-                  </Text>
-                ) : null}
+                {items.map(renderItem)}
               </View>
-              <ItemStatusTag status={item.status} />
-            </View>
-            {item.status === 'PENDING' && order.status === 'OPEN' ? (
-              <View style={styles.decisionRow}>
-                <Button
-                  label="同意"
-                  size="sm"
-                  onPress={() => run(decideItem(order.id, item.id, { action: 'CONFIRM' }))}
-                />
-                <Button
-                  label="微调"
-                  variant="secondary"
-                  size="sm"
-                  onPress={() => onDecide(item, 'ADJUST')}
-                />
-                <Button
-                  label="驳回"
-                  variant="ghost"
-                  size="sm"
-                  onPress={() => onDecide(item, 'REJECT')}
-                />
-              </View>
-            ) : null}
-          </View>
-        ))}
+            ))
+          : order.items.map(renderItem)}
       </View>
 
       {order.note ? (
@@ -367,8 +475,11 @@ function KitchenOrderCard({
           label={pendingCount > 0 ? `还有 ${pendingCount} 道没处理` : '锁单并确认开火'}
           size="lg"
           fullWidth
+          loading={busy}
           disabled={pendingCount > 0 || confirmedCount === 0}
-          onPress={() => run(lockOrder(order.id))}
+          onPress={() => {
+            void run(lockOrder(order.id));
+          }}
         />
       ) : null}
 
@@ -377,94 +488,65 @@ function KitchenOrderCard({
           label="开火（生成买菜清单）"
           size="lg"
           fullWidth
-          onPress={() => run(approveOrder(order.id))}
+          loading={busy}
+          onPress={() => {
+            void run(approveOrder(order.id));
+          }}
         />
       ) : null}
 
-      {order.status === 'APPROVED' && shoppingList ? (
-        <View style={styles.shoppingBlock}>
-          <View style={styles.shoppingHeader}>
-            <Text style={styles.shoppingTitle}>买菜清单</Text>
-            <Pressable onPress={() => markAllShoppingBought(order.id)} hitSlop={8}>
-              <Text style={styles.shoppingAll}>全部已买</Text>
-            </Pressable>
+      {order.status === 'APPROVED' ? (
+        <View style={styles.approvedBlock}>
+          <View style={styles.approvedSummary}>
+            <Text style={styles.approvedTitle}>买菜清单</Text>
+            <Text style={[typography.caption, styles.approvedMeta]}>
+              {shoppingList
+                ? `${allShoppingItems.length} 项 · 已买 ${boughtCount}`
+                : '清单还在生成，进去会重新拉一次'}
+            </Text>
           </View>
-
-          {shoppingList.groups.map((group) => (
-            <View key={group.category} style={styles.shoppingGroup}>
-              <Text style={[typography.caption, styles.shoppingGroupLabel]}>
-                {INGREDIENT_CATEGORY_LABELS[group.category as IngredientCategory]}（
-                {group.items.length}）
-              </Text>
-              {group.items.map((item) => (
-                <Pressable
-                  key={item.id}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: item.isBought }}
-                  onPress={() => toggleShoppingItem(order.id, item.id)}
-                  style={styles.shoppingRow}
-                >
-                  <View style={[styles.checkbox, item.isBought ? styles.checkboxDone : null]}>
-                    {item.isBought ? <Text style={styles.checkMark}>✓</Text> : null}
-                  </View>
-                  <Text
-                    style={[styles.shoppingName, item.isBought ? styles.shoppingNameDone : null]}
-                  >
-                    {item.displayName ?? item.nameNormalized}
-                  </Text>
-                  <Text
-                    style={[styles.shoppingAmount, item.isBought ? styles.shoppingNameDone : null]}
-                  >
-                    {item.displayText}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          ))}
-
-          {shoppingList.pantryItems.length > 0 ? (
-            <View style={styles.pantryBlock}>
-              <Pressable onPress={onTogglePantry} hitSlop={8} style={styles.pantryHeader}>
-                <Text style={[typography.caption, styles.pantryTitle]}>
-                  家里已有（{shoppingList.pantryItems.length}）{pantryOpen ? ' ▴' : ' ▾'}
-                </Text>
-              </Pressable>
-              {pantryOpen
-                ? shoppingList.pantryItems.map((item) => (
-                    <Pressable
-                      key={item.id}
-                      accessibilityRole="checkbox"
-                      accessibilityState={{ checked: item.isBought }}
-                      onPress={() => toggleShoppingItem(order.id, item.id)}
-                      style={styles.shoppingRow}
-                    >
-                      <View style={[styles.checkbox, item.isBought ? styles.checkboxDone : null]}>
-                        {item.isBought ? <Text style={styles.checkMark}>✓</Text> : null}
-                      </View>
-                      <Text style={styles.shoppingName}>
-                        {item.displayName ?? item.nameNormalized}
-                      </Text>
-                      <Text style={styles.shoppingAmount}>{item.displayText}</Text>
-                    </Pressable>
-                  ))
-                : null}
-            </View>
-          ) : null}
-
+          <View style={styles.approvedActions}>
+            <Button
+              label="去买菜清单"
+              variant="secondary"
+              size="md"
+              onPress={onOpenShopping}
+              style={styles.approvedButton}
+            />
+            <Button
+              label="进厨房做菜 🔥"
+              size="md"
+              onPress={onOpenCook}
+              style={styles.approvedButton}
+            />
+          </View>
           <Button
             label="这一餐收尾"
-            variant="secondary"
-            size="md"
-            fullWidth
-            onPress={() => run(completeOrder(order.id))}
+            variant="ghost"
+            size="sm"
+            onPress={() => {
+              void run(completeOrder(order.id));
+            }}
           />
         </View>
+      ) : null}
+
+      {order.status === 'COMPLETED' ? (
+        <Text style={[typography.caption, styles.completedHint]}>
+          这一餐已经收尾，复盘留在菜库里，下次做同一道菜会置顶提醒。
+        </Text>
       ) : null}
     </Card>
   );
 }
 
 const styles = StyleSheet.create({
+  quickRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    flexWrap: 'wrap',
+  },
   sectionLabel: {
     fontFamily: fonts.brand,
     fontSize: 15,
@@ -505,11 +587,31 @@ const styles = StyleSheet.create({
   orderMeta: {
     color: colors.inkMuted,
   },
-  items: {
+  viewToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     borderTopWidth: hairline,
     borderTopColor: colors.line,
-    paddingTop: space.sm,
+    paddingTop: space.xs,
+  },
+  toggleHint: {
+    color: colors.inkMuted,
+    marginLeft: 'auto',
+    flexShrink: 1,
+  },
+  items: {
     gap: space.sm,
+  },
+  personGroup: {
+    gap: 6,
+  },
+  personName: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.cinnabar,
+    letterSpacing: 0.5,
   },
   itemBlock: {
     gap: 6,
@@ -563,86 +665,38 @@ const styles = StyleSheet.create({
   noteText: {
     color: colors.inkSoft,
   },
-  shoppingBlock: {
+  approvedBlock: {
     gap: space.sm,
     borderTopWidth: hairline,
     borderTopColor: colors.line,
     paddingTop: space.sm,
   },
-  shoppingHeader: {
+  approvedSummary: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: space.xs,
   },
-  shoppingTitle: {
+  approvedTitle: {
     fontFamily: fonts.brand,
     fontSize: 16,
     lineHeight: 22,
     fontWeight: '700',
     color: colors.ink,
   },
-  shoppingAll: {
-    fontFamily: fonts.body,
-    fontSize: 12,
-    color: colors.moss,
-    fontWeight: '600',
-  },
-  shoppingGroup: {
-    gap: 2,
-  },
-  shoppingGroupLabel: {
+  approvedMeta: {
     color: colors.inkMuted,
-    letterSpacing: 0.5,
   },
-  shoppingRow: {
+  approvedActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.xs,
-    minHeight: 34,
   },
-  checkbox: {
-    width: 20,
-    height: 20,
-    borderRadius: radius.sm - 3,
-    borderWidth: 1.4,
-    borderColor: colors.inkMuted,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.bgCard,
-  },
-  checkboxDone: {
-    backgroundColor: colors.moss,
-    borderColor: colors.moss,
-  },
-  checkMark: {
-    fontSize: 12,
-    lineHeight: 15,
-    color: colors.bgCard,
-    fontWeight: '700',
-  },
-  shoppingName: {
+  approvedButton: {
     flex: 1,
-    fontFamily: fonts.body,
-    fontSize: 14,
-    color: colors.ink,
   },
-  shoppingNameDone: {
-    textDecorationLine: 'line-through',
-    color: colors.inkMuted,
-  },
-  shoppingAmount: {
-    fontFamily: fonts.num,
-    fontSize: 13,
-    color: colors.inkSoft,
-  },
-  pantryBlock: {
-    gap: 2,
-  },
-  pantryHeader: {
-    paddingVertical: 4,
-  },
-  pantryTitle: {
-    color: colors.inkMuted,
+  completedHint: {
+    color: colors.moss,
   },
   scrim: {
     flex: 1,

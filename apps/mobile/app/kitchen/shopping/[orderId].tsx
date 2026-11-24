@@ -1,0 +1,562 @@
+/**
+ * P21 智能买菜清单（大厨在菜市场里单手操作的页面）。
+ *
+ * 三个体验约束：
+ *  1) 一屏看清「买什么、买多少」：合并总量 + 双单位并存（2 个 + 150 g）+ 来源菜品；
+ *  2) 勾一下就落库，但给一个可撤销的提示条，防止手抖买错；
+ *  3) 常备调料默认折叠成「家里已有」，不占菜市场的注意力。
+ * 全部买齐后主行动变成「进入厨房开始做菜」，把流程推到 P22。
+ */
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Animated, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  INGREDIENT_CATEGORY_LABELS,
+  type IngredientCategory,
+  type ShoppingListItem,
+} from '@eatzy/shared';
+
+import {
+  BottomSheet,
+  Button,
+  Card,
+  EmptyState,
+  StackScaffold,
+  TagBadge,
+} from '../../../src/components';
+import { mealSlotLabel } from '../../../src/services/mock-data';
+import { selectOrderById, useAppStore } from '../../../src/store/useAppStore';
+import { colors, fonts, hairline, radius, space, typography } from '../../../src/theme/tokens';
+
+const CATEGORY_EMOJI: Record<IngredientCategory, string> = {
+  MAIN: '🥩',
+  AUXILIARY: '🥬',
+  SEASONING: '🧂',
+};
+
+/**
+ * 撤销窗口取 5 秒而不是 0.5 秒：
+ * 0.5 秒在菜市场里根本来不及反应（还要摘手套），5 秒既能救回误触，也不至于挡住下一步。
+ */
+const UNDO_WINDOW_MS = 5000;
+
+interface UndoState {
+  itemId: string;
+  name: string;
+  /** 撤销时要把 isBought 改回这个值 */
+  restoreTo: boolean;
+}
+
+export default function ShoppingListScreen() {
+  const router = useRouter();
+  const params = useLocalSearchParams<{ orderId?: string }>();
+  const orderId = params.orderId ?? '';
+
+  const order = useAppStore((state) => selectOrderById(state, orderId));
+  const list = useAppStore((state) => state.shoppingListByOrder[orderId] ?? null);
+  const loadShoppingList = useAppStore((state) => state.loadShoppingList);
+  const toggleShoppingItem = useAppStore((state) => state.toggleShoppingItem);
+  const markAllShoppingBought = useAppStore((state) => state.markAllShoppingBought);
+  const addManualShoppingItem = useAppStore((state) => state.addManualShoppingItem);
+  const showToast = useAppStore((state) => state.showToast);
+
+  const [pantryOpen, setPantryOpen] = useState(false);
+  const [undo, setUndo] = useState<UndoState | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualName, setManualName] = useState('');
+  const [manualAmount, setManualAmount] = useState('');
+  const [manualCategory, setManualCategory] = useState<IngredientCategory>('AUXILIARY');
+  const [saving, setSaving] = useState(false);
+
+  const pantryOpacity = useRef(new Animated.Value(0)).current;
+  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    void loadShoppingList(orderId);
+  }, [orderId, loadShoppingList]);
+
+  useEffect(() => {
+    Animated.timing(pantryOpacity, {
+      toValue: pantryOpen ? 1 : 0,
+      duration: 220,
+      useNativeDriver: true,
+    }).start();
+  }, [pantryOpen, pantryOpacity]);
+
+  useEffect(
+    () => () => {
+      if (undoTimer.current) {
+        clearTimeout(undoTimer.current);
+      }
+    },
+    [],
+  );
+
+  const allItems = useMemo(
+    () => (list ? [...list.groups.flatMap((group) => group.items), ...list.pantryItems] : []),
+    [list],
+  );
+  const boughtCount = allItems.filter((item) => item.isBought).length;
+  const allBought = allItems.length > 0 && boughtCount === allItems.length;
+
+  function handleToggle(item: ShoppingListItem) {
+    toggleShoppingItem(orderId, item.id);
+    setUndo({ itemId: item.id, name: item.displayName ?? item.nameNormalized, restoreTo: item.isBought });
+    if (undoTimer.current) {
+      clearTimeout(undoTimer.current);
+    }
+    undoTimer.current = setTimeout(() => setUndo(null), UNDO_WINDOW_MS);
+  }
+
+  function handleUndo() {
+    if (!undo) {
+      return;
+    }
+    toggleShoppingItem(orderId, undo.itemId);
+    setUndo(null);
+    if (undoTimer.current) {
+      clearTimeout(undoTimer.current);
+      undoTimer.current = null;
+    }
+  }
+
+  async function submitManual() {
+    const name = manualName.trim();
+    if (name.length === 0) {
+      showToast('写个名字吧，比如「一提抽纸」', 'warn');
+      return;
+    }
+    setSaving(true);
+    const result = await addManualShoppingItem(
+      orderId,
+      name,
+      manualAmount.trim().length > 0 ? manualAmount.trim() : '适量',
+      manualCategory,
+    );
+    setSaving(false);
+    if (!result.ok) {
+      showToast(result.message, 'warn');
+      return;
+    }
+    setManualName('');
+    setManualAmount('');
+    setManualCategory('AUXILIARY');
+    setManualOpen(false);
+  }
+
+  if (!list) {
+    return (
+      <StackScaffold title="买菜清单">
+        <EmptyState
+          illustration="empty-shopping"
+          title="清单还没生成"
+          description="先在厨房把这一餐「开火」，系统会按已确认的菜品自动合并配料。"
+          actionLabel="回厨房看板"
+          onAction={() => router.replace('/(tabs)/kitchen')}
+        />
+      </StackScaffold>
+    );
+  }
+
+  return (
+    <StackScaffold
+      title="买菜清单"
+      subtitle={
+        order
+          ? `${mealSlotLabel(order.mealDate, order.mealType)} · ${allItems.length} 项 · 已买 ${boughtCount}`
+          : `${allItems.length} 项 · 已买 ${boughtCount}`
+      }
+      headerRight={
+        <Pressable onPress={() => markAllShoppingBought(orderId)} hitSlop={8}>
+          <Text style={styles.markAll}>全部已买</Text>
+        </Pressable>
+      }
+      footer={
+        <>
+          {allBought ? (
+            <Button
+              label="进入厨房开始做菜 🔥"
+              size="lg"
+              fullWidth
+              onPress={() => router.replace({ pathname: '/kitchen/cook/[orderId]', params: { orderId } })}
+            />
+          ) : (
+            <Button
+              label={`还剩 ${allItems.length - boughtCount} 项没买`}
+              size="lg"
+              fullWidth
+              disabled
+              onPress={() => undefined}
+            />
+          )}
+          <View style={styles.footerRow}>
+            <Button
+              label="+ 手动增补"
+              variant="secondary"
+              size="md"
+              onPress={() => setManualOpen(true)}
+              style={styles.footerButton}
+            />
+            <Button
+              label="去厨房做菜"
+              variant="ghost"
+              size="md"
+              onPress={() => router.replace({ pathname: '/kitchen/cook/[orderId]', params: { orderId } })}
+              style={styles.footerButton}
+            />
+          </View>
+        </>
+      }
+    >
+      {allItems.length === 0 ? (
+        <EmptyState
+          illustration="empty-shopping"
+          title="这一餐没有需要买的料"
+          description="可能配料都是常备调料，直接进厨房开火吧。"
+          actionLabel="进入厨房开始做菜"
+          onAction={() => router.replace({ pathname: '/kitchen/cook/[orderId]', params: { orderId } })}
+        />
+      ) : (
+        <>
+          {list.groups.map((group) => (
+            <Card key={group.category} padding={space.md} style={styles.groupCard}>
+              <View style={styles.groupHeader}>
+                <Text style={styles.groupTitle}>
+                  {CATEGORY_EMOJI[group.category]} {INGREDIENT_CATEGORY_LABELS[group.category]}
+                </Text>
+                <Text style={[typography.caption, styles.groupCount]}>
+                  {group.items.filter((item) => item.isBought).length}/{group.items.length}
+                </Text>
+              </View>
+
+              {group.items.map((item) => (
+                <ShoppingRow
+                  key={item.id}
+                  item={item}
+                  onToggle={() => handleToggle(item)}
+                />
+              ))}
+            </Card>
+          ))}
+
+          {list.pantryItems.length > 0 ? (
+            <Card padding={space.md} style={styles.groupCard}>
+              <Pressable
+                onPress={() => setPantryOpen((open) => !open)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: pantryOpen }}
+                style={styles.pantryHeader}
+              >
+                <Text style={styles.groupTitle}>
+                  🧂 家里已有常备调料（{list.pantryItems.length}）
+                </Text>
+                <Text style={styles.pantryChevron}>{pantryOpen ? '▴' : '▾'}</Text>
+              </Pressable>
+              <Text style={[typography.caption, styles.pantryHint]}>
+                这些默认不算进采购，缺了再点开勾一下。
+              </Text>
+              {pantryOpen ? (
+                <Animated.View style={{ opacity: pantryOpacity }}>
+                  {list.pantryItems.map((item) => (
+                    <ShoppingRow
+                      key={item.id}
+                      item={item}
+                      onToggle={() => handleToggle(item)}
+                    />
+                  ))}
+                </Animated.View>
+              ) : null}
+            </Card>
+          ) : null}
+        </>
+      )}
+
+      {/* 撤销条：勾错了不用去列表里翻回来 */}
+      {undo ? (
+        <View style={styles.undoBar}>
+          <Text style={styles.undoText} numberOfLines={1}>
+            「{undo.name}」已标记为{undo.restoreTo ? '未买' : '已买'}
+          </Text>
+          <Pressable onPress={handleUndo} hitSlop={8}>
+            <Text style={styles.undoAction}>撤销</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      <BottomSheet
+        visible={manualOpen}
+        onClose={() => setManualOpen(false)}
+        title="手动增补"
+        subtitle="顺手要买的东西，比如一提抽纸、半斤虾"
+        footer={
+          <>
+            <Button
+              label="加进清单"
+              size="lg"
+              fullWidth
+              loading={saving}
+              onPress={() => {
+                void submitManual();
+              }}
+            />
+            <Button label="先不加" variant="ghost" size="sm" onPress={() => setManualOpen(false)} />
+          </>
+        }
+      >
+        <Text style={[typography.caption, styles.fieldLabel]}>名称</Text>
+        <TextInput
+          value={manualName}
+          onChangeText={setManualName}
+          placeholder="比如：一提抽纸"
+          placeholderTextColor={colors.inkMuted}
+          maxLength={50}
+          style={styles.input}
+        />
+        <Text style={[typography.caption, styles.fieldLabel]}>数量</Text>
+        <TextInput
+          value={manualAmount}
+          onChangeText={setManualAmount}
+          placeholder="比如：半斤 / 1 包（可留空）"
+          placeholderTextColor={colors.inkMuted}
+          maxLength={20}
+          style={styles.input}
+        />
+        <Text style={[typography.caption, styles.fieldLabel]}>归到哪一栏</Text>
+        <View style={styles.chipRow}>
+          {(['MAIN', 'AUXILIARY', 'SEASONING'] as IngredientCategory[]).map((category) => {
+            const active = manualCategory === category;
+            return (
+              <Pressable
+                key={category}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => setManualCategory(category)}
+                style={[styles.chip, active ? styles.chipActive : null]}
+              >
+                <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
+                  {CATEGORY_EMOJI[category]} {INGREDIENT_CATEGORY_LABELS[category]}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </BottomSheet>
+    </StackScaffold>
+  );
+}
+
+function ShoppingRow({ item, onToggle }: { item: ShoppingListItem; onToggle: () => void }) {
+  const sources = Array.from(new Set(item.sources.map((source) => source.dishName)));
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked: item.isBought }}
+      accessibilityLabel={`${item.displayName ?? item.nameNormalized} ${item.displayText}`}
+      onPress={onToggle}
+      style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
+    >
+      <View style={[styles.checkbox, item.isBought ? styles.checkboxDone : null]}>
+        {item.isBought ? <Text style={styles.checkMark}>✓</Text> : null}
+      </View>
+      <View style={styles.rowMain}>
+        <View style={styles.rowTitleLine}>
+          <Text style={[styles.rowName, item.isBought ? styles.rowDone : null]}>
+            {item.displayName ?? item.nameNormalized}
+          </Text>
+          {item.isManual ? <TagBadge label="手动" tone="muted" /> : null}
+        </View>
+        {sources.length > 0 ? (
+          <Text style={styles.rowSources} numberOfLines={1}>
+            来源：{sources.join('、')}
+          </Text>
+        ) : null}
+      </View>
+      <Text style={[styles.rowAmount, item.isBought ? styles.rowDone : null]}>
+        {item.displayText}
+      </Text>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  markAll: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.moss,
+  },
+  groupCard: {
+    gap: space.xxs,
+  },
+  groupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
+    borderBottomWidth: hairline,
+    borderBottomColor: colors.line,
+    paddingBottom: space.xs,
+  },
+  groupTitle: {
+    fontFamily: fonts.brand,
+    fontSize: 16,
+    lineHeight: 23,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  groupCount: {
+    color: colors.inkMuted,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    minHeight: 52,
+    paddingVertical: 6,
+    borderBottomWidth: hairline,
+    borderBottomColor: colors.line,
+  },
+  rowPressed: {
+    backgroundColor: colors.bgSunken,
+  },
+  checkbox: {
+    width: 26,
+    height: 26,
+    borderRadius: 7,
+    borderWidth: 1.6,
+    borderColor: colors.inkMuted,
+    backgroundColor: colors.bgCard,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkboxDone: {
+    backgroundColor: colors.moss,
+    borderColor: colors.moss,
+  },
+  checkMark: {
+    fontFamily: fonts.num,
+    fontSize: 14,
+    lineHeight: 18,
+    fontWeight: '700',
+    color: colors.bgCard,
+  },
+  rowMain: {
+    flex: 1,
+    gap: 1,
+  },
+  rowTitleLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  rowName: {
+    fontFamily: fonts.body,
+    fontSize: 16,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  rowSources: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    lineHeight: 15,
+    color: colors.inkMuted,
+  },
+  rowAmount: {
+    fontFamily: fonts.num,
+    fontSize: 15,
+    color: colors.inkSoft,
+    maxWidth: 120,
+    textAlign: 'right',
+  },
+  rowDone: {
+    textDecorationLine: 'line-through',
+    color: colors.inkMuted,
+  },
+  pantryHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 40,
+  },
+  pantryChevron: {
+    fontFamily: fonts.num,
+    fontSize: 14,
+    color: colors.inkMuted,
+  },
+  pantryHint: {
+    color: colors.inkMuted,
+    marginBottom: 2,
+  },
+  undoBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+    backgroundColor: colors.ink,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+  },
+  undoText: {
+    flex: 1,
+    fontFamily: fonts.body,
+    fontSize: 13,
+    color: colors.bgCard,
+  },
+  undoAction: {
+    fontFamily: fonts.body,
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.amber,
+  },
+  footerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
+  footerButton: {
+    flex: 1,
+  },
+  fieldLabel: {
+    color: colors.inkSoft,
+  },
+  input: {
+    fontFamily: fonts.body,
+    fontSize: 16,
+    color: colors.ink,
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.md,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.sm,
+    minHeight: 48,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  chip: {
+    paddingHorizontal: space.sm,
+    paddingVertical: 8,
+    borderRadius: radius.pill,
+    backgroundColor: colors.bgSunken,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    minHeight: 36,
+    justifyContent: 'center',
+  },
+  chipActive: {
+    backgroundColor: colors.cinnabar,
+    borderColor: colors.cinnabar,
+  },
+  chipText: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    color: colors.inkSoft,
+  },
+  chipTextActive: {
+    color: colors.onCinnabar,
+    fontWeight: '600',
+  },
+});

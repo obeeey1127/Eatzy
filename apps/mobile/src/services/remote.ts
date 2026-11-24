@@ -1,0 +1,434 @@
+/**
+ * 真实后端调用层（`EXPO_PUBLIC_USE_MOCK=false` 时才被走到）。
+ *
+ * 为什么单独一个文件：
+ *  useAppStore 里的每个 action 都要「真实 / Mock」二选一，如果真接口代码也塞进 store，
+ *  一个 1600 行的文件会变成 2500 行且两种状态机缠在一起。这里只负责「按契约把请求发出去、
+ *  把响应原样带回来」，状态合并仍然留在 store，职责清楚。
+ *
+ * 契约缺口说明（Wave 4 联调要盯的三处）：
+ *  - A7 PATCH /auth/me、D5 DELETE dishes、O4/O5 改/撤明细、F7 移除成员：
+ *    @eatzy/shared 的 API_ROUTES 里还没有这几个常量，但路径与已有常量完全一致
+ *    （A7 同 auth.me、D5 同 dishes.detail、O4/O5 同 orders.item、F7 同 families.member），
+ *    所以这里直接复用这些常量 + 换 HTTP 方法，不改 shared 包；
+ *  - D7 上传的 multipart 字段名暂定 `file`，返回体按 UploadImageResponseSchema 校验；
+ *  - O4/O5 的响应体契约未固化，用 z.unknown() 接住，再由 store 重新拉一次订单详情校正。
+ */
+import {
+  API_ROUTES,
+  ApproveOrderResponseSchema,
+  AuthSessionResponseSchema,
+  CreateOrAppendOrderResponseSchema,
+  DeleteAccountResponseSchema,
+  DishListResponseSchema,
+  FamilyListResponseSchema,
+  FamilyMemberSchema,
+  FamilyMembersResponseSchema,
+  JoinFamilyResponseSchema,
+  LeaveFamilyResponseSchema,
+  MealOrderSchema,
+  OrderListResponseSchema,
+  ShoppingListItemSchema,
+  TokenPairSchema,
+  UploadImageResponseSchema,
+  type AuthSessionResponse,
+  type DishDetail,
+  type DishSummary,
+  type Family,
+  type FamilyMember,
+  type InviteCodeResponse,
+  type MealOrder,
+  type ShoppingListResponse,
+  type TokenPair,
+} from '@eatzy/shared';
+import { z } from 'zod';
+
+import {
+  ApiError,
+  api,
+  authApi,
+  buildUrl,
+  dishApi,
+  familyApi,
+  getApiClientConfig,
+  orderApi,
+  request,
+} from './api-client';
+
+/**
+ * 契约里没有「无返回体」这个类型，而 api-client 会把 204 当成异常。
+ * DELETE 类接口（D5 / O5 / F7）在服务端很可能返回 204，所以这里把这一种错误吞掉。
+ */
+async function requestVoid(
+  route: string,
+  config: { method: 'PATCH' | 'DELETE' | 'POST'; body?: unknown },
+): Promise<void> {
+  try {
+    await request(route, z.unknown(), config);
+  } catch (error) {
+    if (error instanceof ApiError && error.message === '服务端没有返回内容') {
+      return;
+    }
+    throw error;
+  }
+}
+
+// ------------------------------------------------------------------ 认证
+
+// 注意：这里刻意不写 `: Promise<AuthSessionResponse>` 注解。api-client 的泛型同时匹配
+// Zod 的输入/输出类型，手写注解会把 `pendingDeletion`（有 default 的字段）判成必填而报错，
+// 让 TS 自己推出来的类型才是运行期真实形状。
+export async function loginRemote(input: { email: string; password: string }) {
+  return authApi.login(input);
+}
+
+export async function registerRemote(input: {
+  email: string;
+  password: string;
+  nickname?: string;
+}) {
+  return authApi.register(input);
+}
+
+export async function appleLoginRemote(input: {
+  identityToken: string;
+  authorizationCode?: string;
+  nickname?: string;
+}) {
+  return authApi.loginWithApple(input);
+}
+
+export async function meRemote(): Promise<{ user: AuthSessionResponse['user']; families: AuthSessionResponse['families'] }> {
+  return authApi.me();
+}
+
+export async function refreshRemote(refreshToken: string): Promise<TokenPair> {
+  return request(API_ROUTES.auth.refresh, TokenPairSchema, {
+    method: 'POST',
+    body: { refreshToken },
+    anonymous: true,
+    skipAuthRefresh: true,
+  });
+}
+
+export async function updateProfileRemote(patch: {
+  nickname?: string;
+  avatarUrl?: string | null;
+}): Promise<AuthSessionResponse['user']> {
+  // A7：路径与 auth.me 相同，只是换成 PATCH；返回体契约未固化，按 /auth/me 的用户结构兜底
+  const payload = await request(API_ROUTES.auth.me, z.unknown(), { method: 'PATCH', body: patch });
+  const user = (payload as { user?: unknown }).user ?? payload;
+  const parsed = AuthSessionResponseSchema.shape.user.safeParse(user);
+  if (!parsed.success) {
+    throw new ApiError('E1002', '资料保存成功，但返回的用户信息格式不对，请下拉刷新');
+  }
+  return parsed.data;
+}
+
+export async function requestAccountDeletionRemote(
+  password?: string,
+  reason?: string,
+): Promise<{ deleteRequestedAt: string; scheduledPurgeAt: string; coolingOffDays: number }> {
+  return api.post(API_ROUTES.auth.deleteRequest, DeleteAccountResponseSchema, {
+    ...(password ? { password } : {}),
+    ...(reason ? { reason } : {}),
+  });
+}
+
+export async function cancelAccountDeletionRemote(): Promise<void> {
+  await requestVoid(API_ROUTES.auth.cancelDelete, { method: 'POST' });
+}
+
+export async function logoutRemote(refreshToken: string | null): Promise<void> {
+  await authApi.logout(refreshToken ?? undefined);
+}
+
+/** A10：忘记密码（发重置邮件） */
+export async function passwordResetRemote(email: string): Promise<void> {
+  await authApi.passwordReset(email);
+}
+
+// ------------------------------------------------------------------ 家庭
+
+export async function listFamiliesRemote(): Promise<Family[]> {
+  const result = await api.get(API_ROUTES.families.list, FamilyListResponseSchema);
+  return result.families;
+}
+
+export async function createFamilyRemote(name: string): Promise<Family> {
+  return familyApi.create(name);
+}
+
+export async function joinFamilyRemote(code: string): Promise<{
+  family: Family;
+  role: 'CHEF' | 'DINER';
+}> {
+  const result = await api.post(API_ROUTES.families.join, JoinFamilyResponseSchema, { code });
+  return { family: result.family, role: result.role };
+}
+
+export async function listMembersRemote(familyId: string): Promise<FamilyMember[]> {
+  const result = await api.get(API_ROUTES.families.members(familyId), FamilyMembersResponseSchema);
+  return result.members;
+}
+
+export async function updateMemberRoleRemote(
+  familyId: string,
+  userId: string,
+  role: 'CHEF' | 'DINER',
+): Promise<FamilyMember> {
+  const result = await api.patch(
+    API_ROUTES.families.member(familyId, userId),
+    FamilyMemberSchema,
+    { role },
+  );
+  return result;
+}
+
+export async function removeMemberRemote(familyId: string, userId: string): Promise<void> {
+  await requestVoid(API_ROUTES.families.member(familyId, userId), { method: 'DELETE' });
+}
+
+export async function leaveFamilyRemote(familyId: string): Promise<{
+  familyDormant: boolean;
+  transferredOwnerTo: string | null;
+}> {
+  const result = await api.post(API_ROUTES.families.leave(familyId), LeaveFamilyResponseSchema);
+  return {
+    familyDormant: result.familyDormant,
+    transferredOwnerTo: result.transferredOwnerTo ?? null,
+  };
+}
+
+export async function createInviteRemote(familyId: string): Promise<InviteCodeResponse> {
+  return familyApi.createInviteCode(familyId);
+}
+
+// ------------------------------------------------------------------ 菜库
+
+export async function listDishesRemote(familyId: string): Promise<DishSummary[]> {
+  // D1 默认 pageSize=20，菜库首页要一次看到全部，这里显式要 100（契约上限）
+  const result = await request(API_ROUTES.dishes.list(familyId), DishListResponseSchema, {
+    query: { pageSize: 100 },
+  });
+  return result.items;
+}
+
+export async function dishDetailRemote(familyId: string, dishId: string): Promise<DishDetail> {
+  return dishApi.detail(familyId, dishId);
+}
+
+export async function createDishRemote(
+  familyId: string,
+  body: unknown,
+): Promise<DishDetail> {
+  return dishApi.create(familyId, body);
+}
+
+export async function updateDishRemote(
+  familyId: string,
+  dishId: string,
+  body: unknown,
+): Promise<DishDetail> {
+  return dishApi.update(familyId, dishId, body);
+}
+
+export async function deleteDishRemote(familyId: string, dishId: string): Promise<void> {
+  // D5：软删除。路径与 dishes.detail 相同，换 DELETE
+  await requestVoid(API_ROUTES.dishes.detail(familyId, dishId), { method: 'DELETE' });
+}
+
+export interface UploadableImage {
+  uri: string;
+  mimeType?: string | null;
+  fileName?: string | null;
+}
+
+/** D7：multipart 上传，成功回 { coverUrl, thumbUrl, ... } */
+export async function uploadDishImageRemote(
+  familyId: string,
+  image: UploadableImage,
+): Promise<{ coverUrl: string; thumbUrl: string; hash: string }> {
+  const { getAccessToken } = getApiClientConfig();
+  const token = getAccessToken();
+  const form = new FormData();
+  // RN 的 FormData 接受 { uri, name, type } 这种「文件对象」，浏览器类型定义里没有，
+  // 只能显式断言成 Blob，运行期才会被 RN 的网络层识别。
+  form.append('file', {
+    uri: image.uri,
+    name: image.fileName ?? `dish-${Date.now()}.jpg`,
+    type: image.mimeType ?? 'image/jpeg',
+  } as unknown as Blob);
+
+  const response = await fetch(buildUrl(API_ROUTES.dishes.uploads(familyId)), {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      // 不要手写 Content-Type：让 RN 自己带 boundary，否则服务端解析失败
+    },
+    body: form,
+  });
+
+  const raw = await response.text();
+  if (!response.ok) {
+    throw new ApiError('E1002', '图片上传失败，可以先用占位图，稍后再补');
+  }
+  const parsed = UploadImageResponseSchema.safeParse(JSON.parse(raw || '{}'));
+  if (!parsed.success) {
+    throw new ApiError('E1002', '图片上传成功，但返回地址格式不对');
+  }
+  return {
+    coverUrl: parsed.data.coverUrl,
+    thumbUrl: parsed.data.thumbUrl,
+    hash: parsed.data.hash,
+  };
+}
+
+// ------------------------------------------------------------------ 点单与审批
+
+export async function listOrdersRemote(familyId: string): Promise<MealOrder[]> {
+  const result = await api.get(API_ROUTES.orders.list(familyId), OrderListResponseSchema);
+  return result.orders;
+}
+
+export async function orderDetailRemote(familyId: string, orderId: string): Promise<MealOrder> {
+  return orderApi.detail(familyId, orderId);
+}
+
+export async function createOrderRemote(
+  familyId: string,
+  body: unknown,
+): Promise<{ orderId: string; status: MealOrder['status']; appendedToExisting: boolean }> {
+  const result = await api.post(
+    API_ROUTES.orders.create(familyId),
+    CreateOrAppendOrderResponseSchema,
+    body,
+  );
+  return {
+    orderId: result.orderId,
+    status: result.status,
+    appendedToExisting: result.appendedToExisting,
+  };
+}
+
+export async function updateOrderItemRemote(
+  familyId: string,
+  orderId: string,
+  itemId: string,
+  body: { quantity?: number; remark?: string | null },
+): Promise<void> {
+  await requestVoid(API_ROUTES.orders.item(familyId, orderId, itemId), {
+    method: 'PATCH',
+    body,
+  });
+}
+
+export async function withdrawOrderItemRemote(
+  familyId: string,
+  orderId: string,
+  itemId: string,
+): Promise<void> {
+  await requestVoid(API_ROUTES.orders.item(familyId, orderId, itemId), { method: 'DELETE' });
+}
+
+export async function decideItemRemote(
+  familyId: string,
+  orderId: string,
+  itemId: string,
+  body: unknown,
+): Promise<MealOrder> {
+  await orderApi.decideItem(familyId, orderId, itemId, body);
+  return orderApi.detail(familyId, orderId);
+}
+
+export async function lockOrderRemote(familyId: string, orderId: string): Promise<MealOrder> {
+  return orderApi.lock(familyId, orderId);
+}
+
+export async function unlockOrderRemote(familyId: string, orderId: string): Promise<MealOrder> {
+  return request(API_ROUTES.orders.unlock(familyId, orderId), MealOrderSchema, {
+    method: 'POST',
+  });
+}
+
+export async function approveOrderRemote(
+  familyId: string,
+  orderId: string,
+): Promise<{ orderId: string; approvedAt: string }> {
+  const result = await api.post(
+    API_ROUTES.orders.approve(familyId, orderId),
+    ApproveOrderResponseSchema,
+  );
+  return { orderId: result.orderId, approvedAt: result.approvedAt };
+}
+
+export async function completeOrderRemote(familyId: string, orderId: string): Promise<MealOrder> {
+  return orderApi.complete(familyId, orderId);
+}
+
+export async function shoppingListRemote(
+  familyId: string,
+  orderId: string,
+): Promise<ShoppingListResponse> {
+  return orderApi.shoppingList(familyId, orderId);
+}
+
+export async function toggleShoppingItemRemote(
+  familyId: string,
+  orderId: string,
+  itemId: string,
+  isBought: boolean,
+): Promise<void> {
+  await api.patch(
+    API_ROUTES.orders.shoppingListItem(familyId, orderId, itemId),
+    ShoppingListItemSchema,
+    { isBought },
+  );
+}
+
+export async function addManualShoppingItemRemote(
+  familyId: string,
+  orderId: string,
+  body: { name: string; displayText: string; category: string },
+): Promise<void> {
+  await api.post(API_ROUTES.orders.shoppingListItems(familyId, orderId), ShoppingListItemSchema, body);
+}
+
+export async function createReviewRemote(
+  familyId: string,
+  orderId: string,
+  body: { dishId: string; content: string },
+): Promise<void> {
+  await requestVoid(API_ROUTES.orders.reviews(familyId, orderId), { method: 'POST', body });
+}
+
+/** 一次性把「家庭 → 菜库 → 订单 → 清单」全量拉回来（登录成功 / 冷启动 / WS 断线重连后校正） */
+export interface RemoteWorkspace {
+  families: Family[];
+  members: FamilyMember[];
+  dishes: DishSummary[];
+  orders: MealOrder[];
+  shoppingLists: ShoppingListResponse[];
+}
+
+export async function loadWorkspaceRemote(familyId: string): Promise<RemoteWorkspace> {
+  const [families, members, dishes, orders] = await Promise.all([
+    listFamiliesRemote(),
+    listMembersRemote(familyId),
+    listDishesRemote(familyId),
+    listOrdersRemote(familyId),
+  ]);
+
+  // 只有已开火的餐次才有采购清单，按需并发拉，失败不阻断整页（清单可稍后重进）
+  const approved = orders.filter((order) => order.status === 'APPROVED');
+  const shoppingLists = (
+    await Promise.all(
+      approved.map((order) =>
+        shoppingListRemote(familyId, order.id).catch(() => null),
+      ),
+    )
+  ).filter((list): list is ShoppingListResponse => list !== null);
+
+  return { families, members, dishes, orders, shoppingLists };
+}

@@ -25,6 +25,7 @@ import {
   JoinFamilyResponseSchema,
   LeaveFamilyResponseSchema,
   MealOrderSchema,
+  OrderItemSchema,
   OrderListResponseSchema,
   CreateOrAppendOrderResponseSchema,
   ApproveOrderResponseSchema,
@@ -412,7 +413,7 @@ export const orderApi = {
   detail: (familyId: string, orderId: string) =>
     api.get(API_ROUTES.orders.detail(familyId, orderId), MealOrderSchema),
   decideItem: (familyId: string, orderId: string, itemId: string, body: unknown) =>
-    api.post(API_ROUTES.orders.itemDecision(familyId, orderId, itemId), MealOrderSchema, body),
+    api.post(API_ROUTES.orders.itemDecision(familyId, orderId, itemId), OrderItemSchema, body),
   lock: (familyId: string, orderId: string) =>
     api.post(API_ROUTES.orders.lock(familyId, orderId), MealOrderSchema),
   approve: (familyId: string, orderId: string) =>

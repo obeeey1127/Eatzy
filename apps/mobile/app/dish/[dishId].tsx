@@ -1,0 +1,450 @@
+/**
+ * P10-1 / P32 菜品详情（食客看菜单、大厨顺手改菜都走这一页）。
+ *
+ * 信息优先级按「此刻要不要做这道菜」排：
+ *   大图 → 菜名与关键属性 → 上次踩坑（朱砂淡染框）→ 配料（按主/辅/佐分栏）→ 做法笔记
+ *   → 教学外链 → 复盘时间线。
+ * 大厨视角右上角多一个「编辑」，底部行动条两种视角都是「加入购物车」——
+ * 大厨也要能给自己点菜，没必要因为身份不同就少一个动作。
+ */
+import { useEffect, useState } from 'react';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import {
+  ActivityIndicator,
+  Image,
+  Linking,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import {
+  DISH_CATEGORY_LABELS,
+  EXTERNAL_LINK_PLATFORM_LABELS,
+  INGREDIENT_CATEGORY_LABELS,
+  type DishDetail,
+  type DishIngredient,
+  type IngredientCategory,
+} from '@eatzy/shared';
+
+import {
+  Button,
+  Card,
+  DishStatusTag,
+  EmptyState,
+  StackScaffold,
+  TagBadge,
+} from '../../src/components';
+import { selectDishDetail, useAppStore } from '../../src/store/useAppStore';
+import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+
+const CATEGORY_EMOJI: Record<IngredientCategory, string> = {
+  MAIN: '🥩',
+  AUXILIARY: '🥬',
+  SEASONING: '🧂',
+};
+
+const CATEGORY_ORDER: IngredientCategory[] = ['MAIN', 'AUXILIARY', 'SEASONING'];
+
+function formatAmount(ingredient: DishIngredient): string {
+  if (ingredient.amount === null) {
+    return ingredient.unit ?? '适量';
+  }
+  const pretty = Number.isInteger(ingredient.amount)
+    ? String(ingredient.amount)
+    : String(Math.round(ingredient.amount * 100) / 100);
+  return ingredient.unit ? `${pretty} ${ingredient.unit}` : pretty;
+}
+
+export default function DishDetailScreen() {
+  const router = useRouter();
+  const params = useLocalSearchParams<{ dishId?: string }>();
+  const dishId = params.dishId ?? '';
+
+  const detail = useAppStore((state) => selectDishDetail(state, dishId));
+  const activeViewMode = useAppStore((state) => state.activeViewMode);
+  const addToCart = useAppStore((state) => state.addToCart);
+  const loadDishDetail = useAppStore((state) => state.loadDishDetail);
+  const showToast = useAppStore((state) => state.showToast);
+
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      await loadDishDetail(dishId);
+      if (alive) {
+        setLoading(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [dishId, loadDishDetail]);
+
+  const isChef = activeViewMode === 'CHEF';
+
+  if (!detail) {
+    return (
+      <StackScaffold title="菜品详情">
+        {loading ? (
+          <View style={styles.loadingBox}>
+            <ActivityIndicator color={colors.cinnabar} />
+            <Text style={[typography.caption, styles.loadingText]}>正在翻这道菜的笔记…</Text>
+          </View>
+        ) : (
+          <EmptyState
+            illustration="empty-menu"
+            title="这道菜不在菜库里"
+            description="可能已经被删了，回菜库看看还有哪些能点。"
+            actionLabel="回菜库"
+            onAction={() => router.back()}
+          />
+        )}
+      </StackScaffold>
+    );
+  }
+
+  const latestReview = detail.recentReviews[0] ?? null;
+  const pinnedTip = latestReview?.content ?? detail.myNotes ?? null;
+  const pinnedLabel = latestReview ? '上次踩坑 · 大厨心得' : '大厨笔记';
+
+  const grouped = CATEGORY_ORDER.map((category) => ({
+    category,
+    items: detail.ingredients.filter((ingredient) => ingredient.category === category),
+  })).filter((group) => group.items.length > 0);
+
+  function openLink(url: string, title: string) {
+    void Linking.openURL(url).catch(() => {
+      showToast(`没能打开「${title}」，可以复制链接到浏览器试试`, 'warn');
+    });
+  }
+
+  return (
+    <StackScaffold
+      title={detail.name}
+      subtitle={`${DISH_CATEGORY_LABELS[detail.category]} · ${
+        detail.prepTimeMinutes ? `${detail.prepTimeMinutes} 分钟` : '用时不定'
+      } · 做过 ${detail.successCookCount} 次`}
+      headerRight={
+        isChef ? (
+          <Button
+            label="编辑"
+            variant="ghost"
+            size="sm"
+            onPress={() => router.push({ pathname: '/dish/edit', params: { id: detail.id } })}
+          />
+        ) : null
+      }
+      footer={
+        <View style={styles.footerRow}>
+          <Button
+            label="加入购物车"
+            size="lg"
+            fullWidth
+            onPress={() => {
+              addToCart(detailToSummary(detail), 1);
+              showToast(`「${detail.name}」进购物车了`, 'success');
+            }}
+          />
+        </View>
+      }
+    >
+      {/* 封面：有图用图，没图用「菜名首字 + 瓷盘」占位，比灰块更像菜单 */}
+      <View style={styles.cover}>
+        {detail.coverUrl ? (
+          <Image source={{ uri: detail.coverUrl }} style={styles.coverImage} resizeMode="cover" />
+        ) : (
+          <View style={styles.coverPlaceholder}>
+            <Text style={styles.coverChar}>{detail.name.slice(0, 1)}</Text>
+            <View style={styles.coverPlate} />
+          </View>
+        )}
+      </View>
+
+      <View style={styles.titleRow}>
+        <Text style={styles.dishName}>{detail.name}</Text>
+        <DishStatusTag status={detail.status} />
+      </View>
+
+      <View style={styles.metaRow}>
+        <TagBadge label={DISH_CATEGORY_LABELS[detail.category]} tone="muted" />
+        <Text style={[typography.caption, styles.meta]}>
+          {detail.prepTimeMinutes ? `预计 ${detail.prepTimeMinutes} 分钟` : '用时不定'}
+        </Text>
+        <Text style={[typography.caption, styles.meta]}>
+          {detail.successCookCount > 0 ? `已成功做过 ${detail.successCookCount} 次` : '还没做过'}
+        </Text>
+      </View>
+
+      {pinnedTip ? (
+        <Card tone="wash" padding={space.md} style={styles.tipCard}>
+          <Text style={styles.tipLabel}>⚠ {pinnedLabel}</Text>
+          <Text style={styles.tipBody}>{pinnedTip}</Text>
+        </Card>
+      ) : null}
+
+      {grouped.length > 0 ? (
+        <Card padding={space.md} style={styles.section}>
+          <Text style={styles.sectionTitle}>配料表</Text>
+          {grouped.map((group) => (
+            <View key={group.category} style={styles.ingredientGroup}>
+              <Text style={[typography.caption, styles.groupLabel]}>
+                {CATEGORY_EMOJI[group.category]} {INGREDIENT_CATEGORY_LABELS[group.category]}（
+                {group.items.length}）
+              </Text>
+              {group.items.map((ingredient) => (
+                <View key={ingredient.id} style={styles.ingredientRow}>
+                  <Text style={styles.ingredientName}>{ingredient.displayName}</Text>
+                  {ingredient.isPantryStaple ? (
+                    <TagBadge label="常备" tone="muted" />
+                  ) : null}
+                  <Text style={styles.ingredientAmount}>{formatAmount(ingredient)}</Text>
+                </View>
+              ))}
+            </View>
+          ))}
+        </Card>
+      ) : null}
+
+      {detail.myNotes ? (
+        <Card padding={space.md} style={styles.section}>
+          <Text style={styles.sectionTitle}>大厨做法笔记</Text>
+          <Text style={[typography.body, styles.notes]}>{detail.myNotes}</Text>
+        </Card>
+      ) : null}
+
+      {detail.externalLinks.length > 0 ? (
+        <Card padding={space.md} style={styles.section}>
+          <Text style={styles.sectionTitle}>教学链接</Text>
+          {detail.externalLinks.map((link) => (
+            <Pressable
+              key={`${link.platform}-${link.url}`}
+              accessibilityRole="link"
+              accessibilityLabel={`打开 ${EXTERNAL_LINK_PLATFORM_LABELS[link.platform]}：${link.title}`}
+              onPress={() => openLink(link.url, link.title)}
+              style={({ pressed }) => [styles.linkRow, pressed ? styles.linkRowPressed : null]}
+            >
+              <TagBadge label={EXTERNAL_LINK_PLATFORM_LABELS[link.platform]} tone="ink" />
+              <Text style={styles.linkTitle} numberOfLines={2}>
+                {link.title}
+              </Text>
+              <Text style={styles.linkArrow}>↗</Text>
+            </Pressable>
+          ))}
+          <Text style={[typography.caption, styles.linkHint]}>
+            用系统浏览器或对应 App 打开，回来时这一页还在。
+          </Text>
+        </Card>
+      ) : null}
+
+      <Card padding={space.md} style={styles.section}>
+        <Text style={styles.sectionTitle}>复盘时间线</Text>
+        {detail.recentReviews.length === 0 ? (
+          <Text style={[typography.caption, styles.emptyReviews]}>
+            还没有复盘记录。做完这道菜时写一句，下次开火前它会自动置顶提醒你。
+          </Text>
+        ) : (
+          detail.recentReviews.map((review) => (
+            <View key={review.id} style={styles.reviewRow}>
+              <View style={styles.reviewDot} />
+              <View style={styles.reviewBody}>
+                <Text style={[typography.caption, styles.reviewMeta]}>
+                  {review.authorName} · {review.createdAt.slice(0, 10)}
+                </Text>
+                <Text style={[typography.body, styles.reviewText]}>{review.content}</Text>
+              </View>
+            </View>
+          ))
+        )}
+      </Card>
+    </StackScaffold>
+  );
+}
+
+/** 详情 → 列表摘要：购物车只存 id/名字/封面，不需要整份配料 */
+function detailToSummary(detail: DishDetail) {
+  const { ingredients, recentReviews, ...summary } = detail;
+  void ingredients;
+  void recentReviews;
+  return summary;
+}
+
+const styles = StyleSheet.create({
+  loadingBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: space.sm,
+    paddingVertical: space.xxl,
+  },
+  loadingText: {
+    color: colors.inkMuted,
+  },
+  cover: {
+    height: 200,
+    borderRadius: radius.md,
+    overflow: 'hidden',
+    backgroundColor: colors.bgSunken,
+    borderWidth: hairline,
+    borderColor: colors.line,
+  },
+  coverImage: {
+    width: '100%',
+    height: '100%',
+  },
+  coverPlaceholder: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  coverChar: {
+    fontFamily: fonts.brand,
+    fontSize: 72,
+    color: colors.ink,
+    opacity: 0.82,
+  },
+  coverPlate: {
+    position: 'absolute',
+    width: 120,
+    height: 120,
+    borderRadius: 60,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
+  },
+  dishName: {
+    flex: 1,
+    fontFamily: fonts.brand,
+    fontSize: 26,
+    lineHeight: 34,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    flexWrap: 'wrap',
+  },
+  meta: {
+    color: colors.inkMuted,
+  },
+  tipCard: {
+    gap: 4,
+  },
+  tipLabel: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.cinnabar,
+    letterSpacing: 0.5,
+  },
+  tipBody: {
+    fontFamily: fonts.body,
+    fontSize: 15,
+    lineHeight: 23,
+    color: colors.ink,
+  },
+  section: {
+    gap: space.xs,
+  },
+  sectionTitle: {
+    fontFamily: fonts.brand,
+    fontSize: 17,
+    lineHeight: 24,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  ingredientGroup: {
+    gap: 2,
+    marginTop: space.xxs,
+  },
+  groupLabel: {
+    color: colors.inkMuted,
+    letterSpacing: 0.5,
+  },
+  ingredientRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    minHeight: 34,
+    borderBottomWidth: hairline,
+    borderBottomColor: colors.line,
+  },
+  ingredientName: {
+    flex: 1,
+    fontFamily: fonts.body,
+    fontSize: 15,
+    color: colors.ink,
+  },
+  ingredientAmount: {
+    fontFamily: fonts.num,
+    fontSize: 14,
+    color: colors.inkSoft,
+  },
+  notes: {
+    color: colors.inkSoft,
+  },
+  linkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    minHeight: 44,
+    borderBottomWidth: hairline,
+    borderBottomColor: colors.line,
+  },
+  linkRowPressed: {
+    backgroundColor: colors.bgSunken,
+  },
+  linkTitle: {
+    flex: 1,
+    fontFamily: fonts.body,
+    fontSize: 15,
+    color: colors.ink,
+  },
+  linkArrow: {
+    fontFamily: fonts.num,
+    fontSize: 15,
+    color: colors.cinnabar,
+  },
+  linkHint: {
+    color: colors.inkMuted,
+    marginTop: space.xxs,
+  },
+  emptyReviews: {
+    color: colors.inkMuted,
+    lineHeight: 20,
+  },
+  reviewRow: {
+    flexDirection: 'row',
+    gap: space.xs,
+    paddingTop: space.xs,
+  },
+  reviewDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.cinnabar,
+    marginTop: 7,
+  },
+  reviewBody: {
+    flex: 1,
+    gap: 1,
+  },
+  reviewMeta: {
+    color: colors.inkMuted,
+  },
+  reviewText: {
+    color: colors.inkSoft,
+  },
+  footerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
+});

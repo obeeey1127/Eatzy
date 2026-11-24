@@ -25,7 +25,6 @@ export default function OrdersScreen() {
   const ordersByFamily = useAppStore((state) => state.ordersByFamily);
   const activeFamilyId = useAppStore((state) => state.activeFamilyId);
   const userId = useAppStore((state) => state.user?.id ?? null);
-  const showToast = useAppStore((state) => state.showToast);
 
   const myOrders = useMemo(() => {
     if (!activeFamilyId || !userId) {
@@ -55,7 +54,13 @@ export default function OrdersScreen() {
           const myItems = order.items.filter((item) => item.requesterId === userId);
           const pendingCount = myItems.filter((item) => item.status === 'PENDING').length;
           return (
-            <Card key={order.id} padding={space.md} style={styles.orderCard}>
+            <Card
+              key={order.id}
+              padding={space.md}
+              style={styles.orderCard}
+              onPress={() => router.push({ pathname: '/order/[orderId]', params: { orderId: order.id } })}
+              accessibilityLabel={`查看${mealSlotLabel(order.mealDate, order.mealType)}的订单详情`}
+            >
               <View style={styles.orderHeader}>
                 <View style={styles.orderHeaderText}>
                   <Text style={styles.orderTitle}>
@@ -124,10 +129,10 @@ export default function OrdersScreen() {
 
               {order.status === 'COMPLETED' ? (
                 <Button
-                  label="给这道菜留句复盘"
+                  label="去菜库写复盘"
                   variant="ghost"
                   size="sm"
-                  onPress={() => showToast('复盘入口在菜库的菜品详情里（Wave 3）', 'info')}
+                  onPress={() => router.replace('/(tabs)/dishes')}
                 />
               ) : null}
             </Card>

@@ -1,0 +1,145 @@
+/**
+ * WebSocket 实时通道（Wave 4 联调用，Mock 模式下完全不启动）。
+ *
+ * 三个约定，和后端 T-006 对齐：
+ *  1) 连接地址就是 EXPO_PUBLIC_API_URL，socket.io 走 `path: '/ws'`；
+ *  2) 连上之后第一帧必须是 `{"type":"AUTH","token":<accessToken>}`，鉴权失败服务端直接断开；
+ *  3) 事件名全部取自 @eatzy/shared 的 WS_EVENTS，不在这里手写字符串。
+ *
+ * 本文件刻意不 import store：事件通过回调抛给调用方（useAppStore 的 applyRealtimeEvent），
+ * 这样 realtime.ts ↔ useAppStore.ts 不会形成循环依赖，Metro 打包也不会踩坑。
+ */
+import { io, type Socket } from 'socket.io-client';
+import { WS_EVENTS, type WsEventName } from '@eatzy/shared';
+
+export type RealtimeStatus = 'idle' | 'connecting' | 'online' | 'offline' | 'rejected';
+
+/** 需要监听的业务事件：AUTH / AUTH_OK / AUTH_ERROR 由本类内部消化，不抛给业务层 */
+export const REALTIME_EVENTS: WsEventName[] = [
+  WS_EVENTS.ORDER_SUBMITTED,
+  WS_EVENTS.ORDER_ITEM_DECIDED,
+  WS_EVENTS.ORDER_LOCKED,
+  WS_EVENTS.ORDER_UNLOCKED,
+  WS_EVENTS.ORDER_APPROVED,
+  WS_EVENTS.ORDER_COMPLETED,
+  WS_EVENTS.SHOPPING_ITEM_BOUGHT,
+  WS_EVENTS.DISH_CREATED,
+  WS_EVENTS.DISH_UPDATED,
+  WS_EVENTS.FAMILY_MEMBER_CHANGED,
+];
+
+export interface RealtimeClientOptions {
+  /** 形如 https://api.example.com，和 EXPO_PUBLIC_API_URL 同一个源 */
+  baseUrl: string;
+  /** socket.io 命名空间路径，后端固定 '/ws' */
+  path?: string;
+  /** 每次（重）连接都重新取，避免刷新 token 后还拿旧 token 鉴权 */
+  getAccessToken: () => string | null;
+  onEvent: (event: WsEventName, payload: unknown) => void;
+  onStatusChange?: (status: RealtimeStatus) => void;
+}
+
+export class RealtimeClient {
+  private socket: Socket | null = null;
+  private currentStatus: RealtimeStatus = 'idle';
+  private readonly options: RealtimeClientOptions;
+
+  constructor(options: RealtimeClientOptions) {
+    this.options = options;
+  }
+
+  get status(): RealtimeStatus {
+    return this.currentStatus;
+  }
+
+  get isConnected(): boolean {
+    return this.socket?.connected === true && this.currentStatus === 'online';
+  }
+
+  connect(): void {
+    if (this.socket) {
+      return;
+    }
+    const token = this.options.getAccessToken();
+    if (!token) {
+      // 没登录就不该开长连接：Wave 4 里登录成功后会再调一次 connect()
+      return;
+    }
+
+    this.setStatus('connecting');
+    const socket = io(this.options.baseUrl, {
+      path: this.options.path ?? '/ws',
+      // 优先 WebSocket，失败再回退 polling：国内网络对长连接握手偶尔会拦
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionDelay: 1500,
+      reconnectionDelayMax: 15000,
+      timeout: 8000,
+      forceNew: true,
+      autoConnect: true,
+    });
+    this.socket = socket;
+
+    socket.on('connect', () => {
+      const freshToken = this.options.getAccessToken();
+      if (!freshToken) {
+        socket.disconnect();
+        this.setStatus('offline');
+        return;
+      }
+      // 协议要求：连上后第一帧就是 AUTH，待服务端回 AUTH_OK 后进入 online
+      socket.emit(WS_EVENTS.AUTH, { type: 'AUTH', token: freshToken });
+    });
+
+    socket.on(WS_EVENTS.AUTH_OK, () => {
+      this.setStatus('online');
+    });
+
+    socket.on(WS_EVENTS.AUTH_ERROR, () => {
+      // token 过期且刷新失败：先断开，等下一次登录态变化再重连，避免死循环重试
+      this.setStatus('rejected');
+      socket.disconnect();
+    });
+
+    socket.on('disconnect', () => {
+      this.setStatus('offline');
+    });
+
+    socket.on('connect_error', () => {
+      this.setStatus('offline');
+    });
+
+    for (const eventName of REALTIME_EVENTS) {
+      socket.on(eventName, (payload: unknown) => {
+        this.options.onEvent(eventName, payload);
+      });
+    }
+  }
+
+  disconnect(): void {
+    const socket = this.socket;
+    this.socket = null;
+    if (socket) {
+      socket.removeAllListeners();
+      socket.disconnect();
+    }
+    this.setStatus('idle');
+  }
+
+  private setStatus(status: RealtimeStatus): void {
+    if (this.currentStatus === status) {
+      return;
+    }
+    this.currentStatus = status;
+    this.options.onStatusChange?.(status);
+  }
+}
+
+/** 人话状态，直接给「我的 → 推送设置」里的连接状态行用 */
+export const REALTIME_STATUS_LABEL: Record<RealtimeStatus, string> = {
+  idle: '未连接（Mock 模式或未登录）',
+  connecting: '正在连接…',
+  online: '已连接，点单会实时提醒',
+  offline: '连接断开，正在重试',
+  rejected: '登录态失效，重新登录后再连',
+};

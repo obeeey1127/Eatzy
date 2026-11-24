@@ -41,6 +41,20 @@ export default function RootLayout() {
           <Stack.Screen name="family/setup" options={{ animation: 'fade' }} />
           <Stack.Screen name="family/members" />
           <Stack.Screen name="family/invite" />
+          {/* 食客侧：菜品详情（P10-1/P32）→ 购物车 → 结果页（P12）→ 订单详情（P11-1） */}
+          <Stack.Screen name="dish/[dishId]" />
+          <Stack.Screen name="order/[orderId]" />
+          <Stack.Screen name="order/result" options={{ animation: 'fade' }} />
+          {/* 大厨侧：菜库编辑（P31）、买菜清单（P21）、厨房模式（P22） */}
+          <Stack.Screen name="dish/edit" />
+          <Stack.Screen name="kitchen/shopping/[orderId]" />
+          {/* 厨房模式禁止手势返回，选项在页面内用 <Stack.Screen> 再覆盖一次 */}
+          <Stack.Screen name="kitchen/cook/[orderId]" options={{ gestureEnabled: false }} />
+          {/* 我的：四个设置子页 */}
+          <Stack.Screen name="settings/profile" />
+          <Stack.Screen name="settings/notifications" />
+          <Stack.Screen name="settings/about" />
+          <Stack.Screen name="settings/account" />
         </Stack>
         <ToastHost />
       </View>

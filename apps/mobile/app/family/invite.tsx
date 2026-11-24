@@ -60,7 +60,9 @@ export default function FamilyInviteScreen() {
         {
           text: '重置',
           style: 'destructive',
-          onPress: () => regenerateInviteCode(),
+          onPress: () => {
+            void regenerateInviteCode();
+          },
         },
       ],
     );

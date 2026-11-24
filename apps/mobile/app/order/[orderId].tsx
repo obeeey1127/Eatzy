@@ -1,0 +1,554 @@
+/**
+ * P11-1 订单详情（食客跟踪一餐的完整拼单状态）。
+ *
+ * 三件事必须一眼看清：
+ *  1) 这一餐走到哪一步了（拼单中 → 审批锁单 → 已开火 → 已完成）；
+ *  2) 家里每个人点了什么、大厨怎么处理的（同意 / 微调明细 / 驳回理由）；
+ *  3) 还没锁单时，我自己那几道 PENDING 的还能改、能撤。
+ */
+import { useEffect, useMemo, useState } from 'react';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  MEAL_TYPE_LABELS,
+  type OrderItem,
+  type OrderStatus,
+} from '@eatzy/shared';
+
+import {
+  BottomSheet,
+  Button,
+  Card,
+  EmptyState,
+  ItemStatusTag,
+  OrderStatusTag,
+  StackScaffold,
+  TagBadge,
+} from '../../src/components';
+import { mealSlotLabel } from '../../src/services/mock-data';
+import { selectOrderById, useAppStore } from '../../src/store/useAppStore';
+import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+
+const PROGRESS_STEPS: { status: OrderStatus; label: string; hint: string }[] = [
+  { status: 'OPEN', label: '拼单中', hint: '家人可以继续点' },
+  { status: 'LOCKED', label: '审批锁单', hint: '大厨在处理' },
+  { status: 'APPROVED', label: '已开火', hint: '正在做菜' },
+  { status: 'COMPLETED', label: '已完成', hint: '这餐收尾了' },
+];
+
+function progressIndex(status: OrderStatus): number {
+  const index = PROGRESS_STEPS.findIndex((step) => step.status === status);
+  return index < 0 ? 0 : index;
+}
+
+interface EditDraft {
+  itemId: string;
+  dishName: string;
+  quantity: number;
+  remark: string;
+}
+
+export default function OrderDetailScreen() {
+  const router = useRouter();
+  const params = useLocalSearchParams<{ orderId?: string }>();
+  const orderId = params.orderId ?? '';
+
+  const order = useAppStore((state) => selectOrderById(state, orderId));
+  const userId = useAppStore((state) => state.user?.id ?? null);
+  const loadOrderDetail = useAppStore((state) => state.loadOrderDetail);
+  const updateOrderItem = useAppStore((state) => state.updateOrderItem);
+  const withdrawOrderItem = useAppStore((state) => state.withdrawOrderItem);
+  const showToast = useAppStore((state) => state.showToast);
+
+  const [draft, setDraft] = useState<EditDraft | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    void loadOrderDetail(orderId);
+  }, [orderId, loadOrderDetail]);
+
+  const grouped = useMemo(() => {
+    if (!order) {
+      return [];
+    }
+    const buckets = new Map<string, { name: string; items: OrderItem[] }>();
+    for (const item of order.items) {
+      const bucket = buckets.get(item.requesterId) ?? {
+        name: item.requesterName,
+        items: [],
+      };
+      bucket.items.push(item);
+      buckets.set(item.requesterId, bucket);
+    }
+    return Array.from(buckets.entries()).map(([requesterId, bucket]) => ({
+      requesterId,
+      ...bucket,
+    }));
+  }, [order]);
+
+  const myPending = useMemo(
+    () =>
+      (order?.items ?? []).filter(
+        (item) => item.requesterId === userId && item.status === 'PENDING',
+      ),
+    [order, userId],
+  );
+
+  if (!order) {
+    return (
+      <StackScaffold title="订单详情">
+        <EmptyState
+          illustration="empty-orders"
+          title="没找到这一单"
+          description="可能已经被撤空了，回「我的订单」看看其他餐次。"
+          actionLabel="回我的订单"
+          onAction={() => router.replace('/(tabs)/orders')}
+        />
+      </StackScaffold>
+    );
+  }
+
+  const stepIndex = progressIndex(order.status);
+  const canEdit = order.status === 'OPEN';
+
+  const saveDraft = async () => {
+    if (!draft) {
+      return;
+    }
+    setBusy(true);
+    const result = await updateOrderItem(order.id, draft.itemId, {
+      quantity: draft.quantity,
+      remark: draft.remark.trim().length > 0 ? draft.remark.trim() : null,
+    });
+    setBusy(false);
+    if (!result.ok) {
+      showToast(result.message, 'warn');
+      return;
+    }
+    setDraft(null);
+    showToast('改好了，大厨看到的是最新版本', 'success');
+  };
+
+  const confirmWithdraw = (item: OrderItem) => {
+    const targetOrderId = order.id;
+    Alert.alert(
+      `撤回「${item.dishName}」？`,
+      '撤回后这一道就从这餐里删掉了，想再吃要重新点一次。',
+      [
+        { text: '先不撤', style: 'cancel' },
+        {
+          text: '撤回',
+          style: 'destructive',
+          onPress: async () => {
+            const result = await withdrawOrderItem(targetOrderId, item.id);
+            if (!result.ok) {
+              showToast(result.message, 'warn');
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  return (
+    <StackScaffold
+      title={mealSlotLabel(order.mealDate, order.mealType)}
+      subtitle={`${MEAL_TYPE_LABELS[order.mealType]} · 共 ${order.items.length} 道 · ${
+        grouped.length
+      } 位家人拼单`}
+      headerRight={<OrderStatusTag status={order.status} />}
+      footer={
+        canEdit ? (
+          <Button
+            label="再加两道"
+            variant="secondary"
+            size="lg"
+            fullWidth
+            onPress={() => router.replace('/(tabs)/diner')}
+          />
+        ) : order.status === 'COMPLETED' ? (
+          <Button
+            label="去菜库留一句复盘"
+            variant="secondary"
+            size="lg"
+            fullWidth
+            onPress={() => router.replace('/(tabs)/dishes')}
+          />
+        ) : undefined
+      }
+    >
+      {/* 状态进度条：四步固定，当前步朱砂实心，已过的步骤苔绿 */}
+      <Card padding={space.md} style={styles.progressCard}>
+        <View style={styles.progressTrack}>
+          {PROGRESS_STEPS.map((step, index) => {
+            const done = index < stepIndex;
+            const active = index === stepIndex;
+            return (
+              <View key={step.status} style={styles.progressStep}>
+                <View style={styles.progressRow}>
+                  <View
+                    style={[
+                      styles.progressDot,
+                      done ? styles.progressDotDone : null,
+                      active ? styles.progressDotActive : null,
+                    ]}
+                  />
+                  {index < PROGRESS_STEPS.length - 1 ? (
+                    <View style={[styles.progressBar, done ? styles.progressBarDone : null]} />
+                  ) : null}
+                </View>
+                <Text
+                  style={[
+                    styles.progressLabel,
+                    active ? styles.progressLabelActive : null,
+                    done ? styles.progressLabelDone : null,
+                  ]}
+                >
+                  {step.label}
+                </Text>
+                <Text style={styles.progressHint}>{step.hint}</Text>
+              </View>
+            );
+          })}
+        </View>
+        {order.status === 'CANCELLED' ? (
+          <Text style={[typography.caption, styles.cancelled]}>
+            这一单已经取消了。想吃什么重新点一次就好。
+          </Text>
+        ) : null}
+      </Card>
+
+      {grouped.map((group) => {
+        const isMe = group.requesterId === userId;
+        return (
+          <Card key={group.requesterId} padding={space.md} style={styles.groupCard}>
+            <View style={styles.groupHeader}>
+              <Text style={styles.groupName}>{group.name}</Text>
+              {isMe ? <TagBadge label="我点的" tone="cinnabar" /> : null}
+              <Text style={[typography.caption, styles.groupCount]}>
+                {group.items.length} 道
+              </Text>
+            </View>
+
+            {group.items.map((item) => (
+              <View key={item.id} style={styles.itemBlock}>
+                <View style={styles.itemRow}>
+                  <View style={styles.itemMain}>
+                    <Text style={styles.itemName}>
+                      {item.dishName}
+                      <Text style={styles.itemQty}> ×{item.quantity}</Text>
+                    </Text>
+                    {item.remark ? (
+                      <Text style={[typography.caption, styles.itemRemark]}>
+                        备注：{item.remark}
+                      </Text>
+                    ) : null}
+                    {item.status === 'REJECTED' ? (
+                      <Text style={[typography.caption, styles.rejectReason]}>
+                        大厨说：{item.rejectReason?.trim().length ? item.rejectReason : '没写理由'}
+                      </Text>
+                    ) : null}
+                    {item.status === 'ADJUSTED' ? (
+                      <Text style={[typography.caption, styles.adjusted]}>
+                        大厨微调成 ×{item.adjustment?.newQuantity ?? item.quantity}
+                        {item.adjustment?.newRemark ? ` · ${item.adjustment.newRemark}` : ''}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <ItemStatusTag status={item.status} />
+                </View>
+
+                {isMe && canEdit && item.status === 'PENDING' ? (
+                  <View style={styles.itemActions}>
+                    <Button
+                      label="改份数 / 备注"
+                      variant="secondary"
+                      size="sm"
+                      onPress={() =>
+                        setDraft({
+                          itemId: item.id,
+                          dishName: item.dishName,
+                          quantity: item.quantity,
+                          remark: item.remark ?? '',
+                        })
+                      }
+                    />
+                    <Button
+                      label="撤回"
+                      variant="ghost"
+                      size="sm"
+                      onPress={() => confirmWithdraw(item)}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            ))}
+          </Card>
+        );
+      })}
+
+      {order.note ? (
+        <Card tone="sunken" padding={space.md}>
+          <Text style={[typography.caption, styles.noteText]}>捎给大厨的话：{order.note}</Text>
+        </Card>
+      ) : null}
+
+      {myPending.length > 0 && canEdit ? (
+        <Text style={[typography.caption, styles.hint]}>
+          还有 {myPending.length} 道等你确认。大厨锁单后就不能再改了。
+        </Text>
+      ) : null}
+
+      <BottomSheet
+        visible={draft !== null}
+        onClose={() => setDraft(null)}
+        title={draft ? `改「${draft.dishName}」` : '改这道菜'}
+        subtitle="份数和口味备注都能改，大厨还没处理时都来得及"
+        footer={
+          <>
+            <Button
+              label="保存"
+              size="lg"
+              fullWidth
+              loading={busy}
+              onPress={() => {
+                void saveDraft();
+              }}
+            />
+            <Button label="不改了" variant="ghost" size="sm" onPress={() => setDraft(null)} />
+          </>
+        }
+      >
+        {draft ? (
+          <>
+            <View style={styles.stepperRow}>
+              <Text style={[typography.body, styles.stepperLabel]}>份数</Text>
+              <View style={styles.stepper}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="减少份数"
+                  onPress={() =>
+                    setDraft({ ...draft, quantity: Math.max(1, draft.quantity - 1) })
+                  }
+                  hitSlop={8}
+                  style={styles.stepButton}
+                >
+                  <Text style={styles.stepText}>−</Text>
+                </Pressable>
+                <Text style={styles.stepValue}>{draft.quantity}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="增加份数"
+                  onPress={() =>
+                    setDraft({ ...draft, quantity: Math.min(20, draft.quantity + 1) })
+                  }
+                  hitSlop={8}
+                  style={styles.stepButton}
+                >
+                  <Text style={styles.stepText}>＋</Text>
+                </Pressable>
+              </View>
+            </View>
+            <Text style={[typography.caption, styles.draftLabel]}>口味备注</Text>
+            <TextInput
+              value={draft.remark}
+              onChangeText={(text) => setDraft({ ...draft, remark: text })}
+              placeholder="少辣 / 不要香菜 / 多放汤"
+              placeholderTextColor={colors.inkMuted}
+              maxLength={200}
+              style={styles.textArea}
+              multiline
+            />
+          </>
+        ) : null}
+      </BottomSheet>
+    </StackScaffold>
+  );
+}
+
+const styles = StyleSheet.create({
+  progressCard: {
+    gap: space.xs,
+  },
+  progressTrack: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 2,
+  },
+  progressStep: {
+    flex: 1,
+    gap: 2,
+  },
+  progressRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 14,
+  },
+  progressDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderWidth: 1.4,
+    borderColor: colors.line,
+    backgroundColor: colors.bgCard,
+  },
+  progressDotDone: {
+    backgroundColor: colors.moss,
+    borderColor: colors.moss,
+  },
+  progressDotActive: {
+    backgroundColor: colors.cinnabar,
+    borderColor: colors.cinnabar,
+  },
+  progressBar: {
+    flex: 1,
+    height: 2,
+    backgroundColor: colors.line,
+    marginHorizontal: 2,
+  },
+  progressBarDone: {
+    backgroundColor: colors.moss,
+  },
+  progressLabel: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.inkMuted,
+  },
+  progressLabelActive: {
+    color: colors.cinnabar,
+  },
+  progressLabelDone: {
+    color: colors.moss,
+  },
+  progressHint: {
+    fontFamily: fonts.body,
+    fontSize: 10,
+    lineHeight: 14,
+    color: colors.inkMuted,
+  },
+  cancelled: {
+    color: colors.cinnabar,
+  },
+  groupCard: {
+    gap: space.xs,
+  },
+  groupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    borderBottomWidth: hairline,
+    borderBottomColor: colors.line,
+    paddingBottom: space.xs,
+  },
+  groupName: {
+    fontFamily: fonts.brand,
+    fontSize: 17,
+    lineHeight: 24,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  groupCount: {
+    color: colors.inkMuted,
+    marginLeft: 'auto',
+  },
+  itemBlock: {
+    gap: 4,
+    paddingTop: space.xs,
+  },
+  itemRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: space.xs,
+  },
+  itemMain: {
+    flex: 1,
+    gap: 1,
+  },
+  itemName: {
+    fontFamily: fonts.body,
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  itemQty: {
+    fontFamily: fonts.num,
+    fontSize: 13,
+    fontWeight: '400',
+    color: colors.inkSoft,
+  },
+  itemRemark: {
+    color: colors.inkMuted,
+  },
+  rejectReason: {
+    color: colors.cinnabar,
+  },
+  adjusted: {
+    color: colors.inkSoft,
+  },
+  itemActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    marginTop: 2,
+  },
+  noteText: {
+    color: colors.inkSoft,
+  },
+  hint: {
+    color: colors.inkMuted,
+    textAlign: 'center',
+  },
+  stepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 44,
+  },
+  stepperLabel: {
+    color: colors.inkSoft,
+  },
+  stepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+  },
+  stepButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgSunken,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepText: {
+    fontFamily: fonts.num,
+    fontSize: 16,
+    color: colors.inkSoft,
+  },
+  stepValue: {
+    fontFamily: fonts.num,
+    fontSize: 16,
+    color: colors.ink,
+    minWidth: 20,
+    textAlign: 'center',
+  },
+  draftLabel: {
+    color: colors.inkSoft,
+  },
+  textArea: {
+    fontFamily: fonts.body,
+    fontSize: 15,
+    color: colors.ink,
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.md,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.sm,
+    minHeight: 64,
+    textAlignVertical: 'top',
+  },
+});
