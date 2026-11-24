@@ -85,9 +85,11 @@ function isValidUrl(url: string): boolean {
 
 export default function DishEditScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ id?: string }>();
+  const params = useLocalSearchParams<{ id?: string; prefillName?: string }>();
   const dishId = params.id ?? '';
   const isEditing = dishId.length > 0;
+  // v1.2：大厨从「家人心愿菜」点「＋ 收入菜库」进来时，菜名已经带在路由上
+  const prefillName = typeof params.prefillName === 'string' ? params.prefillName.trim() : '';
 
   const detail = useAppStore((state) => selectDishDetail(state, dishId));
   const dishDetails = useAppStore((state) => state.dishDetails);
@@ -100,7 +102,8 @@ export default function DishEditScreen() {
   const showToast = useAppStore((state) => state.showToast);
 
   const [hydrated, setHydrated] = useState(!isEditing);
-  const [name, setName] = useState('');
+  // 新建菜品且带 prefillName 时直接预填，省掉大厨再手打一遍心愿菜的名字
+  const [name, setName] = useState(isEditing ? '' : prefillName);
   const [category, setCategory] = useState<DishCategory>('MEAT');
   const [status, setStatus] = useState<DishStatus>('CAN_COOK');
   const [prepTime, setPrepTime] = useState('');

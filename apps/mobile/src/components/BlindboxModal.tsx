@@ -6,15 +6,18 @@
  *  - 摇牌用 400ms 翻转动效（§6.5 品牌动效），中途换牌，用户感觉是「真的重摇了」；
  *  - 拿手菜 < 2 道直接给友好空态 + 去菜库的出口，不让人对着一个摇不动的按钮发呆。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
+  BLINDBOX_PRESETS,
+  BLINDBOX_PRESET_LABELS,
   DISH_CATEGORY_LABELS,
   type BlindboxPreference,
+  type BlindboxPreset,
   type DishSummary,
 } from '@eatzy/shared';
 
-import { rollBlindbox, type BlindboxPlan } from '../services/mock-data';
+import { resolveBlindboxPreset, rollBlindbox, type BlindboxPlan } from '../services/mock-data';
 import { selectChefMenu, useAppStore } from '../store/useAppStore';
 import { colors, fonts, hairline, motion, radius, space, typography } from '../theme/tokens';
 import { BottomSheet } from './BottomSheet';
@@ -34,13 +37,29 @@ export interface BlindboxModalProps {
   onApply: (plan: BlindboxPlan) => void;
   /** 拿手菜不够时跳菜库 */
   onGoToDishes?: () => void;
+  /** v1.2：用餐人数从购物车带进来，避免用户重复填一遍 */
+  initialHeadcount?: number;
+  /** v1.2：家人已点的菜 ID，摇盲盒时优先避开，防撞菜 */
+  excludeDishIds?: string[];
 }
 
-export function BlindboxModal({ visible, onClose, onApply, onGoToDishes }: BlindboxModalProps) {
+export function BlindboxModal({
+  visible,
+  onClose,
+  onApply,
+  onGoToDishes,
+  initialHeadcount,
+  excludeDishIds,
+}: BlindboxModalProps) {
   // 盲盒只能从「当前厨师的菜单」里摇：摇出别人的菜下单会被后端 E3004 拦（v1.1 单厨师制）
   const dishes = useAppStore(selectChefMenu);
-  const [headcount, setHeadcount] = useState(3);
+  const [headcount, setHeadcount] = useState(() =>
+    Math.max(1, Math.min(8, initialHeadcount ?? 3)),
+  );
   const [preference, setPreference] = useState<BlindboxPreference>('BALANCED');
+  // 默认「按人数配」：人数是从购物车带进来的已知信息，按它配出来的桌最合理，
+  // 套餐行也会顺带解释清楚「为什么是这几道」
+  const [preset, setPreset] = useState<BlindboxPreset>('AUTO');
   const [plan, setPlan] = useState<BlindboxPlan | null>(null);
 
   const flip = useRef(new Animated.Value(0)).current;
@@ -54,6 +73,22 @@ export function BlindboxModal({ visible, onClose, onApply, onGoToDishes }: Blind
     .map((dishId) => dishById.get(dishId))
     .filter((dish): dish is DishSummary => dish !== undefined);
 
+  // 家人已点的菜：只在当前厨师菜单里的才算（换厨师后旧菜 ID 不再出现）
+  const excludeIds = useMemo(
+    () => (excludeDishIds ?? []).filter((dishId) => dishById.has(dishId)),
+    // dishById 每次渲染都新建，用 dishes 的引用当依赖就够了
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [excludeDishIds, dishes],
+  );
+
+  const rollOptions = useMemo(
+    () => ({ preset, excludeDishIds: excludeIds }),
+    [preset, excludeIds],
+  );
+
+  /** AUTO 档位在 UI 上要显示成「按人数配 → 三菜一汤」，否则用户不知道会摇几道 */
+  const effectivePreset = resolveBlindboxPreset(preset, headcount);
+
   function roll() {
     if (rollingRef.current || notEnough) {
       return;
@@ -64,7 +99,7 @@ export function BlindboxModal({ visible, onClose, onApply, onGoToDishes }: Blind
       duration: motion.blindboxFlip / 2,
       useNativeDriver: true,
     }).start(() => {
-      setPlan(rollBlindbox(dishes, headcount, preference, Math.random()));
+      setPlan(rollBlindbox(dishes, headcount, preference, Math.random(), rollOptions));
       Animated.timing(flip, {
         toValue: 0,
         duration: motion.blindboxFlip / 2,
@@ -84,7 +119,11 @@ export function BlindboxModal({ visible, onClose, onApply, onGoToDishes }: Blind
     if (notEnough) {
       return;
     }
-    setPlan(rollBlindbox(dishes, headcount, preference, Math.random()));
+    // 打开时把人数同步成购物车里的用餐人数（用户可能刚在购物车里改过）
+    if (initialHeadcount !== undefined) {
+      setHeadcount(Math.max(1, Math.min(8, initialHeadcount)));
+    }
+    setPlan(rollBlindbox(dishes, initialHeadcount ?? headcount, preference, Math.random(), rollOptions));
     // 只在「打开」这一刻重置，不跟着人数/口味联动——用户点「摇一摇」时才换牌
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
@@ -155,6 +194,47 @@ export function BlindboxModal({ visible, onClose, onApply, onGoToDishes }: Blind
         </View>
       ) : (
         <>
+          {/* v1.2：几菜一汤套餐一键摇，点一下直接换配比 */}
+          <View style={styles.presetBlock}>
+            <View style={styles.presetHeader}>
+              <Text style={[typography.body, styles.rowLabel]}>套餐</Text>
+              <Text style={[typography.caption, styles.presetHint]}>
+                {preset === 'AUTO'
+                  ? `按人数配 → ${BLINDBOX_PRESET_LABELS[effectivePreset]}`
+                  : BLINDBOX_PRESET_LABELS[effectivePreset]}
+              </Text>
+            </View>
+            <View style={styles.chipRow}>
+              {BLINDBOX_PRESETS.map((item) => {
+                const active = preset === item;
+                return (
+                  <Pressable
+                    key={item}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      setPreset(item);
+                      // 换套餐立刻重摇：不重摇的话结果卡还是上一档的配比，看起来像没生效
+                      if (!rollingRef.current && !notEnough) {
+                        setPlan(
+                          rollBlindbox(dishes, headcount, preference, Math.random(), {
+                            preset: item,
+                            excludeDishIds: excludeIds,
+                          }),
+                        );
+                      }
+                    }}
+                    style={[styles.chip, active ? styles.chipActive : null]}
+                  >
+                    <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
+                      {BLINDBOX_PRESET_LABELS[item]}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
           <View style={styles.row}>
             <Text style={[typography.body, styles.rowLabel]}>人数</Text>
             <View style={styles.stepper}>
@@ -204,6 +284,7 @@ export function BlindboxModal({ visible, onClose, onApply, onGoToDishes }: Blind
           <Text style={[typography.caption, styles.preferenceHint]}>
             {PREFERENCES.find((item) => item.key === preference)?.hint ?? ''} · 从 {cookableCount}{' '}
             道拿手菜里摇
+            {excludeIds.length > 0 ? ` · 已避开家人点过的 ${excludeIds.length} 道` : ''}
           </Text>
 
           <Animated.View
@@ -282,10 +363,23 @@ const styles = StyleSheet.create({
     minWidth: 22,
     textAlign: 'center',
   },
+  presetBlock: {
+    gap: 6,
+  },
+  presetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
+  },
+  presetHint: {
+    color: colors.cinnabar,
+  },
   chipRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flexWrap: 'wrap',
   },
   chip: {
     paddingHorizontal: space.sm,

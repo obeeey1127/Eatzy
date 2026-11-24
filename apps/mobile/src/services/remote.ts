@@ -41,6 +41,8 @@ import {
   type HandoverDirection,
   type InviteCodeResponse,
   type MealOrder,
+  type MealType,
+  type OrderWish,
   type ShoppingListResponse,
   type TokenPair,
 } from '@eatzy/shared';
@@ -388,8 +390,22 @@ export async function orderDetailRemote(familyId: string, orderId: string): Prom
 
 export async function createOrderRemote(
   familyId: string,
-  body: unknown,
-): Promise<{ orderId: string; status: MealOrder['status']; appendedToExisting: boolean }> {
+  body: {
+    mealDate: string;
+    mealType: MealType;
+    note?: string | null;
+    dinersCount?: number | null;
+    expectedServeTime?: string | null;
+    tasteTags?: string[];
+    items: { dishId: string; quantity: number; remark?: string | null }[];
+    wishes?: { dishName: string; remark?: string | null }[];
+  },
+): Promise<{
+  orderId: string;
+  status: MealOrder['status'];
+  appendedToExisting: boolean;
+  wishRequests: OrderWish[];
+}> {
   const result = await api.post(
     API_ROUTES.orders.create(familyId),
     CreateOrAppendOrderResponseSchema,
@@ -399,7 +415,19 @@ export async function createOrderRemote(
     orderId: result.orderId,
     status: result.status,
     appendedToExisting: result.appendedToExisting,
+    // 契约里 wishRequests 是可选的（只回新增的那几条）；缺省当空数组，调用方不用判空
+    wishRequests: result.wishRequests ?? [],
   };
+}
+
+/** O16 大厨回复心愿菜；响应体是整张订单 */
+export async function replyOrderWishRemote(
+  familyId: string,
+  orderId: string,
+  wishId: string,
+  body: { status: 'ACCEPTED' | 'DECLINED'; replyNote?: string | null },
+): Promise<MealOrder> {
+  return orderApi.replyWish(familyId, orderId, wishId, body);
 }
 
 export async function updateOrderItemRemote(

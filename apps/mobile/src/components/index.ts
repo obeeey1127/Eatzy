@@ -10,6 +10,11 @@ export {
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from './Button';
 export { Card, CardTitle, type CardProps, type CardTitleProps } from './Card';
 export {
+  DiningMetaBar,
+  summarizeCategories,
+  type DiningMetaBarProps,
+} from './DiningMeta';
+export {
   DishStatusTag,
   ItemStatusTag,
   OrderStatusTag,
@@ -18,6 +23,7 @@ export {
   type BadgeTone,
   type TagBadgeProps,
 } from './TagBadge';
+export { OrderWishes, type OrderWishesProps } from './OrderWishes';
 export { EmptyState, type EmptyStateProps } from './EmptyState';
 export {
   Skeleton,

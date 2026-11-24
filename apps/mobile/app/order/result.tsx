@@ -11,7 +11,7 @@ import { useMemo } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { Button, Card, StackScaffold, TagBadge } from '../../src/components';
+import { Button, Card, OrderWishes, StackScaffold, TagBadge } from '../../src/components';
 import { mealSlotLabel } from '../../src/services/mock-data';
 import { selectOrderById, useAppStore } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
@@ -33,6 +33,12 @@ export default function OrderResultScreen() {
     }
     return order.items.filter((item) => item.requesterId === userId);
   }, [order, userId]);
+
+  // v1.2：只许愿也能提交，所以「我点的」之外还要单独说清心愿菜
+  const myWishes = useMemo(
+    () => (order?.wishRequests ?? []).filter((wish) => wish.requesterId === userId),
+    [order, userId],
+  );
 
   const rejectedItems = myItems.filter((item) => item.status === 'REJECTED');
   const adjustedItems = myItems.filter((item) => item.status === 'ADJUSTED');
@@ -91,8 +97,16 @@ export default function OrderResultScreen() {
           </View>
           <View style={styles.summaryRow}>
             <Text style={styles.summaryLabel}>我点了</Text>
-            <Text style={styles.summaryValue}>{myItems.length} 道</Text>
+            <Text style={styles.summaryValue}>
+              {myItems.length > 0 ? `${myItems.length} 道` : '只留了心愿菜'}
+            </Text>
           </View>
+          {myWishes.length > 0 ? (
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>心愿菜</Text>
+              <Text style={styles.summaryValue}>{myWishes.length} 道</Text>
+            </View>
+          ) : null}
           {pendingCount > 0 ? (
             <View style={styles.summaryRow}>
               <Text style={styles.summaryLabel}>等大厨点头</Text>
@@ -114,6 +128,9 @@ export default function OrderResultScreen() {
           </Text>
         </Card>
       )}
+
+      {/* 心愿菜提交后也有回执：告诉用户「大厨会回复你」 */}
+      <OrderWishes wishes={myWishes} />
 
       {rejectedItems.length > 0 ? (
         <Card tone="wash" padding={space.md} style={styles.rejectCard}>

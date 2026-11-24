@@ -14,6 +14,7 @@ import {
   type DishSummary,
   type MealOrder,
   type OrderItem,
+  type OrderWish,
   type ShoppingListResponse,
 } from '@eatzy/shared';
 
@@ -21,9 +22,11 @@ import {
   BottomSheet,
   Button,
   Card,
+  DiningMetaBar,
   EmptyState,
   ItemStatusTag,
   OrderStatusTag,
+  OrderWishes,
   TabScaffold,
   TagBadge,
 } from '../../src/components';
@@ -377,7 +380,11 @@ export default function KitchenScreen() {
         title="取消这一单？"
         subtitle={
           cancelTarget
-            ? `${mealSlotLabel(cancelTarget.mealDate, cancelTarget.mealType)} · ${cancelTarget.items.length} 道菜`
+            ? `${mealSlotLabel(cancelTarget.mealDate, cancelTarget.mealType)} · ${
+                cancelTarget.items.length > 0
+                  ? `${cancelTarget.items.length} 道菜`
+                  : `${(cancelTarget.wishRequests ?? []).length} 道心愿菜`
+              }`
             : undefined
         }
         footer={
@@ -519,6 +526,7 @@ function KitchenOrderCard({
   onOpenCook,
   onOpenOrder,
 }: KitchenOrderCardProps) {
+  const router = useRouter();
   const decideItem = useAppStore((state) => state.decideItem);
   const lockOrder = useAppStore((state) => state.lockOrder);
   const approveOrder = useAppStore((state) => state.approveOrder);
@@ -527,12 +535,43 @@ function KitchenOrderCard({
 
   const [byPerson, setByPerson] = useState(false);
   const [busy, setBusy] = useState(false);
+  // 心愿菜回复：记下了直接提交，「下次吧」先收一句理由（可留空）
+  const [wishBusyId, setWishBusyId] = useState<string | null>(null);
+  const [declineWish, setDeclineWish] = useState<OrderWish | null>(null);
+  const [declineNote, setDeclineNote] = useState('');
+
+  const replyWish = async (
+    wish: OrderWish,
+    status: 'ACCEPTED' | 'DECLINED',
+    note?: string,
+  ) => {
+    if (wishBusyId) {
+      return;
+    }
+    setWishBusyId(wish.id);
+    const result = await useAppStore
+      .getState()
+      .replyOrderWish(order.id, wish.id, status, note);
+    setWishBusyId(null);
+    if (!result.ok) {
+      showToast(result.message, 'warn');
+    }
+  };
 
   const pendingCount = order.items.filter((item) => item.status === 'PENDING').length;
   const confirmedCount = order.items.filter(
     (item) => item.status === 'CONFIRMED' || item.status === 'ADJUSTED',
   ).length;
-  const requesters = Array.from(new Set(order.items.map((item) => item.requesterName)));
+  const wishCount = (order.wishRequests ?? []).length;
+  const acceptedWishCount = (order.wishRequests ?? []).filter(
+    (wish) => wish.status === 'ACCEPTED',
+  ).length;
+  const requesters = Array.from(
+    new Set([
+      ...order.items.map((item) => item.requesterName),
+      ...(order.wishRequests ?? []).map((wish) => wish.requesterName),
+    ]),
+  );
 
   const allShoppingItems = shoppingList
     ? [...shoppingList.groups.flatMap((group) => group.items), ...shoppingList.pantryItems]
@@ -616,13 +655,17 @@ function KitchenOrderCard({
   );
 
   return (
+    <>
     <Card padding={space.md} style={styles.orderCard}>
       <Pressable onPress={onOpenOrder} accessibilityLabel="查看这一餐的完整订单">
         <View style={styles.orderHeader}>
           <View style={styles.orderHeaderText}>
             <Text style={styles.orderTitle}>{mealSlotLabel(order.mealDate, order.mealType)}</Text>
             <Text style={[typography.caption, styles.orderMeta]}>
-              {requesters.join('、')} · 共 {order.items.length} 道
+              {requesters.join('、')} ·{' '}
+              {order.items.length > 0
+                ? `共 ${order.items.length} 道${wishCount > 0 ? ` · ${wishCount} 心愿` : ''}`
+                : `${wishCount} 道心愿菜`}
             </Text>
           </View>
           <View style={styles.headerTags}>
@@ -634,37 +677,68 @@ function KitchenOrderCard({
         </View>
       </Pressable>
 
-      {/* P20-2 拼单汇总：同一批数据，按人看还是按菜看由大厨决定 */}
-      <View style={styles.viewToggle}>
-        <Button
-          label="按菜看"
-          size="sm"
-          variant={byPerson ? 'ghost' : 'secondary'}
-          onPress={() => setByPerson(false)}
-        />
-        <Button
-          label="按人看"
-          size="sm"
-          variant={byPerson ? 'secondary' : 'ghost'}
-          onPress={() => setByPerson(true)}
-        />
-        <Text style={[typography.caption, styles.toggleHint]}>
-          {byPerson ? '同一个人点的菜并在一起' : '按点单先后排列'}
-        </Text>
-      </View>
+      {/* v1.2 用餐信息：人数 / 开饭时间 / 口味忌口，一眼知道今天做几人份、几点上桌 */}
+      <DiningMetaBar
+        dinersCount={order.dinersCount}
+        expectedServeTime={order.expectedServeTime}
+        tasteTags={order.tasteTags}
+      />
 
-      <View style={styles.items}>
-        {byPerson
-          ? personGroups.map(([name, items]) => (
-              <View key={name} style={styles.personGroup}>
-                <Text style={styles.personName}>
-                  {name} · {items.length} 道
-                </Text>
-                {items.map(renderItem)}
-              </View>
-            ))
-          : order.items.map(renderItem)}
-      </View>
+      {/* v1.2 家人心愿菜：待回复的两颗按钮，还能顺手收进自己的菜库 */}
+      <OrderWishes
+        wishes={order.wishRequests ?? []}
+        busyWishId={wishBusyId}
+        onReply={(wish, status) => {
+          if (status === 'ACCEPTED') {
+            void replyWish(wish, 'ACCEPTED');
+            return;
+          }
+          setDeclineNote('');
+          setDeclineWish(wish);
+        }}
+        onAddToDishBook={(wish) =>
+          router.push({
+            pathname: '/dish/edit',
+            params: { prefillName: wish.dishName },
+          })
+        }
+      />
+
+      {/* P20-2 拼单汇总：同一批数据，按人看还是按菜看由大厨决定 */}
+      {order.items.length > 0 ? (
+        <>
+          <View style={styles.viewToggle}>
+            <Button
+              label="按菜看"
+              size="sm"
+              variant={byPerson ? 'ghost' : 'secondary'}
+              onPress={() => setByPerson(false)}
+            />
+            <Button
+              label="按人看"
+              size="sm"
+              variant={byPerson ? 'secondary' : 'ghost'}
+              onPress={() => setByPerson(true)}
+            />
+            <Text style={[typography.caption, styles.toggleHint]}>
+              {byPerson ? '同一个人点的菜并在一起' : '按点单先后排列'}
+            </Text>
+          </View>
+
+          <View style={styles.items}>
+            {byPerson
+              ? personGroups.map(([name, items]) => (
+                  <View key={name} style={styles.personGroup}>
+                    <Text style={styles.personName}>
+                      {name} · {items.length} 道
+                    </Text>
+                    {items.map(renderItem)}
+                  </View>
+                ))
+              : order.items.map(renderItem)}
+          </View>
+        </>
+      ) : null}
 
       {order.note ? (
         <View style={styles.noteBox}>
@@ -678,7 +752,7 @@ function KitchenOrderCard({
           size="lg"
           fullWidth
           loading={busy}
-          disabled={pendingCount > 0 || confirmedCount === 0}
+          disabled={pendingCount > 0 || (confirmedCount === 0 && acceptedWishCount === 0)}
           onPress={() => {
             void run(lockOrder(order.id));
           }}
@@ -739,6 +813,48 @@ function KitchenOrderCard({
         </Text>
       ) : null}
     </Card>
+
+    {/* 心愿菜「下次吧」：一句理由比沉默体面，但允许留空（大厨可能正忙） */}
+    <BottomSheet
+      visible={declineWish !== null}
+      onClose={() => setDeclineWish(null)}
+      title={declineWish ? `「${declineWish.dishName}」下次再做` : '下次再做'}
+      subtitle={declineWish ? `${declineWish.requesterName} 会收到你的回复` : undefined}
+      footer={
+        <>
+          <Button
+            label="告诉 TA 下次吧"
+            variant="danger"
+            size="lg"
+            fullWidth
+            loading={wishBusyId !== null}
+            onPress={() => {
+              const target = declineWish;
+              if (!target) {
+                return;
+              }
+              setDeclineWish(null);
+              void replyWish(target, 'DECLINED', declineNote);
+            }}
+          />
+          <Button label="先不回复" variant="ghost" size="md" fullWidth onPress={() => setDeclineWish(null)} />
+        </>
+      }
+    >
+      <Text style={[typography.caption, styles.sheetHint]}>
+        补一句原因更好懂，比如「今天没买到排骨」「明天给你做」。
+      </Text>
+      <TextInput
+        value={declineNote}
+        onChangeText={setDeclineNote}
+        placeholder="回复一句（可留空）"
+        placeholderTextColor={colors.inkMuted}
+        maxLength={120}
+        style={styles.textArea}
+        multiline
+      />
+    </BottomSheet>
+    </>
   );
 }
 

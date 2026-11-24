@@ -1,16 +1,23 @@
 /**
- * P10 点餐首页（食客视角门面）。
- *   今日掌勺卡片 → 餐次切换 → 盲盒入口 → 分类筛选 → 菜品卡片流 → 购物车浮条 → P12 结果页。
+ * P10 点餐首页（食客视角门面）· v1.2 紧凑首屏版。
  *
- * v1.1 单厨师制：数据源改成 `selectChefMenu`（只展示当前活跃厨师的菜），
- * 并进入页 / 厨师变化时把购物车裁到当前厨师菜单内——后端 O2 会强校验归属，
- * 前端不能让人选了又报 E3004。
+ * 布局顺序（首屏就能看到菜品卡片，不用滑动）：
+ *   单行「今日掌勺」轻胶囊 → 紧凑餐次双短行 → 本餐家人已点汇总卡 → 分类条 → 菜品网格
+ *
+ * 三件 v1.2 新增的事：
+ *  1) 「本餐家人已点」汇总卡：人数 / 开饭时间 / 口味标签 / 每道菜谁点的 / 心愿菜，一眼看清；
+ *  2) 菜品卡片上的「已有家人点 ×N」防撞徽标：点 `+` 仍可加份，但不会不知道自己撞了菜；
+ *  3) 购物车面板里的用餐信息（人数 / 开饭时间 / 口味忌口）+ 临时心愿菜。
+ *
+ * v1.1 单厨师制仍然生效：数据源是 `selectChefMenu`（只展示当前活跃厨师的菜），
+ * 购物车会被裁到当前厨师菜单内——后端 O2 强校验归属，前端不能让人选了又报 E3004。
  */
 import { Redirect, useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -21,20 +28,27 @@ import {
   DISH_CATEGORY_LABELS,
   MEAL_TYPES,
   MEAL_TYPE_LABELS,
+  QUICK_SERVE_TIMES,
+  QUICK_TASTE_TAGS,
+  WISH_STATUS_LABELS,
   type DishCategory,
   type DishSummary,
+  type MealOrder,
   type MealType,
+  type OrderItem,
 } from '@eatzy/shared';
 
 import {
   BlindboxModal,
   Button,
   Card,
+  DiningMetaBar,
   DishStatusTag,
   EmptyState,
   FloatingCartBar,
   TabScaffold,
   TagBadge,
+  summarizeCategories,
 } from '../../src/components';
 import {
   addDaysToCalendarDate,
@@ -43,12 +57,22 @@ import {
 } from '../../src/services/mock-data';
 import {
   selectChefMenu,
-  selectCartCount,
   selectCurrentChef,
+  selectCartCount,
+  selectCartTotalCount,
   selectMyRole,
   useAppStore,
 } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+
+/** 汇总卡里的一道已点菜：菜名 + 份数 + 点菜人昵称 */
+interface ExistingDishSummary {
+  dishId: string;
+  dishName: string;
+  totalQuantity: number;
+  requesters: string[];
+  category: DishCategory | null;
+}
 
 export default function DinerScreen() {
   const router = useRouter();
@@ -60,6 +84,11 @@ export default function DinerScreen() {
   const cartMealDate = useAppStore((state) => state.cartMealDate);
   const cartMealType = useAppStore((state) => state.cartMealType);
   const cartCount = useAppStore(selectCartCount);
+  const cartTotalCount = useAppStore(selectCartTotalCount);
+  const cartDinersCount = useAppStore((state) => state.cartDinersCount);
+  const cartExpectedServeTime = useAppStore((state) => state.cartExpectedServeTime);
+  const cartTasteTags = useAppStore((state) => state.cartTasteTags);
+  const cartWishes = useAppStore((state) => state.cartWishes);
   const activeFamilyId = useAppStore((state) => state.activeFamilyId);
   const ordersByFamily = useAppStore((state) => state.ordersByFamily);
 
@@ -68,6 +97,11 @@ export default function DinerScreen() {
   const setCartQuantity = useAppStore((state) => state.setCartQuantity);
   const setCartRemark = useAppStore((state) => state.setCartRemark);
   const setCartNote = useAppStore((state) => state.setCartNote);
+  const setCartDinersCount = useAppStore((state) => state.setCartDinersCount);
+  const setCartExpectedServeTime = useAppStore((state) => state.setCartExpectedServeTime);
+  const toggleCartTasteTag = useAppStore((state) => state.toggleCartTasteTag);
+  const addCartWish = useAppStore((state) => state.addCartWish);
+  const removeCartWish = useAppStore((state) => state.removeCartWish);
   const applyBlindbox = useAppStore((state) => state.applyBlindbox);
   const submitOrder = useAppStore((state) => state.submitOrder);
   const showToast = useAppStore((state) => state.showToast);
@@ -75,6 +109,9 @@ export default function DinerScreen() {
   const [category, setCategory] = useState<DishCategory | 'ALL'>('ALL');
   const [cartOpen, setCartOpen] = useState(false);
   const [blindboxOpen, setBlindboxOpen] = useState(false);
+  const [wishOpen, setWishOpen] = useState(false);
+  const [wishName, setWishName] = useState('');
+  const [wishRemark, setWishRemark] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const today = todayCalendarDate();
@@ -115,6 +152,89 @@ export default function DinerScreen() {
     );
   }, [activeFamilyId, cartMealDate, cartMealType, ordersByFamily]);
 
+  /**
+   * 本餐家人已点：按菜聚合（同一道菜多人点合并成一条），并回菜库查分类。
+   * 驳回的明细不算——大厨已经明确不做，再提示「已有家人点」会误导。
+   */
+  /**
+   * 用餐人数 / 开饭时间 / 口味标签的首次回填。
+   * 只在「当前还没有值」时填，不覆盖用户刚改过的内容；切餐次由 store 的 setMealSlot 负责。
+   */
+  useEffect(() => {
+    if (!existingOrder) {
+      return;
+    }
+    const patch: Record<string, unknown> = {};
+    if (cartDinersCount === null && existingOrder.dinersCount) {
+      patch.cartDinersCount = existingOrder.dinersCount;
+    }
+    if (cartExpectedServeTime === null && existingOrder.expectedServeTime) {
+      patch.cartExpectedServeTime = existingOrder.expectedServeTime;
+    }
+    if (cartTasteTags.length === 0 && (existingOrder.tasteTags ?? []).length > 0) {
+      patch.cartTasteTags = existingOrder.tasteTags;
+    }
+    if (Object.keys(patch).length === 0) {
+      return;
+    }
+    useAppStore.setState(patch);
+  }, [cartDinersCount, cartExpectedServeTime, cartTasteTags.length, existingOrder]);
+
+  const existingDishes = useMemo<ExistingDishSummary[]>(() => {
+    if (!existingOrder) {
+      return [];
+    }
+    const dishById = new Map(dishes.map((dish) => [dish.id, dish]));
+    const buckets = new Map<string, ExistingDishSummary>();
+    for (const item of existingOrder.items) {
+      if (item.status === 'REJECTED') {
+        continue;
+      }
+      const bucket = buckets.get(item.dishId) ?? {
+        dishId: item.dishId,
+        dishName: item.dishName,
+        totalQuantity: 0,
+        requesters: [],
+        category: dishById.get(item.dishId)?.category ?? null,
+      };
+      bucket.totalQuantity += item.quantity;
+      if (!bucket.requesters.includes(item.requesterName)) {
+        bucket.requesters.push(item.requesterName);
+      }
+      buckets.set(item.dishId, bucket);
+    }
+    return Array.from(buckets.values());
+  }, [dishes, existingOrder]);
+
+  /** 菜品卡片防撞徽标：dishId → { 份数, 点菜人 } */
+  const orderedByFamily = useMemo(() => {
+    const map = new Map<string, { quantity: number; requesters: string[] }>();
+    for (const row of existingDishes) {
+      map.set(row.dishId, { quantity: row.totalQuantity, requesters: row.requesters });
+    }
+    return map;
+  }, [existingDishes]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = { MEAT: 0, VEGETABLE: 0, SOUP: 0 };
+    for (const row of existingDishes) {
+      if (row.category === 'MEAT') {
+        counts.MEAT += 1;
+      } else if (row.category === 'VEGETABLE') {
+        counts.VEGETABLE += 1;
+      } else if (row.category === 'SOUP') {
+        counts.SOUP += 1;
+      }
+    }
+    return counts;
+  }, [existingDishes]);
+
+  const categorySummary = summarizeCategories(categoryCounts);
+  const wishes = existingOrder?.wishRequests ?? [];
+  const canSubmit = cart.length > 0 || cartWishes.length > 0;
+  const lockedOrApproved =
+    existingOrder != null && existingOrder.status !== 'OPEN';
+
   // 深链守卫：厨师直接打开 /(tabs)/diner 时回厨房（Tab 隐藏不阻止深链，§5 风险 14）
   if (myRole === 'CHEF') {
     return <Redirect href="/(tabs)/kitchen" />;
@@ -144,64 +264,90 @@ export default function DinerScreen() {
     router.push({ pathname: '/order/result', params: { orderId } });
   }
 
+  /** 心愿菜弹窗提交：mode = 'cart' 加进本单（留在购物车），'send' 立刻发给大厨 */
+  async function handleWishSubmit(mode: 'cart' | 'send') {
+    const name = wishName.trim();
+    if (name.length === 0) {
+      showToast('写个想吃的菜名吧，比如「玉米排骨汤」', 'warn');
+      return;
+    }
+    const remark = wishRemark.trim();
+    addCartWish({ dishName: name, remark: remark.length > 0 ? remark : null });
+    setWishName('');
+    setWishRemark('');
+    setWishOpen(false);
+
+    if (mode === 'cart') {
+      showToast('心愿菜已经放进购物车了', 'success');
+      setCartOpen(true);
+      return;
+    }
+
+    // 「直接发给大厨」：只提交这一条心愿，不动购物车里的其他草稿
+    const result = await useAppStore.getState().submitOrder();
+    if (!result.ok) {
+      showToast(result.message, 'warn');
+      return;
+    }
+    const orderId = result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '';
+    router.push({ pathname: '/order/result', params: { orderId } });
+  }
+
   return (
     <TabScaffold
       title="今晚吃什么"
       subtitle={`${mealSlotLabel(cartMealDate, cartMealType)} · ${dishes.length} 道菜`}
       headerRight={
-        <Button
-          label="摇盲盒"
-          variant="ghost"
-          size="sm"
-          onPress={handleRollBlindbox}
-          textStyle={styles.blindboxLabel}
-        />
+        <View style={styles.headerActions}>
+          <Button
+            label="✨ 许愿菜"
+            variant="ghost"
+            size="sm"
+            onPress={() => setWishOpen(true)}
+            textStyle={styles.headerGhostLabel}
+          />
+          <Button
+            label="摇盲盒"
+            variant="ghost"
+            size="sm"
+            onPress={handleRollBlindbox}
+            textStyle={styles.headerGhostLabel}
+          />
+        </View>
       }
       footer={
         <FloatingCartBar
-          count={cartCount}
-          caption={mealSlotLabel(cartMealDate, cartMealType)}
+          count={cartTotalCount}
+          caption={
+            cart.length === 0
+              ? `${mealSlotLabel(cartMealDate, cartMealType)} · 只有 ${cartWishes.length} 道心愿菜`
+              : cartWishes.length > 0
+                ? `${mealSlotLabel(cartMealDate, cartMealType)} · 含 ${cartWishes.length} 道心愿菜`
+                : mealSlotLabel(cartMealDate, cartMealType)
+          }
           onPress={() => setCartOpen(true)}
         />
       }
     >
-      {/* 今日掌勺：新中式卡片，把「谁在做饭」放到第一屏最上面 */}
+      {/* ① 今日掌勺：单行轻胶囊（原来一整张大卡片 + 两颗按钮，首屏全被占掉了） */}
       {chef ? (
-        <Card tone="plain" padding={space.md} style={styles.chefCard}>
-          <View style={styles.chefRow}>
-            <View style={styles.chefAvatar}>
-              <Text style={styles.chefAvatarText}>{chef.nickname.slice(0, 1)}</Text>
-            </View>
-            <View style={styles.chefText}>
-              <View style={styles.chefTitleRow}>
-                <Text style={styles.chefLabel}>今日掌勺</Text>
-                <TagBadge label="唯一大厨" tone="cinnabar" solid />
-              </View>
-              <Text style={styles.chefName} numberOfLines={1}>
-                {chef.nickname}
-              </Text>
-              <Text style={[typography.caption, styles.chefMeta]}>
-                {dishes.length > 0 ? `${dishes.length} 道拿手菜` : '菜库还空着'}
-              </Text>
-            </View>
+        <View style={styles.chefPill}>
+          <View style={styles.chefBadge}>
+            <Text style={styles.chefBadgeText}>{chef.nickname.slice(0, 1)}</Text>
           </View>
-          <View style={styles.chefActions}>
-            <Button
-              label="申请我来做"
-              variant="secondary"
-              size="sm"
-              onPress={() => router.push('/family/members')}
-              style={styles.chefAction}
-            />
-            <Button
-              label="查看交接"
-              variant="ghost"
-              size="sm"
-              onPress={() => router.push('/family/members')}
-              style={styles.chefAction}
-            />
-          </View>
-        </Card>
+          <Text style={styles.chefPillText} numberOfLines={1}>
+            今日掌勺 · {chef.nickname}（{dishes.length}道）
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="换厨师"
+            onPress={() => router.push('/family/members')}
+            hitSlop={8}
+            style={styles.chefSwitch}
+          >
+            <Text style={styles.chefSwitchText}>换厨师 ›</Text>
+          </Pressable>
+        </View>
       ) : (
         <EmptyState
           illustration="empty-menu"
@@ -212,9 +358,9 @@ export default function DinerScreen() {
         />
       )}
 
-      {/* 餐次切换：今天/明天 × 早/午/晚 */}
-      <View style={styles.slotBar}>
-        <View style={styles.chipRow}>
+      {/* ② 餐次选择：压紧成两短行（日期一行、餐次一行），给菜品卡片腾出首屏空间 */}
+      <View style={styles.slotBlock}>
+        <View style={styles.slotRow}>
           {[today, tomorrow].map((date) => {
             const active = cartMealDate === date;
             return (
@@ -223,15 +369,15 @@ export default function DinerScreen() {
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
                 onPress={() => setMealSlot(date, cartMealType)}
-                style={[styles.chip, active ? styles.chipActive : null]}
+                style={[styles.slotChip, active ? styles.slotChipActive : null]}
               >
-                <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
+                <Text style={[styles.slotText, active ? styles.slotTextActive : null]}>
                   {date === today ? '今天' : '明天'}
                 </Text>
               </Pressable>
             );
           })}
-          <View style={styles.chipDivider} />
+          <View style={styles.slotSpacer} />
           {MEAL_TYPES.map((mealType: MealType) => {
             const active = cartMealType === mealType;
             return (
@@ -240,9 +386,9 @@ export default function DinerScreen() {
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
                 onPress={() => setMealSlot(cartMealDate, mealType)}
-                style={[styles.chip, active ? styles.chipActive : null]}
+                style={[styles.slotChip, active ? styles.slotChipActive : null]}
               >
-                <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
+                <Text style={[styles.slotText, active ? styles.slotTextActive : null]}>
                   {MEAL_TYPE_LABELS[mealType]}
                 </Text>
               </Pressable>
@@ -251,21 +397,19 @@ export default function DinerScreen() {
         </View>
       </View>
 
+      {/* ③ 本餐家人已点：顶行统计 + 用餐信息 + 每人点了什么 + 心愿菜 */}
       {existingOrder ? (
-        <Card tone="wash" padding={space.sm}>
-          <Pressable onPress={() => router.push({ pathname: '/order/[orderId]', params: { orderId: existingOrder.id } })}>
-            <Text style={[typography.caption, styles.existingHint]}>
-              {existingOrder.status === 'OPEN'
-                ? `${mealSlotLabel(existingOrder.mealDate, existingOrder.mealType)}已经有单子了，提交会追加进同一单。点这里看已点的菜 →`
-                : existingOrder.status === 'LOCKED'
-                  ? '这餐大厨已经锁单在备菜，暂时不能再追加，下一餐再点吧。'
-                  : '这餐已经开火了，下一餐再点吧。'}
-            </Text>
-          </Pressable>
-        </Card>
+        <ExistingOrderCard
+          order={existingOrder}
+          dishRows={existingDishes}
+          categorySummary={categorySummary}
+          onOpenDetail={() =>
+            router.push({ pathname: '/order/[orderId]', params: { orderId: existingOrder.id } })
+          }
+        />
       ) : null}
 
-      {/* 分类筛选 */}
+      {/* ④ 分类条：紧跟汇总卡，保证第 1~2 张菜品卡片出现在首屏 */}
       <View style={styles.chipRow}>
         <Pressable
           accessibilityRole="button"
@@ -324,6 +468,7 @@ export default function DinerScreen() {
             <DishCard
               key={dish.id}
               dish={dish}
+              ordered={orderedByFamily.get(dish.id) ?? null}
               onPress={() => router.push({ pathname: '/dish/[dishId]', params: { dishId: dish.id } })}
               onAdd={() => {
                 addToCart(dish, 1);
@@ -334,6 +479,7 @@ export default function DinerScreen() {
         </View>
       )}
 
+      {/* 购物车 + 用餐信息 + 心愿菜 */}
       <Modal
         visible={cartOpen}
         transparent
@@ -346,78 +492,271 @@ export default function DinerScreen() {
             <View style={styles.sheetHandle} />
             <View style={styles.sheetHeader}>
               <Text style={[typography.h2, styles.sheetTitle]}>
-                {mealSlotLabel(cartMealDate, cartMealType)} · 共 {cartCount} 道
+                {mealSlotLabel(cartMealDate, cartMealType)} · 共 {cartTotalCount} 道
               </Text>
               <Pressable onPress={() => setCartOpen(false)} hitSlop={8}>
                 <Text style={[typography.caption, styles.sheetClose]}>收起 ▾</Text>
               </Pressable>
             </View>
 
-            {cart.length === 0 ? (
-              <Text style={[typography.body, styles.emptyCart]}>
-                购物车还是空的，挑两道菜再提交。
-              </Text>
-            ) : (
-              cart.map((line) => (
-                <View key={line.dishId} style={styles.cartLine}>
-                  <View style={styles.cartLineTop}>
-                    <Text style={styles.cartLineName} numberOfLines={1}>
-                      {line.dishName}
-                    </Text>
-                    <View style={styles.stepper}>
+            <ScrollArea>
+              {cart.length === 0 && cartWishes.length === 0 ? (
+                <Text style={[typography.body, styles.emptyCart]}>
+                  购物车还是空的，挑两道菜，或者留个心愿菜。
+                </Text>
+              ) : (
+                cart.map((line) => (
+                  <View key={line.dishId} style={styles.cartLine}>
+                    <View style={styles.cartLineTop}>
+                      <Text style={styles.cartLineName} numberOfLines={1}>
+                        {line.dishName}
+                      </Text>
+                      <View style={styles.stepper}>
+                        <Pressable
+                          accessibilityLabel={`减少一份 ${line.dishName}`}
+                          onPress={() => setCartQuantity(line.dishId, line.quantity - 1)}
+                          hitSlop={6}
+                          style={styles.stepButton}
+                        >
+                          <Text style={styles.stepText}>−</Text>
+                        </Pressable>
+                        <Text style={styles.stepValue}>{line.quantity}</Text>
+                        <Pressable
+                          accessibilityLabel={`增加一份 ${line.dishName}`}
+                          onPress={() => setCartQuantity(line.dishId, line.quantity + 1)}
+                          hitSlop={6}
+                          style={styles.stepButton}
+                        >
+                          <Text style={styles.stepText}>＋</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                    <TextInput
+                      value={line.remark}
+                      onChangeText={(text) => setCartRemark(line.dishId, text)}
+                      placeholder="口味备注：少辣 / 不要香菜"
+                      placeholderTextColor={colors.inkMuted}
+                      maxLength={200}
+                      style={styles.remarkInput}
+                    />
+                  </View>
+                ))
+              )}
+
+              {/* 临时心愿菜 */}
+              <View style={styles.wishBlock}>
+                <View style={styles.blockHeader}>
+                  <Text style={styles.blockTitle}>✨ 心愿菜</Text>
+                  <Pressable
+                    onPress={() => setWishOpen(true)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel="再加一道心愿菜"
+                  >
+                    <Text style={styles.blockAction}>＋ 加一道心愿菜</Text>
+                  </Pressable>
+                </View>
+                {cartWishes.length === 0 ? (
+                  <Text style={[typography.caption, styles.blockHint]}>
+                    想吃的菜不在菜库里？留一句给大厨，说不定今晚就有了。
+                  </Text>
+                ) : (
+                  cartWishes.map((wish, index) => (
+                    <View key={`${wish.dishName}-${index}`} style={styles.wishRow}>
+                      <View style={styles.wishText}>
+                        <Text style={styles.wishName} numberOfLines={1}>
+                          {wish.dishName}
+                        </Text>
+                        {wish.remark ? (
+                          <Text style={[typography.caption, styles.wishRemark]} numberOfLines={1}>
+                            {wish.remark}
+                          </Text>
+                        ) : null}
+                      </View>
                       <Pressable
-                        accessibilityLabel={`减少一份 ${line.dishName}`}
-                        onPress={() => setCartQuantity(line.dishId, line.quantity - 1)}
-                        hitSlop={6}
-                        style={styles.stepButton}
+                        accessibilityRole="button"
+                        accessibilityLabel={`删除心愿菜 ${wish.dishName}`}
+                        onPress={() => removeCartWish(index)}
+                        hitSlop={8}
                       >
-                        <Text style={styles.stepText}>−</Text>
-                      </Pressable>
-                      <Text style={styles.stepValue}>{line.quantity}</Text>
-                      <Pressable
-                        accessibilityLabel={`增加一份 ${line.dishName}`}
-                        onPress={() => setCartQuantity(line.dishId, line.quantity + 1)}
-                        hitSlop={6}
-                        style={styles.stepButton}
-                      >
-                        <Text style={styles.stepText}>＋</Text>
+                        <Text style={styles.wishRemove}>删掉</Text>
                       </Pressable>
                     </View>
-                  </View>
-                  <TextInput
-                    value={line.remark}
-                    onChangeText={(text) => setCartRemark(line.dishId, text)}
-                    placeholder="口味备注：少辣 / 不要香菜"
-                    placeholderTextColor={colors.inkMuted}
-                    maxLength={200}
-                    style={styles.remarkInput}
-                  />
-                </View>
-              ))
-            )}
+                  ))
+                )}
+              </View>
 
-            <TextInput
-              value={cartNote}
-              onChangeText={setCartNote}
-              placeholder="给大厨捎句话：我 7 点到家，早点开火"
-              placeholderTextColor={colors.inkMuted}
-              maxLength={300}
-              style={styles.noteInput}
-              multiline
-            />
+              {/* 用餐人数 */}
+              <View style={styles.metaRow}>
+                <Text style={styles.metaLabel}>用餐人数</Text>
+                <View style={styles.stepper}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="减少用餐人数"
+                    onPress={() =>
+                      setCartDinersCount(Math.max(1, (cartDinersCount ?? 1) - 1))
+                    }
+                    hitSlop={6}
+                    style={styles.stepButton}
+                  >
+                    <Text style={styles.stepText}>−</Text>
+                  </Pressable>
+                  <Text style={styles.stepValue}>{cartDinersCount ?? '—'}</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="增加用餐人数"
+                    onPress={() =>
+                      setCartDinersCount(Math.min(12, (cartDinersCount ?? 0) + 1))
+                    }
+                    hitSlop={6}
+                    style={styles.stepButton}
+                  >
+                    <Text style={styles.stepText}>＋</Text>
+                  </Pressable>
+                  <Text style={[typography.caption, styles.metaUnit]}>人</Text>
+                </View>
+              </View>
+
+              {/* 预计开饭时间 */}
+              <View style={styles.metaBlock}>
+                <Text style={styles.metaLabel}>预计开饭</Text>
+                <View style={styles.chipRow}>
+                  {QUICK_SERVE_TIMES.map((time) => {
+                    const active = cartExpectedServeTime === time;
+                    return (
+                      <Pressable
+                        key={time}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => setCartExpectedServeTime(time)}
+                        style={[styles.miniChip, active ? styles.miniChipActive : null]}
+                      >
+                        <Text
+                          style={[styles.miniChipText, active ? styles.miniChipTextActive : null]}
+                        >
+                          {time}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* 口味 / 忌口 */}
+              <View style={styles.metaBlock}>
+                <Text style={styles.metaLabel}>口味 / 忌口</Text>
+                <View style={styles.chipRow}>
+                  {QUICK_TASTE_TAGS.map((tag) => {
+                    const active = cartTasteTags.includes(tag);
+                    return (
+                      <Pressable
+                        key={tag}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => toggleCartTasteTag(tag)}
+                        style={[styles.miniChip, active ? styles.miniChipActive : null]}
+                      >
+                        <Text
+                          style={[styles.miniChipText, active ? styles.miniChipTextActive : null]}
+                        >
+                          {tag}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <TextInput
+                value={cartNote}
+                onChangeText={setCartNote}
+                placeholder="给大厨捎句话：我 7 点到家，早点开火"
+                placeholderTextColor={colors.inkMuted}
+                maxLength={300}
+                style={styles.noteInput}
+                multiline
+              />
+            </ScrollArea>
 
             <Button
-              label={existingOrder?.status === 'OPEN' ? '追加进这一单' : '提交点单'}
+              label={
+                lockedOrApproved
+                  ? '这餐已经锁单 / 开火了'
+                  : existingOrder?.status === 'OPEN'
+                    ? '追加进这一单'
+                    : cart.length === 0
+                      ? '把心愿菜发给大厨'
+                      : '提交点单'
+              }
               size="lg"
               fullWidth
               loading={submitting}
-              disabled={
-                cart.length === 0 || (existingOrder != null && existingOrder.status !== 'OPEN')
-              }
+              disabled={!canSubmit || lockedOrApproved}
               onPress={() => {
                 void handleSubmit();
               }}
             />
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* ✨ 留个心愿菜 */}
+      <Modal
+        visible={wishOpen}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setWishOpen(false)}
+      >
+        <Pressable style={styles.scrim} onPress={() => setWishOpen(false)}>
+          <Pressable style={styles.wishSheet} onPress={() => undefined}>
+            <View style={styles.sheetHandle} />
+            <Text style={[typography.h2, styles.sheetTitle]}>✨ 留个心愿菜</Text>
+            <Text style={[typography.caption, styles.blockHint]}>
+              想吃但菜库里没有？写下来，大厨看到会回复「记下了」或「下次吧」。
+            </Text>
+            <TextInput
+              value={wishName}
+              onChangeText={setWishName}
+              placeholder="想吃的菜名（必填），比如 玉米排骨汤"
+              placeholderTextColor={colors.inkMuted}
+              maxLength={40}
+              style={styles.wishInput}
+              autoFocus
+            />
+            <TextInput
+              value={wishRemark}
+              onChangeText={setWishRemark}
+              placeholder="补一句（可不填）：想喝热汤 / 少放盐"
+              placeholderTextColor={colors.inkMuted}
+              maxLength={120}
+              style={styles.wishInput}
+            />
+            <Button
+              label="加入本单"
+              size="lg"
+              fullWidth
+              disabled={wishName.trim().length === 0}
+              onPress={() => {
+                void handleWishSubmit('cart');
+              }}
+            />
+            <Button
+              label={
+                cart.length > 0
+                  ? `连购物车 ${cartCount} 道一起发给大厨`
+                  : '直接发给大厨'
+              }
+              variant="secondary"
+              size="md"
+              fullWidth
+              loading={submitting}
+              disabled={wishName.trim().length === 0 || lockedOrApproved}
+              onPress={() => {
+                void handleWishSubmit('send');
+              }}
+            />
+            <Button label="先不写" variant="ghost" size="sm" onPress={() => setWishOpen(false)} />
           </Pressable>
         </Pressable>
       </Modal>
@@ -427,17 +766,110 @@ export default function DinerScreen() {
         onClose={() => setBlindboxOpen(false)}
         onApply={(plan) => applyBlindbox(plan)}
         onGoToDishes={() => router.push('/(tabs)/dishes')}
+        initialHeadcount={cartDinersCount ?? undefined}
+        excludeDishIds={existingDishes.map((row) => row.dishId)}
       />
     </TabScaffold>
   );
 }
 
+/** 购物车面板内容要能滚动：用餐信息 + 心愿菜 + 备注加起来比一屏高 */
+function ScrollArea({ children }: { children: ReactNode }) {
+  return (
+    <ScrollView
+      style={styles.scrollArea}
+      contentContainerStyle={styles.scrollAreaContent}
+      showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+    >
+      {children}
+    </ScrollView>
+  );
+}
+
+/** 本餐家人已点汇总卡 */
+function ExistingOrderCard({
+  order,
+  dishRows,
+  categorySummary,
+  onOpenDetail,
+}: {
+  order: MealOrder;
+  dishRows: ExistingDishSummary[];
+  categorySummary: string;
+  onOpenDetail: () => void;
+}) {
+  const wishes = order.wishRequests ?? [];
+  // 「有效菜数」= 去重后的道数（同一道菜多人点算一道），份数在下面的芯片里体现
+  const dishCount = dishRows.length;
+
+  return (
+    <Card tone="plain" padding={space.sm} style={styles.summaryCard}>
+      <Pressable onPress={onOpenDetail} accessibilityLabel="查看本餐已点的菜">
+        <View style={styles.summaryHeader}>
+          <Text style={styles.summaryTitle} numberOfLines={1}>
+            本餐家人已点 · {dishCount}道
+          </Text>
+          {categorySummary.length > 0 ? (
+            <Text style={styles.summaryStat}>{categorySummary}</Text>
+          ) : null}
+          <Text style={styles.summaryMore}>看详情 ›</Text>
+        </View>
+      </Pressable>
+
+      <DiningMetaBar
+        dinersCount={order.dinersCount}
+        expectedServeTime={order.expectedServeTime}
+        tasteTags={order.tasteTags}
+        compact
+      />
+
+      {dishRows.length > 0 ? (
+        <View style={styles.dishChips}>
+          {dishRows.map((row) => (
+            <View key={row.dishId} style={styles.dishChip}>
+              <Text style={styles.dishChipText} numberOfLines={1}>
+                {row.requesters.join('、')}：{row.dishName}×{row.totalQuantity}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : (
+        <Text style={[typography.caption, styles.blockHint]}>
+          这一餐还没有被确认的菜，大厨驳回的已经不计入了。
+        </Text>
+      )}
+
+      {wishes.length > 0 ? (
+        <View style={styles.wishLines}>
+          {wishes.map((wish) => (
+            <Text key={wish.id} style={styles.wishLine} numberOfLines={1}>
+              ✨ 心愿：{wish.dishName}（{WISH_STATUS_LABELS[wish.status]}）
+            </Text>
+          ))}
+        </View>
+      ) : null}
+
+      {order.status !== 'OPEN' ? (
+        <Text style={[typography.caption, styles.lockedHint]}>
+          {order.status === 'LOCKED'
+            ? '大厨已经锁单在备菜，暂时不能再追加。'
+            : '这餐已经开火了，下一餐再点吧。'}
+        </Text>
+      ) : null}
+    </Card>
+  );
+}
+
 function DishCard({
   dish,
+  ordered,
   onPress,
   onAdd,
 }: {
   dish: DishSummary;
+  /** 家人已点的份数与点菜人；null = 没人点过 */
+  ordered: { quantity: number; requesters: string[] } | null;
   onPress: () => void;
   onAdd: () => void;
 }) {
@@ -452,6 +884,14 @@ function DishCard({
         <Text style={styles.dishName} numberOfLines={1}>
           {dish.name}
         </Text>
+        {/* 防撞菜徽标：家人点过就直接标出来，避免两个人点同一道 */}
+        {ordered ? (
+          <View style={styles.orderedBadge}>
+            <Text style={styles.orderedBadgeText} numberOfLines={1}>
+              {ordered.requesters[0] ?? '家人'}已点 ×{ordered.quantity}
+            </Text>
+          </View>
+        ) : null}
         <View style={styles.dishMetaRow}>
           <Text style={styles.dishMeta}>
             {dish.prepTimeMinutes ? `${dish.prepTimeMinutes} 分钟` : '用时不定'}
@@ -476,70 +916,162 @@ function DishCard({
 }
 
 const styles = StyleSheet.create({
-  blindboxLabel: {
-    fontWeight: '700',
-  },
-  chefCard: {
-    gap: space.sm,
-  },
-  chefRow: {
+  headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.sm,
+    gap: 2,
   },
-  chefAvatar: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
+  headerGhostLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+
+  // 今日掌勺轻胶囊
+  chefPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    paddingLeft: 4,
+    paddingRight: space.xs,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgCard,
+    minHeight: 40,
+  },
+  chefBadge: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     backgroundColor: colors.cinnabar,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  chefAvatarText: {
+  chefBadgeText: {
     fontFamily: fonts.brand,
-    fontSize: 20,
+    fontSize: 14,
     fontWeight: '700',
     color: colors.onCinnabar,
   },
-  chefText: {
+  chefPillText: {
     flex: 1,
-    gap: 1,
+    fontFamily: fonts.body,
+    fontSize: 13,
+    color: colors.ink,
   },
-  chefTitleRow: {
+  chefSwitch: {
+    paddingHorizontal: space.xs,
+    paddingVertical: 2,
+  },
+  chefSwitchText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.cinnabar,
+  },
+
+  // 餐次：两短行压紧
+  slotBlock: {
+    gap: 4,
+  },
+  slotRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  slotSpacer: {
+    width: 1,
+    height: 18,
+    backgroundColor: colors.line,
+    marginHorizontal: 2,
+  },
+  slotChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: colors.bgSunken,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    minHeight: 30,
+    justifyContent: 'center',
+  },
+  slotChipActive: {
+    backgroundColor: colors.ink,
+    borderColor: colors.ink,
+  },
+  slotText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.inkSoft,
+  },
+  slotTextActive: {
+    color: colors.bgCard,
+    fontWeight: '700',
+  },
+
+  // 本餐家人已点汇总卡
+  summaryCard: {
+    gap: 6,
+  },
+  summaryHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
-  chefLabel: {
-    fontFamily: fonts.body,
-    fontSize: 11,
-    letterSpacing: 1,
-    color: colors.inkMuted,
-  },
-  chefName: {
+  summaryTitle: {
     fontFamily: fonts.brand,
-    fontSize: 20,
-    lineHeight: 27,
+    fontSize: 15,
+    lineHeight: 21,
     fontWeight: '700',
     color: colors.ink,
   },
-  chefMeta: {
+  summaryStat: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    color: colors.cinnabar,
+    fontWeight: '600',
+  },
+  summaryMore: {
+    fontFamily: fonts.body,
+    fontSize: 11,
     color: colors.inkMuted,
+    marginLeft: 'auto',
   },
-  chefActions: {
+  dishChips: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.xs,
-    borderTopWidth: hairline,
-    borderTopColor: colors.line,
-    paddingTop: space.xs,
+    flexWrap: 'wrap',
+    gap: 4,
   },
-  chefAction: {
-    flex: 1,
+  dishChip: {
+    paddingHorizontal: space.xs,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+    backgroundColor: colors.bgSunken,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    maxWidth: '100%',
   },
-  slotBar: {
-    marginBottom: space.xxs,
+  dishChipText: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    lineHeight: 16,
+    color: colors.inkSoft,
   },
+  wishLines: {
+    gap: 2,
+  },
+  wishLine: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    lineHeight: 16,
+    color: colors.amber,
+  },
+  lockedHint: {
+    color: colors.cinnabar,
+  },
+
+  // 分类条
   chipRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -548,12 +1080,12 @@ const styles = StyleSheet.create({
   },
   chip: {
     paddingHorizontal: space.sm,
-    paddingVertical: 7,
+    paddingVertical: 6,
     borderRadius: radius.pill,
     backgroundColor: colors.bgSunken,
     borderWidth: hairline,
     borderColor: colors.line,
-    minHeight: 34,
+    minHeight: 32,
     justifyContent: 'center',
   },
   chipActive: {
@@ -569,15 +1101,8 @@ const styles = StyleSheet.create({
     color: colors.onCinnabar,
     fontWeight: '600',
   },
-  chipDivider: {
-    width: hairline,
-    height: 20,
-    backgroundColor: colors.line,
-    marginHorizontal: 2,
-  },
-  existingHint: {
-    color: colors.cinnabar,
-  },
+
+  // 菜品网格
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -587,22 +1112,22 @@ const styles = StyleSheet.create({
     width: '48%',
   },
   dishCover: {
-    height: 96,
+    height: 88,
     backgroundColor: colors.bgSunken,
     alignItems: 'center',
     justifyContent: 'center',
   },
   dishCoverChar: {
     fontFamily: fonts.brand,
-    fontSize: 40,
+    fontSize: 38,
     color: colors.ink,
     opacity: 0.8,
   },
   dishCoverDish: {
     position: 'absolute',
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+    width: 60,
+    height: 60,
+    borderRadius: 30,
     borderWidth: 1,
     borderColor: colors.line,
   },
@@ -615,6 +1140,23 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     color: colors.ink,
+  },
+  orderedBadge: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    backgroundColor: colors.cinnabarWash,
+    borderWidth: hairline,
+    borderColor: colors.cinnabar,
+    maxWidth: '100%',
+  },
+  orderedBadgeText: {
+    fontFamily: fonts.body,
+    fontSize: 10,
+    lineHeight: 14,
+    fontWeight: '600',
+    color: colors.cinnabar,
   },
   dishMetaRow: {
     flexDirection: 'row',
@@ -648,6 +1190,8 @@ const styles = StyleSheet.create({
     color: colors.onCinnabar,
     fontWeight: '700',
   },
+
+  // 浮层
   scrim: {
     flex: 1,
     backgroundColor: colors.scrim,
@@ -661,7 +1205,16 @@ const styles = StyleSheet.create({
     paddingTop: space.xs,
     paddingBottom: space.xl,
     gap: space.sm,
-    maxHeight: '88%',
+    maxHeight: '90%',
+  },
+  wishSheet: {
+    backgroundColor: colors.bgCard,
+    borderTopLeftRadius: radius.lg,
+    borderTopRightRadius: radius.lg,
+    paddingHorizontal: space.lg,
+    paddingTop: space.xs,
+    paddingBottom: space.xl,
+    gap: space.sm,
   },
   sheetHandle: {
     alignSelf: 'center',
@@ -682,6 +1235,13 @@ const styles = StyleSheet.create({
   },
   sheetClose: {
     color: colors.inkMuted,
+  },
+  scrollArea: {
+    flexShrink: 1,
+  },
+  scrollAreaContent: {
+    gap: space.sm,
+    paddingBottom: space.xs,
   },
   emptyCart: {
     color: colors.inkMuted,
@@ -731,7 +1291,7 @@ const styles = StyleSheet.create({
     fontFamily: fonts.num,
     fontSize: 14,
     color: colors.ink,
-    minWidth: 16,
+    minWidth: 18,
     textAlign: 'center',
   },
   remarkInput: {
@@ -744,6 +1304,108 @@ const styles = StyleSheet.create({
     paddingVertical: space.xs,
     minHeight: 38,
   },
+  wishBlock: {
+    gap: 6,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.sm,
+  },
+  blockHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
+  },
+  blockTitle: {
+    fontFamily: fonts.brand,
+    fontSize: 15,
+    lineHeight: 21,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  blockAction: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.cinnabar,
+  },
+  blockHint: {
+    color: colors.inkMuted,
+  },
+  wishRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    backgroundColor: colors.amberWash,
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
+  },
+  wishText: {
+    flex: 1,
+    gap: 1,
+  },
+  wishName: {
+    fontFamily: fonts.body,
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  wishRemark: {
+    color: colors.inkMuted,
+  },
+  wishRemove: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.cinnabar,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.sm,
+  },
+  metaLabel: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.inkSoft,
+  },
+  metaUnit: {
+    color: colors.inkMuted,
+  },
+  metaBlock: {
+    gap: 6,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.sm,
+  },
+  miniChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: colors.bgSunken,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    minHeight: 30,
+    justifyContent: 'center',
+  },
+  miniChipActive: {
+    backgroundColor: colors.cinnabar,
+    borderColor: colors.cinnabar,
+  },
+  miniChipText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.inkSoft,
+  },
+  miniChipTextActive: {
+    color: colors.onCinnabar,
+    fontWeight: '600',
+  },
   noteInput: {
     fontFamily: fonts.body,
     fontSize: 14,
@@ -754,5 +1416,15 @@ const styles = StyleSheet.create({
     paddingVertical: space.sm,
     minHeight: 60,
     textAlignVertical: 'top',
+  },
+  wishInput: {
+    fontFamily: fonts.body,
+    fontSize: 15,
+    color: colors.ink,
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.md,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.sm,
+    minHeight: 46,
   },
 });

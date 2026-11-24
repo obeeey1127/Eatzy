@@ -11,9 +11,11 @@ import { MEAL_TYPE_LABELS } from '@eatzy/shared';
 import {
   Button,
   Card,
+  DiningMetaBar,
   EmptyState,
   ItemStatusTag,
   OrderStatusTag,
+  OrderWishes,
   TabScaffold,
 } from '../../src/components';
 import { mealSlotLabel } from '../../src/services/mock-data';
@@ -33,7 +35,11 @@ export default function OrdersScreen() {
     }
     const list = ordersByFamily[activeFamilyId] ?? [];
     return list
-      .filter((order) => order.items.some((item) => item.requesterId === userId))
+      .filter(
+        (order) =>
+          order.items.some((item) => item.requesterId === userId) ||
+          (order.wishRequests ?? []).some((wish) => wish.requesterId === userId),
+      )
       .sort((a, b) => (a.mealDate === b.mealDate ? (a.updatedAt < b.updatedAt ? 1 : -1) : a.mealDate < b.mealDate ? 1 : -1));
   }, [activeFamilyId, ordersByFamily, userId]);
 
@@ -58,6 +64,9 @@ export default function OrdersScreen() {
       ) : (
         myOrders.map((order) => {
           const myItems = order.items.filter((item) => item.requesterId === userId);
+          const myWishes = (order.wishRequests ?? []).filter(
+            (wish) => wish.requesterId === userId,
+          );
           const pendingCount = myItems.filter((item) => item.status === 'PENDING').length;
           return (
             <Card
@@ -73,42 +82,56 @@ export default function OrdersScreen() {
                     {mealSlotLabel(order.mealDate, order.mealType)}
                   </Text>
                   <Text style={[typography.caption, styles.orderMeta]}>
-                    {MEAL_TYPE_LABELS[order.mealType]} · 我点了 {myItems.length} 道
+                    {MEAL_TYPE_LABELS[order.mealType]} ·{' '}
+                    {myItems.length > 0
+                      ? `我点了 ${myItems.length} 道`
+                      : `我许了 ${myWishes.length} 道心愿菜`}
                     {pendingCount > 0 ? ` · ${pendingCount} 道等大厨点头` : ''}
                   </Text>
                 </View>
                 <OrderStatusTag status={order.status} />
               </View>
 
-              <View style={styles.items}>
-                {myItems.map((item) => (
-                  <View key={item.id} style={styles.itemRow}>
-                    <View style={styles.itemMain}>
-                      <Text style={styles.itemName}>
-                        {item.dishName}
-                        <Text style={styles.itemQty}> ×{item.quantity}</Text>
-                      </Text>
-                      {item.remark ? (
-                        <Text style={[typography.caption, styles.itemRemark]}>
-                          备注：{item.remark}
+              {/* v1.2：用餐人数 / 开饭时间 / 口味忌口 + 家人心愿菜，列表里也能一眼看到 */}
+              <DiningMetaBar
+                dinersCount={order.dinersCount}
+                expectedServeTime={order.expectedServeTime}
+                tasteTags={order.tasteTags}
+                compact
+              />
+              <OrderWishes wishes={myWishes} />
+
+              {myItems.length > 0 ? (
+                <View style={styles.items}>
+                  {myItems.map((item) => (
+                    <View key={item.id} style={styles.itemRow}>
+                      <View style={styles.itemMain}>
+                        <Text style={styles.itemName}>
+                          {item.dishName}
+                          <Text style={styles.itemQty}> ×{item.quantity}</Text>
                         </Text>
-                      ) : null}
-                      {item.status === 'REJECTED' && item.rejectReason ? (
-                        <Text style={[typography.caption, styles.rejectReason]}>
-                          大厨说：{item.rejectReason}
-                        </Text>
-                      ) : null}
-                      {item.status === 'ADJUSTED' ? (
-                        <Text style={[typography.caption, styles.adjusted]}>
-                          大厨微调成 ×{item.adjustment?.newQuantity ?? item.quantity}
-                          {item.adjustment?.newRemark ? ` · ${item.adjustment.newRemark}` : ''}
-                        </Text>
-                      ) : null}
+                        {item.remark ? (
+                          <Text style={[typography.caption, styles.itemRemark]}>
+                            备注：{item.remark}
+                          </Text>
+                        ) : null}
+                        {item.status === 'REJECTED' && item.rejectReason ? (
+                          <Text style={[typography.caption, styles.rejectReason]}>
+                            大厨说：{item.rejectReason}
+                          </Text>
+                        ) : null}
+                        {item.status === 'ADJUSTED' ? (
+                          <Text style={[typography.caption, styles.adjusted]}>
+                            大厨微调成 ×{item.adjustment?.newQuantity ?? item.quantity}
+                            {item.adjustment?.newRemark ? ` · ${item.adjustment.newRemark}` : ''}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <ItemStatusTag status={item.status} />
                     </View>
-                    <ItemStatusTag status={item.status} />
-                  </View>
-                ))}
-              </View>
+                  ))}
+                </View>
+              ) : null}
 
               {order.note ? (
                 <View style={styles.noteBox}>

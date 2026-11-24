@@ -18,6 +18,7 @@ import {
   type Family,
   type FamilyMember,
   type MealOrder,
+  type OrderWish,
   type ShoppingListResponse,
   type UserProfile,
 } from '@eatzy/shared';
@@ -452,6 +453,37 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         }
       }
 
+      // v1.2 用餐元数据 + 临时心愿菜：与后端 O2 同形（items 可为空，只要有心愿菜）
+      const wishInputs = Array.isArray(payload.wishes)
+        ? (payload.wishes as { dishName?: unknown; remark?: unknown }[])
+            .filter((row) => typeof row.dishName === 'string' && row.dishName.trim().length > 0)
+            .map((row) => ({
+              dishName: String(row.dishName).trim().slice(0, 40),
+              remark:
+                typeof row.remark === 'string' && row.remark.trim().length > 0
+                  ? row.remark.trim().slice(0, 120)
+                  : null,
+            }))
+        : [];
+      if (items.length === 0 && wishInputs.length === 0) {
+        fail('E1001', '请至少选择一道菜或填写一条心愿菜');
+      }
+      const dinersCount =
+        typeof payload.dinersCount === 'number' && payload.dinersCount >= 1
+          ? Math.min(20, Math.round(payload.dinersCount))
+          : null;
+      const expectedServeTime =
+        typeof payload.expectedServeTime === 'string' &&
+        /^([01]\d|2[0-3]):[0-5]\d$/.test(payload.expectedServeTime)
+          ? payload.expectedServeTime
+          : null;
+      const tasteTags = Array.isArray(payload.tasteTags)
+        ? (payload.tasteTags as unknown[])
+            .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
+            .map((tag) => tag.trim().slice(0, 16))
+            .slice(0, 8)
+        : [];
+
       // 真实地写入 w.orders：否则「有未完结订单就阻断交接」会在 Mock 里失效，
       // 单机演示会出现「刚点了菜却还能交接」的诡异行为。
       const mealDate = typeof payload.mealDate === 'string' ? payload.mealDate : todayIso();
@@ -489,10 +521,34 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         };
       });
 
+      // 心愿菜也要有 id / 许愿人：与后端 O2 的 OrderWish 同形
+      const buildWishes = (orderId: string, offset: number): OrderWish[] =>
+        wishInputs.map((wish, index) => ({
+          id: `dddddddd-dddd-4ddd-8ddd-${String(Date.now() + offset + index)
+            .padStart(12, '0')
+            .slice(-12)}`,
+          requesterId: user.id,
+          requesterName: user.nickname,
+          dishName: wish.dishName,
+          remark: wish.remark,
+          status: 'PENDING' as const,
+          replyNote: null,
+          repliedBy: null,
+          repliedAt: null,
+          createdAt: stamp,
+        }));
+
       if (existing) {
+        const newWishes = buildWishes(existing.id, newItems.length);
         const updated: MealOrder = {
           ...existing,
           items: [...existing.items, ...newItems],
+          // 用餐元数据是「整单一份」的：本次没传就保留原值，传了就覆盖
+          dinersCount: dinersCount ?? existing.dinersCount ?? null,
+          expectedServeTime: expectedServeTime ?? existing.expectedServeTime ?? null,
+          // 口味标签取并集（去重）：不同家人补充的忌口不能互相覆盖
+          tasteTags: Array.from(new Set([...(existing.tasteTags ?? []), ...tasteTags])),
+          wishRequests: [...(existing.wishRequests ?? []), ...newWishes],
           version: existing.version + 1,
           updatedAt: stamp,
         };
@@ -502,6 +558,7 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
           status: updated.status,
           appendedToExisting: true,
           items: updated.items,
+          wishRequests: newWishes,
         });
       }
 
@@ -513,6 +570,10 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         mealType,
         status: 'OPEN',
         note: typeof payload.note === 'string' ? payload.note : null,
+        dinersCount,
+        expectedServeTime,
+        tasteTags,
+        wishRequests: buildWishes(orderId, 0),
         chefUserId: chefId,
         chefNickname: chefId ? nicknameOf(members, chefId) : null,
         lockedBy: null,
@@ -534,7 +595,52 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         status: created.status,
         appendedToExisting: false,
         items: created.items,
+        wishRequests: created.wishRequests,
       });
+    }
+    // O16 大厨回复心愿菜：只在厨师视角下生效，与后端 ChefGuard 行为一致
+    if (method === 'POST' && matches(route, API_ROUTES.orders.wishReply(':fid', ':orderId', ':wishId'))) {
+      const segments = route.split('/');
+      const wishId = segments[segments.length - 2] ?? '';
+      const orderId = segments[segments.length - 4] ?? '';
+      const order = w.orders.find((item) => item.id === orderId);
+      if (!order) {
+        fail('E4004', '订单状态已被他人变更，请刷新查看最新状态');
+      }
+      const chefId = activeChefId(w);
+      if (!chefId || chefId !== user.id) {
+        fail('E2009', '只有当前大厨能回复心愿菜');
+      }
+      if (order.status === 'COMPLETED' || order.status === 'CANCELLED') {
+        fail('E4004', '这单已经结束了，不用再回复');
+      }
+      const target = (order.wishRequests ?? []).find((wish) => wish.id === wishId);
+      if (!target) {
+        fail('E4004', '这条心愿菜不见了，刷新看看');
+      }
+      const status = payload.status === 'ACCEPTED' ? 'ACCEPTED' : 'DECLINED';
+      const replyNote =
+        typeof payload.replyNote === 'string' && payload.replyNote.trim().length > 0
+          ? payload.replyNote.trim().slice(0, 120)
+          : null;
+      const updated: MealOrder = {
+        ...order,
+        wishRequests: (order.wishRequests ?? []).map((wish) =>
+          wish.id === wishId
+            ? {
+                ...wish,
+                status,
+                replyNote,
+                repliedBy: user.id,
+                repliedAt: stamp(),
+              }
+            : wish,
+        ),
+        version: order.version + 1,
+        updatedAt: stamp(),
+      };
+      w.orders = w.orders.map((item) => (item.id === updated.id ? updated : item));
+      return ok<MealOrder>(updated);
     }
     if (matches(route, API_ROUTES.orders.cancel(':fid', ':orderId'))) {
       const orderId = route.split('/').slice(-2)[0];

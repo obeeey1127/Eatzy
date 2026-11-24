@@ -5,12 +5,12 @@
 
 ## 1. 当前阶段
 
-- **当前状态**：`✅ v1.1 角色重构（单厨师制 + 双向交接 + 个人私房菜库 + 严格视角隔离）全部验收放行`
+- **当前状态**：`✅ v1.2 点餐、拼单与盲盒体验升级（紧凑首屏 + 家人已点防撞菜 + 几菜一汤盲盒 + 用餐信息 + 临时心愿菜）全部验收放行`
 - **交付成果总览**：
   - **架构与设计文档**：`docs/requirements.md`、`docs/01-architecture.md` ~ `docs/05-single-chef-handover-spec.md`、`docs/phase3-review.md`、`docs/retrospective-mvp.md` ✅
-  - **共享契约（`@eatzy/shared`）**：20 组枚举、35 错误码、全部 REST 路由（含 F9~F13 厨师交接、O15 取消订单）与 Zod Schema、WebSocket 协议（**6/6 单测通过**）✅
-  - **后端服务（`@eatzy/server`）**：16 表 Drizzle Schema + PG16 `0000_init.sql` & `0001_single_chef_handover.sql` 增量迁移、单厨师部分唯一索引与先降后升原子事务、双向交接并发状态机（24h 惰性过期 + 未完结订单阻断）、全员私房菜库属主隔离、点单当前厨师强校验与取消订单、食材智能合并与实时广播（**17 文件 / 252 单测全绿**）✅
-  - **移动端 App（`@eatzy/mobile` · Expo SDK 58 / RN 0.88.1 / React 19.3）**：严格按真实角色锁定底部 Tab（大厨：厨房/菜库/我的；食客：点餐/订单/我的菜库/我的，彻底移除切视角开关）、全局吸顶交接横幅、双向交接成员页、全员私房菜库、大厨加菜与取消未完结订单、Mock 单机三成员切换与模拟同意体验（**`tsc` 0 错 + Android & iOS 双端真实 Hermes 打包通过**）✅
+  - **共享契约（`@eatzy/shared`）**：20+ 组枚举、36 错误码、全部 REST 路由（含 F9~F13 厨师交接、O15 取消订单、O16 大厨回复心愿菜）与 Zod Schema（含用餐人数/开饭时间/口味标签、心愿菜、盲盒套餐预设）、WebSocket 协议（**7/7 单测通过**）✅
+  - **后端服务（`@eatzy/server`）**：16 表 Drizzle Schema + PG16 `0000_init.sql` ~ `0002_order_enhancements.sql` 增量迁移、单厨师部分唯一索引与原子交接状态机、全员私房菜库属主隔离、用餐信息并集去重合并、纯心愿菜点单与 O16 回复状态流、食材智能合并与实时广播（**17 文件 / 270 单测全绿**）✅
+  - **移动端 App（`@eatzy/mobile` · Expo SDK 58 / RN 0.88.1 / React 19.3）**：严格按真实角色锁定底部 Tab、紧凑点餐首屏、「本餐家人已点」防撞菜汇总卡与徽标、「两/三/四菜一汤 & 按人数配」盲盒套餐、用餐人数/开饭时间/口味多选、临时心愿菜提交与大厨「记下了/下次吧/＋收入菜库」闭环、Mock 单机多成员体验（**`tsc` 0 错 + `expo-doctor` 20/20 + Android / iOS / Web 三端真实打包通过**）✅
   - **合规静态页与运维部署**：零外链响应式《隐私政策》《用户协议》（`legal/`）、上架与保活文案（`assets/`）、4GB 腾讯云 + Tailscale + Cloudflare 灰云 8443/443 一键部署套件与 10 项上架前替换清单（`deploy/`）✅
 
 ---
@@ -25,7 +25,8 @@
 | Phase 2 | 仓库初始化、工程脚手架与 MVP 研发 | Antigravity + Claude + Pi（已停用 Codex） | ✅ 已完成 | 189 单测 + Android/iOS 双端 Hermes 打包 + 4G 部署套件 |
 | Phase 3 | 架构师终审、P0/P1 修复与最终验收放行 | Claude（终审）+ Antigravity（修复与放行） | ✅ **已验收放行** | [phase3-review.md](./phase3-review.md) + 4 P0 & 9 P1 全部闭环（**192/192 单测全绿**） |
 | Phase 4 | 多 Agent 协作复盘与经验沉淀 | Antigravity | ✅ 已完成 | [retrospective-mvp.md](./retrospective-mvp.md) |
-| v1.1-角色重构 | 单厨师制 + 双向交接 + 个人私房菜库 + 严格视角隔离 | Antigravity + Claude + Pi | ✅ **已验收放行** | [05-single-chef-handover-spec.md](./05-single-chef-handover-spec.md) + `@eatzy/shared`（`302e8c5`）+ 后端 252 单测（`2ac9a69`）+ 移动端全套 UI 与 Mock 单机体验全绿 |
+| v1.1-角色重构 | 单厨师制 + 双向交接 + 个人私房菜库 + 严格视角隔离 | Antigravity + Claude + Pi | ✅ **已验收放行** | [05-single-chef-handover-spec.md](./05-single-chef-handover-spec.md) + `@eatzy/shared`（`302e8c5`）+ 后端 252 单测（`2ac9a69`）+ 移动端全套 UI 与 Mock 单机体验全绿（`a73d045`、`c383031` 补齐三端门禁） |
+| v1.2-点餐升级 | 模块 2：紧凑点餐首屏 + 家人已点防撞菜 + 几菜一汤盲盒 + 用餐人数/开饭时间/口味标签 + 临时心愿菜 | Antigravity + Claude + Pi | ✅ **已验收放行** | `@eatzy/shared`（`50a839c`，7/7）+ `@eatzy/server`（`391470d`，270/270）+ `@eatzy/mobile`（三端打包全绿） |
 | Phase 5 | 腾讯云 4G 实机部署、真机联调与 APK 分发 | 用户 + Antigravity | ⏳ 待启动 | 尚未部署至服务器，待本轮体验优化完成后部署 |
 
 ---
@@ -59,3 +60,5 @@
 | T-010 | Claude（架构师 · DeepSeek V4.1 Flash） | v1.1 单厨师制 + 双向交接 + 私房菜库技术设计文档 | ✅ 已验收 | 产出 [05-single-chef-handover-spec.md](./05-single-chef-handover-spec.md)（1162 行，含迁移/状态机/17 条边界），指挥官已完成 WP-S1 `@eatzy/shared`（`302e8c5`）；见 [T-010 Claude: v1.1 单厨师制与双向交接技术方案设计 (docs/05)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A1cd23fa5-b5d4-40c3-8c49-ec0b6216e1cc%3Adelegate-task%3Aeatzy-v11-claude-arch-single-chef) |
 | T-011 | Claude（核心攻坚 · DeepSeek V4.1 Flash） | v1.1 后端实现（WP-B1~B4：0001 迁移/交接状态机/私房菜库权限/取消订单） | ✅ 已验收 | `nest build` / `tsc` 0 错，**17 文件 252 单测全绿**；指挥官复核补齐 `DINER_APPLY` 推送文案与 `deploy-via-tailscale.sh` 多迁移循环（`2ac9a69`）；见 [T-011 Claude: v1.1 后端实现 (WP-B1~B4 迁移/单厨师交接状态机/私房菜库权限/取消订单+全量单测)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A1cd23fa5-b5d4-40c3-8c49-ec0b6216e1cc%3Adelegate-task%3Aeatzy-v11-claude-backend-b1-to-b4) |
 | T-012 | Pi（移动端主力 · DeepSeek V4.1 Flash） | v1.1 移动端实现（WP-M1~M3：严格角色 Tab/双向交接 UI/私房菜库/大厨加菜取消单/Mock 单机体验） | ✅ 已验收 | `activeViewMode` 归零、`tsc` 0 错、Android & iOS 双端真实 Hermes 打包 + 实时 Metro 开发包均通过；指挥官复核补齐 `DINER_APPLY` 跳转、安全区顶边距与旁观者文案；见 [T-012 Pi: v1.1 移动端实现 (WP-M1~M3 严格角色Tab/双向交接UI/私房菜库/大厨加菜取消单/Mock单机体验)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A1cd23fa5-b5d4-40c3-8c49-ec0b6216e1cc%3Adelegate-task%3Aeatzy-v11-pi-mobile-m1-to-m3) |
+| T-013 | Claude（核心攻坚 · DeepSeek V4.1 Flash） | v1.2 后端实现（0002 迁移/用餐人数时间口味并集/纯心愿菜订单/O16 大厨回复心愿菜） | ✅ 已验收 | `nest build` / `tsc` 0 错，**17 文件 270 单测全绿**；指挥官复核加固撤回最后菜品保留心愿菜与心愿菜开火边界（`391470d`）；见 [T-013 Claude: v1.2 后端实现 (0002迁移/用餐人数时间口味合并/临时心愿菜与O16回复+单测)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A1cd23fa5-b5d4-40c3-8c49-ec0b6216e1cc%3Adelegate-task%3Aeatzy-v12-claude-backend-ordering-enhancements) |
+| T-014 | Pi（移动端主力 · DeepSeek V4.1 Flash） | v1.2 移动端实现（紧凑首屏/家人已点防撞菜/几菜一汤盲盒/用餐信息与心愿菜闭环） | ✅ 已验收 | 补齐纯心愿单展示、接单锁单开火及 `AnySchema` 类型修复后，`tsc` / `expo-doctor` 20/20 / Android & iOS & Web 三端真实打包全绿；见 [T-014 Pi: v1.2 移动端实现 (紧凑点餐首屏/家人已点防撞菜/几菜一汤盲盒/用餐信息与心愿菜)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A1cd23fa5-b5d4-40c3-8c49-ec0b6216e1cc%3Adelegate-task%3Aeatzy-v12-pi-mobile-ordering-enhancements) |

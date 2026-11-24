@@ -49,6 +49,17 @@ import { createMockTransport } from './mock-transport';
 
 export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 
+/**
+ * 校验用 schema 的入参类型。
+ *
+ * 不能用 `z.ZodType<T>`：v1.2 起 shared 的 MealOrderSchema 里有 `z.array(...).default([])`，
+ * 这类 ZodDefault 的 input 与 output 类型不同（tasteTags 输入可省、输出必填），
+ * 而 `z.ZodType<T>` 只有一个泛型位，会把它强行当成 input=output，
+ * 导致「z.infer 出来的 MealOrder」和「经过 schema 解析的 MealOrder」变成两个互不兼容的类型。
+ * 用 unknown 接 schema，靠返回值 `z.infer<S>` 保留精度。
+ */
+export type AnySchema<T> = z.ZodType<T, z.ZodTypeDef, unknown>;
+
 export type QueryValue = string | number | boolean | null | undefined;
 
 export interface ApiRequestConfig {
@@ -224,7 +235,7 @@ async function refreshTokens(): Promise<TokenPair | null> {
 async function performRequest<T>(
   route: string,
   requestConfig: ApiRequestConfig,
-  schema: z.ZodType<T>,
+  schema: AnySchema<T>,
   allowRefresh: boolean,
   isRetry = false,
 ): Promise<T> {
@@ -295,7 +306,7 @@ async function performRequest<T>(
 /** 通用请求：Mock 模式直接交给注入的 transport，真机模式走 fetch */
 export async function request<T>(
   route: string,
-  schema: z.ZodType<T>,
+  schema: AnySchema<T>,
   requestConfig: ApiRequestConfig = {},
 ): Promise<T> {
   if (config.useMock) {
@@ -331,23 +342,23 @@ export async function request<T>(
 }
 
 export const api = {
-  get: <T>(route: string, schema: z.ZodType<T>, requestConfig?: Omit<ApiRequestConfig, 'method'>) =>
+  get: <T>(route: string, schema: AnySchema<T>, requestConfig?: Omit<ApiRequestConfig, 'method'>) =>
     request(route, schema, { ...requestConfig, method: 'GET' }),
   post: <T>(
     route: string,
-    schema: z.ZodType<T>,
+    schema: AnySchema<T>,
     body?: unknown,
     requestConfig?: Omit<ApiRequestConfig, 'method' | 'body'>,
   ) => request(route, schema, { ...requestConfig, method: 'POST', body }),
   patch: <T>(
     route: string,
-    schema: z.ZodType<T>,
+    schema: AnySchema<T>,
     body?: unknown,
     requestConfig?: Omit<ApiRequestConfig, 'method' | 'body'>,
   ) => request(route, schema, { ...requestConfig, method: 'PATCH', body }),
   delete: <T>(
     route: string,
-    schema: z.ZodType<T>,
+    schema: AnySchema<T>,
     requestConfig?: Omit<ApiRequestConfig, 'method'>,
   ) => request(route, schema, { ...requestConfig, method: 'DELETE' }),
 };
@@ -477,6 +488,14 @@ export const orderApi = {
   /** O15 取消未完结订单（OPEN / LOCKED / APPROVED） */
   cancel: (familyId: string, orderId: string, body?: { reason?: string }) =>
     api.post(API_ROUTES.orders.cancel(familyId, orderId), MealOrderSchema, body ?? {}),
+  /** O16 大厨回复临时心愿菜（记下了 / 下次吧）；响应体是整张订单，方便直接覆盖本地状态 */
+  replyWish: (
+    familyId: string,
+    orderId: string,
+    wishId: string,
+    body: { status: 'ACCEPTED' | 'DECLINED'; replyNote?: string | null },
+  ) =>
+    api.post(API_ROUTES.orders.wishReply(familyId, orderId, wishId), MealOrderSchema, body),
 };
 
 export const systemApi = {

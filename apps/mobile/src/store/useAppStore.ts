@@ -24,6 +24,7 @@ import {
   WsOrderItemDecidedPayloadSchema,
   WsOrderLockChangedPayloadSchema,
   WsOrderSubmittedPayloadSchema,
+  WsOrderWishRepliedPayloadSchema,
   WsShoppingItemBoughtPayloadSchema,
 } from '@eatzy/shared';
 import type {
@@ -48,12 +49,15 @@ import type {
   MealType,
   MemberRole,
   OrderItem,
+  OrderWish,
+  OrderWishInput,
   RegisterRequest,
   ShoppingListItem,
   ShoppingListResponse,
   TokenPair,
   UnitGroup,
   UserProfile,
+  WishStatus,
   WsEventName,
 } from '@eatzy/shared';
 
@@ -84,6 +88,29 @@ import {
 import { buildShoppingList } from '../services/shopping-list';
 
 const STORAGE_KEY = 'eatzy.session.v1';
+
+/**
+ * 购物车 + 用餐草稿的「一起清空」形状。
+ * 换家庭 / 换身份 / 换厨师时这几项必须同时归零：只清 cart 会把上一位大厨的心愿菜
+ * 和人数带进新上下文，提交时就是一条对不上号的数据。
+ */
+const EMPTY_CART_DRAFT: Pick<
+  AppState,
+  | 'cart'
+  | 'cartNote'
+  | 'cartDinersCount'
+  | 'cartExpectedServeTime'
+  | 'cartTasteTags'
+  | 'cartWishes'
+> = {
+  cart: [],
+  cartNote: '',
+  cartDinersCount: null,
+  cartExpectedServeTime: null,
+  cartTasteTags: [],
+  cartWishes: [],
+};
+
 const CHEF_ROLE: MemberRole = 'CHEF';
 const DINER_ROLE: MemberRole = 'DINER';
 
@@ -210,6 +237,10 @@ interface PersistedSession {
   cartMealDate: string;
   cartMealType: MealType;
   cartNote: string;
+  cartDinersCount: number | null;
+  cartExpectedServeTime: string | null;
+  cartTasteTags: string[];
+  cartWishes: OrderWishInput[];
 }
 
 /**
@@ -236,6 +267,20 @@ function sanitizePersisted(parsed: unknown): PersistedSession | null {
     cartMealDate: asString(raw.cartMealDate, todayCalendarDate()),
     cartMealType: (typeof raw.cartMealType === 'string' ? raw.cartMealType : 'DINNER') as MealType,
     cartNote: asString(raw.cartNote, ''),
+    // v1.2 新增的用餐草稿：旧缓存里没有这几个字段，缺省就当「没填」
+    cartDinersCount:
+      typeof raw.cartDinersCount === 'number' && raw.cartDinersCount >= 1
+        ? raw.cartDinersCount
+        : null,
+    cartExpectedServeTime:
+      typeof raw.cartExpectedServeTime === 'string' ? raw.cartExpectedServeTime : null,
+    cartTasteTags: asArray<string>(raw.cartTasteTags).filter(
+      (tag): tag is string => typeof tag === 'string',
+    ),
+    cartWishes: asArray<OrderWishInput>(raw.cartWishes).filter(
+      (wish): wish is OrderWishInput =>
+        typeof wish === 'object' && wish !== null && typeof wish.dishName === 'string',
+    ),
   };
 }
 
@@ -271,6 +316,14 @@ export interface AppState {
   cartMealDate: string;
   cartMealType: MealType;
   cartNote: string;
+  /** v1.2 用餐人数：切餐次时回填现有订单 / 家庭成员数，用户可调 1~12 */
+  cartDinersCount: number | null;
+  /** v1.2 预计开饭时间（HH:mm），从快捷胶囊选 */
+  cartExpectedServeTime: string | null;
+  /** v1.2 快捷口味 / 忌口标签，多选 */
+  cartTasteTags: string[];
+  /** v1.2 本轮待提交的临时心愿菜草稿 */
+  cartWishes: OrderWishInput[];
 
   toast: ToastMessage | null;
   isOffline: boolean;
@@ -337,6 +390,16 @@ export interface AppActions {
   setCartNote: (note: string) => void;
   clearCart: () => void;
   applyBlindbox: (plan: BlindboxPlan) => void;
+  /** v1.2 用餐人数（1~12，null = 还没填） */
+  setCartDinersCount: (count: number | null) => void;
+  /** v1.2 预计开饭时间；传 null 或同一个值表示取消选中 */
+  setCartExpectedServeTime: (time: string | null) => void;
+  /** v1.2 一键 toggle 口味 / 忌口标签 */
+  toggleCartTasteTag: (tag: string) => void;
+  /** v1.2 新增一条临时心愿菜草稿 */
+  addCartWish: (wish: OrderWishInput) => void;
+  /** v1.2 删除第 index 条心愿菜草稿 */
+  removeCartWish: (index: number) => void;
 
   // ---------------------------------------------------------------- 点单
   submitOrder: () => Promise<AuthResult>;
@@ -355,6 +418,13 @@ export interface AppActions {
   /** O15：取消未完结订单（OPEN / LOCKED / APPROVED），方便大厨在交接前清空 */
   cancelOrder: (orderId: string, reason?: string) => Promise<AuthResult>;
   createOrderReview: (orderId: string, dishId: string, content: string) => Promise<AuthResult>;
+  /** O16：大厨回复临时心愿菜（ACCEPTED / DECLINED） */
+  replyOrderWish: (
+    orderId: string,
+    wishId: string,
+    status: Exclude<WishStatus, 'PENDING'>,
+    replyNote?: string,
+  ) => Promise<AuthResult>;
 
   // ---------------------------------------------------------------- 买菜清单
   toggleShoppingItem: (orderId: string, itemId: string) => void;
@@ -514,6 +584,10 @@ function pickPersisted(state: AppState): PersistedSession {
     cartMealDate: state.cartMealDate,
     cartMealType: state.cartMealType,
     cartNote: state.cartNote,
+    cartDinersCount: state.cartDinersCount,
+    cartExpectedServeTime: state.cartExpectedServeTime,
+    cartTasteTags: state.cartTasteTags,
+    cartWishes: state.cartWishes,
   };
 }
 
@@ -531,6 +605,21 @@ function chefCount(members: FamilyMember[]): number {
 
 function orderMealLabel(order: MealOrder): string {
   return mealSlotLabel(order.mealDate, order.mealType);
+}
+
+/**
+ * 演示家庭的默认餐次：优先落在有未完结订单的那一餐（种子数据里是今天的晚餐）。
+ * 不这样做的话，白天启动会默认落到「午餐」，演示订单在「晚餐」里看不见。
+ */
+function demoOrderSlot(): { cartMealDate: string; cartMealType: MealType } {
+  const open = createMockOrders().find(
+    (order) => order.status === 'OPEN' || order.status === 'LOCKED' || order.status === 'APPROVED',
+  );
+  if (open) {
+    return { cartMealDate: open.mealDate, cartMealType: open.mealType };
+  }
+  const fallback = defaultMealSlot();
+  return { cartMealDate: fallback.mealDate, cartMealType: fallback.mealType };
 }
 
 /** 列表页要「先看到最新」：按餐次日期倒序，同日按更新先后倒序 */
@@ -565,6 +654,10 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   cartMealDate: todayCalendarDate(),
   cartMealType: 'DINNER',
   cartNote: '',
+  cartDinersCount: null,
+  cartExpectedServeTime: null,
+  cartTasteTags: [],
+  cartWishes: [],
 
   toast: null,
   isOffline: false,
@@ -623,6 +716,10 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         cartMealDate: persisted.cartMealDate ?? slot.mealDate,
         cartMealType: persisted.cartMealType ?? slot.mealType,
         cartNote: persisted.cartNote ?? '',
+        cartDinersCount: persisted.cartDinersCount,
+        cartExpectedServeTime: persisted.cartExpectedServeTime,
+        cartTasteTags: persisted.cartTasteTags,
+        cartWishes: persisted.cartWishes,
       });
     } else {
       set({
@@ -751,6 +848,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         authBusy: false,
         families: demoFamilies,
         activeFamilyId: MOCK_FAMILY_ID,
+        // 演示账号进来就落到那张「已填好用餐信息 + 有心愿菜」的订单所在餐次
+        ...demoOrderSlot(),
       });
       await persistSession(get());
       return { ok: true, message: '欢迎回来' };
@@ -859,6 +958,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       };
     }
     const user = createMockUser();
+    // 演示家庭里那张「已填好用餐信息 + 有心愿菜」的订单是今天的晚餐，
+    // 餐次跟着它走，用户进来第一眼就能看到 v1.2 的完整效果，而不是空购物车。
+    const demoSlot = demoOrderSlot();
     set({
       user,
       tokens: createMockTokens(),
@@ -867,6 +969,10 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       authError: null,
       families: [createMockFamily()],
       activeFamilyId: MOCK_FAMILY_ID,
+      ...demoSlot,
+      cartDinersCount: 3,
+      cartExpectedServeTime: '18:30',
+      cartTasteTags: ['少辣', '不要香菜'],
     });
     await persistSession(get());
     get().showToast('已进入演示家庭「王家小馆」', 'success');
@@ -908,6 +1014,10 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       chefHandoversByFamily: {},
       cart: [],
       cartNote: '',
+      cartDinersCount: null,
+      cartExpectedServeTime: null,
+      cartTasteTags: [],
+      cartWishes: [],
       unreadNotifications: 0,
       lastSubmittedOrderId: null,
     });
@@ -1024,8 +1134,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         set((state) => ({
           families: [...state.families.filter((item) => item.id !== created.id), created],
           activeFamilyId: created.id,
-          cart: [],
-          cartNote: '',
+          ...EMPTY_CART_DRAFT,
         }));
         await persistSession(get());
         await get().refreshWorkspace();
@@ -1074,8 +1183,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           createdAt: nowIso(),
         },
       },
-      cart: [],
-      cartNote: '',
+      ...EMPTY_CART_DRAFT,
     }));
     await persistSession(get());
     get().showToast(`「${trimmed}」建好了，先去菜库添几道拿手菜`, 'success');
@@ -1103,8 +1211,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
             joined.family,
           ],
           activeFamilyId: joined.family.id,
-          cart: [],
-          cartNote: '',
+          ...EMPTY_CART_DRAFT,
         }));
         await persistSession(get());
         await get().refreshWorkspace();
@@ -1155,8 +1262,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         families,
         activeFamilyId: MOCK_FAMILY_ID,
         membersByFamily: { ...state.membersByFamily, [MOCK_FAMILY_ID]: nextMembers },
-        cart: [],
-        cartNote: '',
+        ...EMPTY_CART_DRAFT,
       };
     });
     await persistSession(get());
@@ -1175,8 +1281,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     }
     set({
       activeFamilyId: familyId,
-      cart: [],
-      cartNote: '',
+      ...EMPTY_CART_DRAFT,
     });
     void persistSession(get());
     // 真实模式下这个家的菜库/订单还没拉过，切过去就是空页；补一次全量同步
@@ -1411,8 +1516,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     }
 
     // 购物车一致性：换厨师后上一位大厨的菜与新厨师菜单交集恒为空，直接清空更诚实
-    const hadCart = get().cart.length > 0;
-    set({ cart: [], cartNote: '' });
+    const hadCart = get().cart.length > 0 || get().cartWishes.length > 0;
+    set({ ...EMPTY_CART_DRAFT });
     get().showToast(
       hadCart
         ? `已切换为 ${newChefName} 掌勺，上一位大厨的购物车已清空`
@@ -1525,8 +1630,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       user: profile,
       demoUserId: userId,
       // 换人后购物车里的菜不一定还属于新身份能点的菜单，直接清掉避免脏数据
-      cart: [],
-      cartNote: '',
+      ...EMPTY_CART_DRAFT,
     });
     await persistSession(get());
     get().showToast(`已切换到 ${member.nickname}`, 'info');
@@ -1634,8 +1738,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         families: remaining,
         membersByFamily: { ...current.membersByFamily, [familyId]: nextMembers },
         activeFamilyId: nextFamily?.id ?? null,
-        cart: [],
-        cartNote: '',
+        ...EMPTY_CART_DRAFT,
       };
     });
     await persistSession(get());
@@ -1685,7 +1788,29 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   // ---------------------------------------------------------------- 购物车
 
   setMealSlot(mealDate, mealType) {
-    set({ cartMealDate: mealDate, cartMealType: mealType });
+    const state = get();
+    const familyId = state.activeFamilyId;
+    const order = familyId
+      ? (state.ordersByFamily[familyId] ?? []).find(
+          (candidate) =>
+            candidate.mealDate === mealDate &&
+            candidate.mealType === mealType &&
+            (candidate.status === 'OPEN' ||
+              candidate.status === 'LOCKED' ||
+              candidate.status === 'APPROVED'),
+        )
+      : undefined;
+
+    // 切餐次就把用餐信息回填成「这一餐已经填过的」：
+    // 已有订单以订单为准，没有订单则默认按家里活跃成员数，省掉每次重新数人头。
+    set({
+      cartMealDate: mealDate,
+      cartMealType: mealType,
+      cartDinersCount:
+        order?.dinersCount ?? (selectActiveMembers(state).length || null),
+      cartExpectedServeTime: order?.expectedServeTime ?? null,
+      cartTasteTags: order?.tasteTags ?? [],
+    });
   },
 
   addToCart(dish, quantity = 1) {
@@ -1742,7 +1867,54 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   },
 
   clearCart() {
-    set({ cart: [], cartNote: '' });
+    set({ ...EMPTY_CART_DRAFT });
+  },
+
+  setCartDinersCount(count) {
+    if (count === null) {
+      set({ cartDinersCount: null });
+      return;
+    }
+    // 后端 MealOrder.dinersCount 是 1~20；用餐面板只暴露 1~12（一桌家常饭的上限）
+    set({ cartDinersCount: Math.max(1, Math.min(12, Math.round(count))) });
+  },
+
+  setCartExpectedServeTime(time) {
+    const current = get().cartExpectedServeTime;
+    // 再点一次同一个胶囊 = 取消选中（用户想「不指定时间」时不该被卡住）
+    set({ cartExpectedServeTime: time === current ? null : time });
+  },
+
+  toggleCartTasteTag(tag) {
+    const trimmed = tag.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    set((state) => ({
+      cartTasteTags: state.cartTasteTags.includes(trimmed)
+        ? state.cartTasteTags.filter((item) => item !== trimmed)
+        : [...state.cartTasteTags, trimmed].slice(0, 8),
+    }));
+  },
+
+  addCartWish(wish) {
+    const dishName = wish.dishName.trim();
+    if (dishName.length === 0) {
+      return;
+    }
+    const remark = wish.remark?.trim();
+    set((state) => ({
+      cartWishes: [
+        ...state.cartWishes,
+        { dishName: dishName.slice(0, 40), remark: remark && remark.length > 0 ? remark.slice(0, 120) : null },
+      ].slice(0, 5),
+    }));
+  },
+
+  removeCartWish(index) {
+    set((state) => ({
+      cartWishes: state.cartWishes.filter((_, i) => i !== index),
+    }));
   },
 
   applyBlindbox(plan) {
@@ -1774,9 +1946,16 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     if (!familyId || !user) {
       return { ok: false, message: '请先进入一个家庭' };
     }
-    if (state.cart.length === 0) {
-      return { ok: false, message: '购物车还是空的，先挑两道菜' };
+    // v1.2：只许愿、不点菜也允许提交——「今天就想喝碗汤」本身就是一个有效的点单
+    if (state.cart.length === 0 && state.cartWishes.length === 0) {
+      return { ok: false, message: '购物车还是空的，先挑两道菜或留个心愿菜' };
     }
+
+    const dinersCount = state.cartDinersCount;
+    const expectedServeTime = state.cartExpectedServeTime;
+    const tasteTags = state.cartTasteTags;
+    const wishes = state.cartWishes;
+    const submittedCount = state.cart.reduce((total, line) => total + line.quantity, 0);
 
     if (realMode()) {
       try {
@@ -1784,20 +1963,28 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           mealDate: state.cartMealDate,
           mealType: state.cartMealType,
           note: state.cartNote.trim().length > 0 ? state.cartNote.trim() : null,
+          dinersCount,
+          expectedServeTime,
+          tasteTags,
           items: state.cart.map((line) => ({
             dishId: line.dishId,
             quantity: line.quantity,
             remark: line.remark.trim().length > 0 ? line.remark.trim() : null,
           })),
+          wishes: wishes.length > 0 ? wishes : undefined,
         });
-        set({ cart: [], cartNote: '', lastSubmittedOrderId: result.orderId });
+        set({ ...EMPTY_CART_DRAFT, lastSubmittedOrderId: result.orderId });
         await persistSession(get());
         await get().loadOrderDetail(result.orderId);
         await get().refreshWorkspace();
         get().showToast(
           result.appendedToExisting
-            ? '追加进这一单了，大厨已经收到'
-            : `${mealSlotLabel(state.cartMealDate, state.cartMealType)}点好了，等大厨点头`,
+            ? wishes.length > 0
+              ? `追加进这一单了，还留了 ${wishes.length} 道心愿菜`
+              : '追加进这一单了，大厨已经收到'
+            : wishes.length > 0 && submittedCount === 0
+              ? `${wishes.length} 道心愿菜已经发给大厨了`
+              : `${mealSlotLabel(state.cartMealDate, state.cartMealType)}点好了，等大厨点头`,
           'success',
         );
         return { ok: true, message: '已提交', id: result.orderId };
@@ -1846,10 +2033,17 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         nextItems.push(makeOrderItem(familyId, existing.id, user, line, stamp));
       }
 
+      const newWishes = wishes.map((wish) => makeOrderWish(existing.id, user, wish, stamp));
       const updated: MealOrder = {
         ...existing,
         items: nextItems,
         note: cartNote.trim().length > 0 ? cartNote.trim() : existing.note,
+        // 用餐元数据整单一份：这次没填就沿用原值，填了就覆盖
+        dinersCount: dinersCount ?? existing.dinersCount ?? null,
+        expectedServeTime: expectedServeTime ?? existing.expectedServeTime ?? null,
+        // 口味标签取并集去重：家人补充的忌口不能被后来者覆盖
+        tasteTags: Array.from(new Set([...(existing.tasteTags ?? []), ...tasteTags])),
+        wishRequests: [...(existing.wishRequests ?? []), ...newWishes],
         version: existing.version + 1,
         updatedAt: stamp,
       };
@@ -1863,12 +2057,12 @@ export const useAppStore = create<AppStore>()((set, get) => ({
             ),
           ),
         },
-        cart: [],
-        cartNote: '',
+        ...EMPTY_CART_DRAFT,
         lastSubmittedOrderId: updated.id,
-        unreadNotifications: current.unreadNotifications + nextItems.filter(
-          (item) => item.status === 'PENDING',
-        ).length,
+        unreadNotifications:
+          current.unreadNotifications +
+          nextItems.filter((item) => item.status === 'PENDING').length +
+          newWishes.length,
       }));
       void persistSession(get());
       get().showToast(`追加到${orderMealLabel(updated)}，大厨已经收到`, 'success');
@@ -1879,6 +2073,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     const items: OrderItem[] = state.cart.map((line) =>
       makeOrderItem(familyId, orderId, user, line, stamp),
     );
+    const createdWishes = wishes.map((wish) => makeOrderWish(orderId, user, wish, stamp));
     const created: MealOrder = {
       id: orderId,
       familyId,
@@ -1886,6 +2081,12 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       mealType: cartMealType,
       status: 'OPEN',
       note: cartNote.trim().length > 0 ? cartNote.trim() : null,
+      dinersCount,
+      expectedServeTime,
+      tasteTags,
+      wishRequests: createdWishes,
+      chefUserId: selectCurrentChef(state)?.userId ?? null,
+      chefNickname: selectCurrentChef(state)?.nickname ?? null,
       lockedBy: null,
       lockedByName: null,
       lockedAt: null,
@@ -1902,14 +2103,101 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         ...current.ordersByFamily,
         [familyId]: sortOrders([...(current.ordersByFamily[familyId] ?? []), created]),
       },
-      cart: [],
-      cartNote: '',
+      ...EMPTY_CART_DRAFT,
       lastSubmittedOrderId: orderId,
-      unreadNotifications: current.unreadNotifications + items.length,
+      unreadNotifications:
+        current.unreadNotifications + items.length + createdWishes.length,
     }));
     void persistSession(get());
-    get().showToast(`${orderMealLabel(created)}点好了，等大厨点头`, 'success');
+    get().showToast(
+      items.length === 0
+        ? `${createdWishes.length} 道心愿菜已经发给大厨了`
+        : `${orderMealLabel(created)}点好了，等大厨点头`,
+      'success',
+    );
     return { ok: true, message: '已提交', id: orderId };
+  },
+
+  async replyOrderWish(orderId, wishId, status, replyNote) {
+    const state = get();
+    const familyId = state.activeFamilyId;
+    if (!familyId) {
+      return { ok: false, message: '请先进入一个家庭' };
+    }
+    const order = (state.ordersByFamily[familyId] ?? []).find(
+      (candidate) => candidate.id === orderId,
+    );
+    if (!order) {
+      return { ok: false, message: '找不到这单了，下拉刷新看看' };
+    }
+    if (order.status === 'COMPLETED' || order.status === 'CANCELLED') {
+      return { ok: false, message: '这单已经结束了，不用再回复' };
+    }
+    const wish = (order.wishRequests ?? []).find((item) => item.id === wishId);
+    if (!wish) {
+      return { ok: false, message: '这条心愿菜不见了，刷新看看' };
+    }
+    if (wish.status !== 'PENDING') {
+      return { ok: false, message: '这条心愿菜已经回复过了' };
+    }
+    const note = replyNote?.trim();
+
+    if (realMode()) {
+      try {
+        const updated = await remote.replyOrderWishRemote(familyId, orderId, wishId, {
+          status,
+          replyNote: note && note.length > 0 ? note : null,
+        });
+        set((current) => ({
+          ordersByFamily: {
+            ...current.ordersByFamily,
+            [familyId]: sortOrders(
+              (current.ordersByFamily[familyId] ?? []).map((candidate) =>
+                candidate.id === orderId ? updated : candidate,
+              ),
+            ),
+          },
+        }));
+      } catch (error) {
+        return { ok: false, message: errorMessage(error, '回复没发出去，稍后再试') };
+      }
+    } else {
+      const stamp = nowIso();
+      set((current) => ({
+        ordersByFamily: {
+          ...current.ordersByFamily,
+          [familyId]: (current.ordersByFamily[familyId] ?? []).map((candidate) =>
+            candidate.id !== orderId
+              ? candidate
+              : {
+                  ...candidate,
+                  wishRequests: (candidate.wishRequests ?? []).map((item) =>
+                    item.id === wishId
+                      ? {
+                          ...item,
+                          status,
+                          replyNote: note && note.length > 0 ? note : null,
+                          repliedBy: state.user?.id ?? null,
+                          repliedAt: stamp,
+                        }
+                      : item,
+                  ),
+                  version: candidate.version + 1,
+                  updatedAt: stamp,
+                },
+          ),
+        },
+      }));
+      void persistSession(get());
+    }
+
+    get().showToast(
+      status === 'ACCEPTED'
+        ? `记下了「${wish.dishName}」，${wish.requesterName}会看到`
+        : `已经告诉${wish.requesterName}「${wish.dishName}」下次再做`,
+      status === 'ACCEPTED' ? 'success' : 'info',
+    );
+    return { ok: true, message: '已回复' };
   },
 
   // ---------------------------------------------------------------- 厨房
@@ -2022,10 +2310,14 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 
     const stamp = nowIso();
     const remaining = order.items.filter((candidate) => candidate.id !== itemId);
+    const hasActiveWishes = (order.wishRequests ?? []).some(
+      (wish) => wish.status !== 'DECLINED',
+    );
     set((current) => {
       const list = (current.ordersByFamily[familyId] ?? []).filter(
-        // 整单撤空就不留一个空壳订单占着餐次
-        (candidate) => (candidate.id === orderId ? remaining.length > 0 : true),
+        // 整单撤空且没有有效心愿菜时，才清掉空壳订单释放餐次
+        (candidate) =>
+          candidate.id === orderId ? remaining.length > 0 || hasActiveWishes : true,
       );
       return {
         ordersByFamily: {
@@ -2195,8 +2487,14 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     if (order.items.some((item) => item.status === 'PENDING')) {
       return { ok: false, message: '还有没处理的菜，先逐个点头或驳回' };
     }
-    if (!order.items.some((item) => item.status === 'CONFIRMED' || item.status === 'ADJUSTED')) {
-      return { ok: false, message: '没有可确认开火的菜品明细' };
+    const hasAcceptedItem = order.items.some(
+      (item) => item.status === 'CONFIRMED' || item.status === 'ADJUSTED',
+    );
+    const hasAcceptedWish = (order.wishRequests ?? []).some(
+      (wish) => wish.status === 'ACCEPTED',
+    );
+    if (!hasAcceptedItem && !hasAcceptedWish) {
+      return { ok: false, message: '请先同意至少一道菜品或记下一条心愿菜' };
     }
     if (realMode()) {
       try {
@@ -2256,8 +2554,14 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     if (order.items.some((item) => item.status === 'PENDING')) {
       return { ok: false, message: '还有没处理的菜，先逐个点头或驳回' };
     }
-    if (!order.items.some((item) => item.status === 'CONFIRMED' || item.status === 'ADJUSTED')) {
-      return { ok: false, message: '没有可确认开火的菜品明细' };
+    const hasAcceptedItem = order.items.some(
+      (item) => item.status === 'CONFIRMED' || item.status === 'ADJUSTED',
+    );
+    const hasAcceptedWish = (order.wishRequests ?? []).some(
+      (wish) => wish.status === 'ACCEPTED',
+    );
+    if (!hasAcceptedItem && !hasAcceptedWish) {
+      return { ok: false, message: '请先同意至少一道菜品或记下一条心愿菜' };
     }
 
     if (realMode()) {
@@ -2985,8 +3289,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
             // 指挥官裁定的购物车一致性规则：每道菜只属于 1 位属主，换厨师后前厨师的菜
             // 与新厨师菜单交集恒为空，所以只要有东西就直接清空并告知，
             // 而不是按旧菜单「裁剪」——那会留下一些家人已经不想再点的新厨师菜。
-            const hadCart = get().cart.length > 0;
-            set({ cart: [], cartNote: '' });
+            const hadCart = get().cart.length > 0 || get().cartWishes.length > 0;
+            set({ ...EMPTY_CART_DRAFT });
             get().showToast(
               hadCart
                 ? `已切换为 ${p.targetName} 掌勺，上一位大厨的购物车已清空`
@@ -3011,6 +3315,20 @@ export const useAppStore = create<AppStore>()((set, get) => ({
               ? `${parsed.data.byName} 取消了这一单：${parsed.data.reason}`
               : `${parsed.data.byName} 取消了这一单`,
             'warn',
+          );
+        }
+        break;
+      }
+      case WS_EVENTS.ORDER_WISH_REPLIED: {
+        const parsed = WsOrderWishRepliedPayloadSchema.safeParse(payload);
+        if (parsed.success && parsed.data.familyId === familyId) {
+          const p = parsed.data;
+          // 食客最关心的就是「我许的那道菜大厨答应了吗」，文案里必须带菜名
+          get().showToast(
+            p.status === 'ACCEPTED'
+              ? `大厨回复了心愿菜：「${p.dishName}」记下了${p.replyNote ? ` · ${p.replyNote}` : ''}`
+              : `大厨回复了心愿菜：「${p.dishName}」下次再做${p.replyNote ? ` · ${p.replyNote}` : ''}`,
+            p.status === 'ACCEPTED' ? 'success' : 'info',
           );
         }
         break;
@@ -3047,6 +3365,28 @@ function makeOrderItem(
     decidedAt: null,
     createdAt: stamp,
     updatedAt: stamp,
+  };
+}
+
+/** 本地生成一条临时心愿菜（Mock 模式用；真实模式的 id 由后端返回） */
+function makeOrderWish(
+  orderId: string,
+  user: UserProfile,
+  input: OrderWishInput,
+  stamp: string,
+): OrderWish {
+  const remark = input.remark?.trim();
+  return {
+    id: makeId(),
+    requesterId: user.id,
+    requesterName: user.nickname,
+    dishName: input.dishName.trim().slice(0, 40),
+    remark: remark && remark.length > 0 ? remark.slice(0, 120) : null,
+    status: 'PENDING',
+    replyNote: null,
+    repliedBy: null,
+    repliedAt: null,
+    createdAt: stamp,
   };
 }
 
@@ -3271,6 +3611,14 @@ export function selectShoppingListForOrder(
 
 export function selectCartCount(state: AppState): number {
   return state.cart.reduce((total, line) => total + line.quantity, 0);
+}
+
+/**
+ * 底部浮条的「总件数」：菜品份数 + 心愿菜条数。
+ * 只许愿没点菜时也必须 > 0，否则浮条不出现，用户就没法提交这条心愿。
+ */
+export function selectCartTotalCount(state: AppState): number {
+  return selectCartCount(state) + state.cartWishes.length;
 }
 
 export function selectDishById(state: AppState, dishId: string): DishSummary | null {

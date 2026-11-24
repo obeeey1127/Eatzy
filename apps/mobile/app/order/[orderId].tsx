@@ -19,9 +19,11 @@ import {
   BottomSheet,
   Button,
   Card,
+  DiningMetaBar,
   EmptyState,
   ItemStatusTag,
   OrderStatusTag,
+  OrderWishes,
   StackScaffold,
   TagBadge,
 } from '../../src/components';
@@ -110,6 +112,11 @@ export default function OrderDetailScreen() {
 
   const stepIndex = progressIndex(order.status);
   const canEdit = order.status === 'OPEN';
+  const wishCount = (order.wishRequests ?? []).length;
+  const participantCount = new Set([
+    ...order.items.map((item) => item.requesterId),
+    ...(order.wishRequests ?? []).map((wish) => wish.requesterId),
+  ]).size;
 
   const saveDraft = async () => {
     if (!draft) {
@@ -153,9 +160,13 @@ export default function OrderDetailScreen() {
   return (
     <StackScaffold
       title={mealSlotLabel(order.mealDate, order.mealType)}
-      subtitle={`${MEAL_TYPE_LABELS[order.mealType]} · 共 ${order.items.length} 道 · ${
-        grouped.length
-      } 位家人拼单`}
+      subtitle={
+        order.items.length > 0
+          ? `${MEAL_TYPE_LABELS[order.mealType]} · 共 ${order.items.length} 道${
+              wishCount > 0 ? ` · ${wishCount} 心愿` : ''
+            } · ${participantCount} 位家人拼单`
+          : `${MEAL_TYPE_LABELS[order.mealType]} · ${wishCount} 道心愿菜 · ${participantCount} 位家人拼单`
+      }
       headerRight={<OrderStatusTag status={order.status} />}
       footer={
         canEdit ? (
@@ -217,6 +228,24 @@ export default function OrderDetailScreen() {
           </Text>
         ) : null}
       </Card>
+
+      {/* v1.2 用餐信息：人数 / 开饭时间 / 口味忌口，一进详情页就先看到 */}
+      <Card padding={space.md} style={styles.metaCard}>
+        <Text style={styles.metaTitle}>这一餐的安排</Text>
+        <DiningMetaBar
+          dinersCount={order.dinersCount}
+          expectedServeTime={order.expectedServeTime}
+          tasteTags={order.tasteTags}
+        />
+        {!order.dinersCount && !order.expectedServeTime && (order.tasteTags ?? []).length === 0 ? (
+          <Text style={[typography.caption, styles.metaHint]}>
+            还没填用餐人数和开饭时间，点餐时顺手填一下大厨更好安排。
+          </Text>
+        ) : null}
+      </Card>
+
+      {/* v1.2 家人心愿菜：谁许了什么、大厨怎么回的 */}
+      <OrderWishes wishes={order.wishRequests ?? []} />
 
       {grouped.map((group) => {
         const isMe = group.requesterId === userId;
@@ -369,6 +398,19 @@ export default function OrderDetailScreen() {
 const styles = StyleSheet.create({
   progressCard: {
     gap: space.xs,
+  },
+  metaCard: {
+    gap: 6,
+  },
+  metaTitle: {
+    fontFamily: fonts.brand,
+    fontSize: 15,
+    lineHeight: 21,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  metaHint: {
+    color: colors.inkMuted,
   },
   progressTrack: {
     flexDirection: 'row',

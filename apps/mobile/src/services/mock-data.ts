@@ -11,6 +11,7 @@ import type {
   AuthFamilySummary,
   AuthSessionResponse,
   BlindboxPreference,
+  BlindboxPreset,
   CookingReviewItem,
   DishDetail,
   DishIngredient,
@@ -21,12 +22,17 @@ import type {
   MealType,
   MealOrder,
   OrderItem,
+  OrderWish,
   ShoppingListResponse,
   ShoppingListItem,
   TokenPair,
   UserProfile,
 } from '@eatzy/shared';
-import { MEAL_TYPE_LABELS, ORDER_STATUS_LABELS } from '@eatzy/shared';
+import {
+  BLINDBOX_PRESET_LABELS,
+  MEAL_TYPE_LABELS,
+  ORDER_STATUS_LABELS,
+} from '@eatzy/shared';
 
 import { buildShoppingList } from './shopping-list';
 
@@ -592,6 +598,23 @@ function orderItem(params: {
   };
 }
 
+/**
+ * 演示用的临时心愿菜：李慧希望今晚能喝到热汤。
+ * 放在 OPEN 订单上，这样食客扫码进点餐页、大厨进厨房看板都能第一眼看到「心愿菜」区块。
+ */
+const ORDER_OPEN_WISH: OrderWish = {
+  id: '88888888-8888-4888-8888-000000000001',
+  requesterId: DINER_WIFE_ID,
+  requesterName: '李慧',
+  dishName: '玉米排骨汤',
+  remark: '晚上降温想喝热汤',
+  status: 'PENDING',
+  replyNote: null,
+  repliedBy: null,
+  repliedAt: null,
+  createdAt: iso(23, 17, 52),
+};
+
 export function createMockOrders(): MealOrder[] {
   const openItems: OrderItem[] = [
     orderItem({
@@ -718,6 +741,11 @@ export function createMockOrders(): MealOrder[] {
       mealType: 'DINNER',
       status: 'OPEN',
       note: '我 7 点到家，早点开火',
+      // v1.2 用餐元数据：让「扫码进来看一眼」就能看到人数 / 开饭时间 / 口味标签的完整效果
+      dinersCount: 3,
+      expectedServeTime: '18:30',
+      tasteTags: ['少辣', '不要香菜'],
+      wishRequests: [ORDER_OPEN_WISH],
       chefUserId: CHEF_ID,
       chefNickname: '王建国',
       lockedBy: null,
@@ -740,6 +768,11 @@ export function createMockOrders(): MealOrder[] {
       mealType: 'LUNCH',
       status: 'APPROVED',
       note: '中午简单吃，鲈鱼是给小宝补的',
+      // 已开火的历史餐次同样补上用餐元数据，方便详情页 / 厨房卡片统一渲染（不必判空）
+      dinersCount: 3,
+      expectedServeTime: '12:00',
+      tasteTags: ['清淡'],
+      wishRequests: [],
       chefUserId: CHEF_ID,
       chefNickname: '王建国',
       lockedBy: CHEF_ID,
@@ -827,77 +860,175 @@ export const MOCK_INVITE = {
 export interface BlindboxPlan {
   dishIds: string[];
   dishNames: string[];
-  /** 「3 个人 · 2 荤 1 素 1 汤」这类说明 */
+  /** 「三菜一汤 · 2荤 1素 1汤」这类说明（按实际摇出的配比如实展示） */
   summary: string;
+  /** 本次实际生效的套餐档位（AUTO 会按人数解析成具体档位） */
+  preset: BlindboxPreset;
+}
+
+/** 套餐档位 → 各分类目标数量 */
+const PRESET_TARGETS: Record<
+  Exclude<BlindboxPreset, 'AUTO'>,
+  { meat: number; vegetable: number; soup: number }
+> = {
+  TWO_ONE: { meat: 1, vegetable: 1, soup: 1 },
+  THREE_ONE: { meat: 2, vegetable: 1, soup: 1 },
+  FOUR_ONE: { meat: 2, vegetable: 2, soup: 1 },
+};
+
+/**
+ * 「按人数配」：1-2 人两菜一汤，3 人三菜一汤，4 人及以上四菜一汤。
+ * 单独抽出来，BlindboxModal 也要用它把 AUTO 显示成具体档位。
+ */
+export function resolveBlindboxPreset(
+  preset: BlindboxPreset,
+  headcount: number,
+): Exclude<BlindboxPreset, 'AUTO'> {
+  if (preset !== 'AUTO') {
+    return preset;
+  }
+  if (headcount <= 2) {
+    return 'TWO_ONE';
+  }
+  return headcount >= 4 ? 'FOUR_ONE' : 'THREE_ONE';
+}
+
+/** 用 seed 做确定性洗牌：同一次「摇」内各分类顺序一致，换 seed 就换一批牌 */
+function seededShuffle<T>(items: T[], seed: number): T[] {
+  const arr = [...items];
+  let state = Math.floor(Math.abs(seed) * 2 ** 31) >>> 0 || 1;
+  const next = () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 2 ** 32;
+  };
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(next() * (i + 1));
+    const a = arr[i] as T;
+    const b = arr[j] as T;
+    arr[i] = b;
+    arr[j] = a;
+  }
+  return arr;
 }
 
 /**
- * 盲盒（P10-2）：只从「拿手菜」里摇，按人数与荤素偏好配 2-4 道。
- * 纯函数，方便 Wave 3 直接接「换一批」按钮。
+ * 盲盒（P10-2）：只从「拿手菜」里摇。
+ *
+ * v1.2 升级为「几菜一汤」套餐一键摇：
+ *  - 按套餐配比从 MEAT / VEGETABLE / SOUP 分类里优先挑；
+ *  - `excludeDishIds`（家人已点的菜）优先避开，防撞菜；
+ *  - 某分类菜不足（没录汤 / 只有 3 道菜）时从其余拿手菜补足，
+ *    并在 summary 里如实写清实际配比，绝不出错、不空盘。
  */
 export function rollBlindbox(
   dishes: DishSummary[],
   headcount: number,
   preference: BlindboxPreference,
   seed = Math.random(),
+  options: { preset?: BlindboxPreset; excludeDishIds?: string[] } = {},
 ): BlindboxPlan {
   const cookable = dishes.filter((dish) => dish.status === 'CAN_COOK');
-  const meatPool = cookable.filter((dish) => dish.category === 'MEAT');
-  const vegPool = cookable.filter((dish) => dish.category === 'VEGETABLE');
-  const soupPool = cookable.filter((dish) => dish.category === 'SOUP');
-  const staplePool = cookable.filter((dish) => dish.category === 'STAPLE');
+  const excluded = new Set(options.excludeDishIds ?? []);
+  const resolved = resolveBlindboxPreset(options.preset ?? 'AUTO', headcount);
+  const target = PRESET_TARGETS[resolved];
 
-  const pick = (pool: DishSummary[], count: number): DishSummary[] => {
-    if (pool.length === 0 || count <= 0) {
-      return [];
-    }
-    // 用 seed 做确定性起点，避免每帧重排导致的抖动
-    const start = Math.floor(seed * pool.length) % pool.length;
-    const picked: DishSummary[] = [];
-    for (let i = 0; i < count && i < pool.length; i += 1) {
-      const dish = pool[(start + i) % pool.length];
-      if (dish && !picked.includes(dish)) {
-        picked.push(dish);
-      }
-    }
-    return picked;
+  // 口味微调：多肉多要一道荤、清爽少要一道荤（至少 1 道，不然就不成席了）
+  let meatTarget = target.meat;
+  if (preference === 'MEAT_HEAVY') {
+    meatTarget += 1;
+  } else if (preference === 'LIGHT') {
+    meatTarget = Math.max(1, meatTarget - 1);
+  }
+  const desiredTotal = meatTarget + target.vegetable + target.soup;
+
+  // 未点过的菜排在前面：这是「防撞菜」的实现方式——不硬排除，只是优先级更低
+  const byCategory = (category: DishSummary['category']): DishSummary[] => {
+    const pool = cookable.filter((dish) => dish.category === category);
+    const fresh = seededShuffle(
+      pool.filter((dish) => !excluded.has(dish.id)),
+      seed,
+    );
+    const used = seededShuffle(
+      pool.filter((dish) => excluded.has(dish.id)),
+      seed,
+    );
+    return [...fresh, ...used];
   };
 
-  const meatCount = preference === 'MEAT_HEAVY' ? 2 : preference === 'LIGHT' ? 1 : 2;
-  const vegCount = preference === 'MEAT_HEAVY' ? 1 : 2;
-  const soupCount = headcount >= 3 ? 1 : 0;
-  const stapleCount = headcount >= 4 ? 1 : 0;
+  const chosen: DishSummary[] = [];
+  const chosenIds = new Set<string>();
 
-  const chosen = [
-    ...pick(meatPool, meatCount),
-    ...pick(vegPool, vegCount),
-    ...pick(soupPool, soupCount),
-    ...pick(staplePool, stapleCount),
-  ].slice(0, 4);
+  const take = (pool: DishSummary[], count: number) => {
+    for (const dish of pool) {
+      if (count <= 0) {
+        return;
+      }
+      if (chosenIds.has(dish.id)) {
+        continue;
+      }
+      chosen.push(dish);
+      chosenIds.add(dish.id);
+      count -= 1;
+    }
+  };
 
-  const veggieTotal = chosen.filter((dish) => dish.category === 'VEGETABLE').length;
+  take(byCategory('MEAT'), meatTarget);
+  take(byCategory('VEGETABLE'), target.vegetable);
+  take(byCategory('SOUP'), target.soup);
+
+  // 优雅降级：某个分类不够（例如大厨没录汤）就从其余拿手菜里补，
+  // 优先补未点过的，避免摇出来一桌全是家人已经点过的菜。
+  if (chosen.length < Math.min(desiredTotal, cookable.length)) {
+    const rest = [
+      ...seededShuffle(
+        cookable.filter((dish) => !excluded.has(dish.id)),
+        seed,
+      ),
+      ...seededShuffle(
+        cookable.filter((dish) => excluded.has(dish.id)),
+        seed,
+      ),
+    ];
+    take(rest, Math.min(desiredTotal, cookable.length) - chosen.length);
+  }
+
   const meatTotal = chosen.filter((dish) => dish.category === 'MEAT').length;
+  const vegTotal = chosen.filter((dish) => dish.category === 'VEGETABLE').length;
   const soupTotal = chosen.filter((dish) => dish.category === 'SOUP').length;
 
-  const parts = [`${headcount} 个人`];
+  const parts: string[] = [];
   if (meatTotal > 0) {
-    parts.push(`${meatTotal} 荤`);
+    parts.push(`${meatTotal}荤`);
   }
-  if (veggieTotal > 0) {
-    parts.push(`${veggieTotal} 素`);
+  if (vegTotal > 0) {
+    parts.push(`${vegTotal}素`);
   }
   if (soupTotal > 0) {
-    parts.push(`${soupTotal} 汤`);
+    parts.push(`${soupTotal}汤`);
   }
+  // 荤素汤之外还有主食/甜品/其他：别让配比说明与实际道数对不上
+  const otherTotal = chosen.length - meatTotal - vegTotal - soupTotal;
+  if (otherTotal > 0) {
+    parts.push(`${otherTotal}道其他`);
+  }
+
+  const presetLabel = BLINDBOX_PRESET_LABELS[resolved];
+  const short =
+    soupTotal < target.soup ||
+    meatTotal < meatTarget ||
+    vegTotal < target.vegetable ||
+    chosen.length < desiredTotal;
 
   return {
     dishIds: chosen.map((dish) => dish.id),
     dishNames: chosen.map((dish) => dish.name),
-    summary: parts.join(' · '),
+    preset: resolved,
+    summary: short
+      ? `${presetLabel} · 当前大厨有 ${cookable.length} 道拿手菜，已配齐 ${parts.join(' ')}`
+      : `${presetLabel} · ${parts.join(' ')}`,
   };
 }
 
-/** 菜库空态下要看得懂的一句话（供 P10 / P30 复用） */
 export const MOCK_COPY = {
   emptyMenuTitle: '大厨还没上传菜单',
   emptyMenuBody: '催一催 TA，把拿手菜放进来，今晚就不用再问了。',

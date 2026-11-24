@@ -24,6 +24,8 @@ export const REALTIME_EVENTS: WsEventName[] = [
   WS_EVENTS.ORDER_COMPLETED,
   // v1.1：交接与取消订单必须同步监听，否则 socket 收到了也不会派发给 store
   WS_EVENTS.ORDER_CANCELLED,
+  // v1.2：大厨回复临时心愿菜（记下了 / 下次吧），食客侧要实时收到
+  WS_EVENTS.ORDER_WISH_REPLIED,
   WS_EVENTS.SHOPPING_ITEM_BOUGHT,
   WS_EVENTS.DISH_CREATED,
   WS_EVENTS.DISH_UPDATED,
