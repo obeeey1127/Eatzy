@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { ReviewRating } from '@eatzy/shared';
 import {
   UniqueConstraintError,
   UniqueSlotConflictError,
@@ -851,7 +852,52 @@ export function createInMemoryRepositories(
         };
       });
     },
+    async listForOrders(familyId, orderIds) {
+      if (orderIds.length === 0) return [];
+      const wanted = new Set(orderIds);
+      return state.cookingReviews
+        .filter((r) => r.familyId === familyId && r.orderId && wanted.has(r.orderId))
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .map((review) => {
+          const user = state.users.find((u) => u.id === review.authorId);
+          const member = state.familyMembers.find(
+            (m) =>
+              m.familyId === familyId &&
+              m.userId === review.authorId &&
+              m.status === 'active',
+          );
+          return {
+            review: clone(review),
+            authorName:
+              user && user.status === 'active' ? user.nickname : '已注销用户',
+            ...(member ? { authorRole: member.role } : {}),
+          };
+        });
+    },
+    async hasRating(input) {
+      return state.cookingReviews.some(
+        (r) =>
+          r.orderId === input.orderId &&
+          r.dishId === input.dishId &&
+          r.authorId === input.authorId &&
+          r.rating !== null,
+      );
+    },
     async create(input) {
+      const rating = input.rating ?? null;
+      // 模拟部分唯一索引 uq_order_dish_author_rating。
+      if (
+        rating !== null &&
+        state.cookingReviews.some(
+          (r) =>
+            r.orderId === input.orderId &&
+            r.dishId === input.dishId &&
+            r.authorId === input.authorId &&
+            r.rating !== null,
+        )
+      ) {
+        throw new UniqueConstraintError('uq_order_dish_author_rating');
+      }
       const row: CookingReviewRecord = {
         id: randomUUID(),
         familyId: input.familyId,
@@ -861,6 +907,8 @@ export function createInMemoryRepositories(
         reaction: input.reaction ?? 'NOTE',
         quickTags: [...(input.quickTags ?? [])],
         content: input.content,
+        rating,
+        isAutoDefault: input.isAutoDefault ?? false,
         createdAt: now(),
       };
       state.cookingReviews.push(row);
@@ -869,16 +917,37 @@ export function createInMemoryRepositories(
     async countLikesByDishIds(familyId, dishIds) {
       const result = new Map<string, number>();
       if (dishIds.length === 0) return result;
+
+      const wanted = new Set(dishIds);
+      for (const review of state.cookingReviews) {
+        if (review.familyId !== familyId || !wanted.has(review.dishId)) {
+          continue;
+        }
+        // v1.5：三档评价以 EXCELLENT 计赞（rating 优先于 reaction）。
+        const liked =
+          review.rating !== null
+            ? review.rating === 'EXCELLENT'
+            : review.reaction === 'LIKE';
+        if (!liked) continue;
+        result.set(review.dishId, (result.get(review.dishId) ?? 0) + 1);
+      }
+      return result;
+    },
+    async countRatingsByDishIds(familyId, dishIds) {
+      const result = new Map<string, Map<ReviewRating, number>>();
+      if (dishIds.length === 0) return result;
       const wanted = new Set(dishIds);
       for (const review of state.cookingReviews) {
         if (
           review.familyId !== familyId ||
-          review.reaction !== 'LIKE' ||
+          review.rating === null ||
           !wanted.has(review.dishId)
         ) {
           continue;
         }
-        result.set(review.dishId, (result.get(review.dishId) ?? 0) + 1);
+        const bucket = result.get(review.dishId) ?? new Map();
+        bucket.set(review.rating, (bucket.get(review.rating) ?? 0) + 1);
+        result.set(review.dishId, bucket);
       }
       return result;
     },
@@ -912,17 +981,51 @@ export function createInMemoryRepositories(
       return row ? clone(row) : null;
     },
     async list(familyId, filters) {
-      return state.mealOrders
-        .filter(
-          (o) =>
+      const inWindow = (o: MealOrderRecord): boolean => {
+        // 日期窗口：精确 date 优先，否则 fromDate/toDate 闭区间。
+        if (filters.date !== undefined && o.mealDate !== filters.date) {
+          return false;
+        }
+        if (filters.date === undefined) {
+          if (filters.fromDate !== undefined && o.mealDate < filters.fromDate) {
+            return false;
+          }
+          if (filters.toDate !== undefined && o.mealDate > filters.toDate) {
+            return false;
+          }
+        }
+        if (filters.mealType !== undefined && o.mealType !== filters.mealType) {
+          return false;
+        }
+        if (filters.status !== undefined && o.status !== filters.status) {
+          return false;
+        }
+        return true;
+      };
+      const matched = state.mealOrders.filter(
+        (o) => o.familyId === familyId && inWindow(o),
+      );
+      const picked = new Map<string, MealOrderRecord>(
+        matched.map((o) => [o.id, o]),
+      );
+      // includeActive：日期窗口之外再并入本家庭未完结单（按 orderId 去重）。
+      if (filters.includeActive) {
+        for (const o of state.mealOrders) {
+          if (
             o.familyId === familyId &&
-            (filters.date === undefined || o.mealDate === filters.date) &&
-            (filters.mealType === undefined ||
-              o.mealType === filters.mealType),
-        )
+            (o.status === 'OPEN' ||
+              o.status === 'LOCKED' ||
+              o.status === 'APPROVED')
+          ) {
+            picked.set(o.id, o);
+          }
+        }
+      }
+      return [...picked.values()]
         .sort((a, b) =>
           a.mealDate === b.mealDate
-            ? a.createdAt.getTime() - b.createdAt.getTime()
+            ? b.updatedAt.getTime() - a.updatedAt.getTime() ||
+              b.createdAt.getTime() - a.createdAt.getTime()
             : b.mealDate.localeCompare(a.mealDate),
         )
         .map(clone);
@@ -1032,6 +1135,21 @@ export function createInMemoryRepositories(
     async listForOrder(orderId) {
       return state.orderItems
         .filter((i) => i.orderId === orderId)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .map((i) => {
+          const user = state.users.find((u) => u.id === i.requesterId);
+          return {
+            ...clone(i),
+            requesterName:
+              user && user.status === 'active' ? user.nickname : '已注销用户',
+          };
+        });
+    },
+    async listForOrders(orderIds) {
+      if (orderIds.length === 0) return [];
+      const wanted = new Set(orderIds);
+      return state.orderItems
+        .filter((i) => wanted.has(i.orderId))
         .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
         .map((i) => {
           const user = state.users.find((u) => u.id === i.requesterId);

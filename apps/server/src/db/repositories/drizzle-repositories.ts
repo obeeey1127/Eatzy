@@ -4,6 +4,7 @@ import {
   count,
   desc,
   eq,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -12,7 +13,7 @@ import {
   sql,
 } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import type { OrderWish } from '@eatzy/shared';
+import type { OrderWish, ReviewRating } from '@eatzy/shared';
 import * as schema from '../schema';
 import {
   chefHandoverRequests,
@@ -207,7 +208,32 @@ function toReviewRecord(
     reaction: row.reaction === 'LIKE' ? 'LIKE' : 'NOTE',
     quickTags: toStringArray(row.quickTags),
     content: row.content,
+    rating:
+      row.rating === 'EXCELLENT' ||
+      row.rating === 'GOOD' ||
+      row.rating === 'AVERAGE'
+        ? row.rating
+        : null,
+    isAutoDefault: row.isAutoDefault,
     createdAt: row.createdAt,
+  };
+}
+
+/** 评价行 + 作者名/角色（列表与详情共用，防 N+1）。 */
+function toReviewWithAuthor(r: {
+  review: typeof cookingReviews.$inferSelect;
+  nickname: string | null;
+  userStatus: string | null;
+  memberRole: 'CHEF' | 'DINER' | null;
+  memberStatus: string | null;
+}): CookingReviewWithAuthor {
+  return {
+    review: toReviewRecord(r.review),
+    authorName:
+      r.userStatus === 'active' ? (r.nickname ?? '已注销用户') : '已注销用户',
+    ...(r.memberStatus === 'active' && r.memberRole
+      ? { authorRole: r.memberRole }
+      : {}),
   };
 }
 
@@ -1283,34 +1309,77 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         )
         .orderBy(desc(cookingReviews.createdAt));
       const rows = limit ? await query.limit(limit) : await query;
-      return rows.map<CookingReviewWithAuthor>((r) => ({
-        review: toReviewRecord(r.review),
-        authorName:
-          r.userStatus === 'active' ? (r.nickname ?? '已注销用户') : '已注销用户',
-        ...(r.memberStatus === 'active' && r.memberRole
-          ? { authorRole: r.memberRole }
-          : {}),
-      }));
+      return rows.map<CookingReviewWithAuthor>(toReviewWithAuthor);
+    },
+    async listForOrders(familyId, orderIds) {
+      if (orderIds.length === 0) return [];
+      const rows = await db
+        .select({
+          review: cookingReviews,
+          nickname: users.nickname,
+          userStatus: users.status,
+          memberRole: familyMembers.role,
+          memberStatus: familyMembers.status,
+        })
+        .from(cookingReviews)
+        .leftJoin(users, eq(cookingReviews.authorId, users.id))
+        .leftJoin(
+          familyMembers,
+          and(
+            eq(familyMembers.familyId, cookingReviews.familyId),
+            eq(familyMembers.userId, cookingReviews.authorId),
+          ),
+        )
+        .where(
+          and(
+            eq(cookingReviews.familyId, familyId),
+            inArray(cookingReviews.orderId, orderIds),
+          ),
+        )
+        .orderBy(asc(cookingReviews.createdAt));
+      return rows.map<CookingReviewWithAuthor>(toReviewWithAuthor);
+    },
+    async hasRating(input) {
+      const [row] = await db
+        .select({ id: cookingReviews.id })
+        .from(cookingReviews)
+        .where(
+          and(
+            eq(cookingReviews.orderId, input.orderId),
+            eq(cookingReviews.dishId, input.dishId),
+            eq(cookingReviews.authorId, input.authorId),
+            isNotNull(cookingReviews.rating),
+          ),
+        )
+        .limit(1);
+      return Boolean(row);
     },
     async create(input) {
-      const [row] = await db
-        .insert(cookingReviews)
-        .values({
-          familyId: input.familyId,
-          dishId: input.dishId,
-          orderId: input.orderId,
-          authorId: input.authorId,
-          reaction: input.reaction ?? 'NOTE',
-          quickTags: input.quickTags ?? [],
-          content: input.content,
-        })
-        .returning();
-      if (!row) throw new Error('cooking_reviews.create 未返回行');
-      return toReviewRecord(row);
+      try {
+        const [row] = await db
+          .insert(cookingReviews)
+          .values({
+            familyId: input.familyId,
+            dishId: input.dishId,
+            orderId: input.orderId,
+            authorId: input.authorId,
+            reaction: input.reaction ?? 'NOTE',
+            quickTags: input.quickTags ?? [],
+            content: input.content,
+            rating: input.rating ?? null,
+            isAutoDefault: input.isAutoDefault ?? false,
+          })
+          .returning();
+        if (!row) throw new Error('cooking_reviews.create 未返回行');
+        return toReviewRecord(row);
+      } catch (err) {
+        throw mapUniqueViolation(err);
+      }
     },
     async countLikesByDishIds(familyId, dishIds) {
       const result = new Map<string, number>();
       if (dishIds.length === 0) return result;
+      // v1.5：三档评价以 EXCELLENT 计赞；rating IS NULL 的历史笔记仍按 LIKE 计。
       const rows = await db
         .select({
           dishId: cookingReviews.dishId,
@@ -1321,12 +1390,45 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           and(
             eq(cookingReviews.familyId, familyId),
             inArray(cookingReviews.dishId, dishIds),
-            eq(cookingReviews.reaction, 'LIKE'),
+            or(
+              eq(cookingReviews.rating, 'EXCELLENT'),
+              and(
+                isNull(cookingReviews.rating),
+                eq(cookingReviews.reaction, 'LIKE'),
+              ),
+            ),
           ),
         )
         .groupBy(cookingReviews.dishId);
       for (const row of rows) {
         result.set(row.dishId, Number(row.value));
+      }
+      return result;
+    },
+    async countRatingsByDishIds(familyId, dishIds) {
+      const result = new Map<string, Map<ReviewRating, number>>();
+      if (dishIds.length === 0) return result;
+      const rows = await db
+        .select({
+          dishId: cookingReviews.dishId,
+          rating: cookingReviews.rating,
+          value: count(),
+        })
+        .from(cookingReviews)
+        .where(
+          and(
+            eq(cookingReviews.familyId, familyId),
+            inArray(cookingReviews.dishId, dishIds),
+            isNotNull(cookingReviews.rating),
+          ),
+        )
+        .groupBy(cookingReviews.dishId, cookingReviews.rating);
+      for (const row of rows) {
+        const rating = row.rating as ReviewRating | null;
+        if (!rating) continue;
+        const bucket = result.get(row.dishId) ?? new Map<ReviewRating, number>();
+        bucket.set(rating, Number(row.value));
+        result.set(row.dishId, bucket);
       }
       return result;
     },
@@ -1374,16 +1476,56 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
     },
     async list(familyId, filters) {
       const conditions = [eq(mealOrders.familyId, familyId)];
-      if (filters.date) conditions.push(eq(mealOrders.mealDate, filters.date));
+      // 日期窗口：精确 date 优先，否则 fromDate/toDate 闭区间。
+      if (filters.date !== undefined) {
+        conditions.push(eq(mealOrders.mealDate, filters.date));
+      } else {
+        if (filters.fromDate !== undefined) {
+          conditions.push(gte(mealOrders.mealDate, filters.fromDate));
+        }
+        if (filters.toDate !== undefined) {
+          conditions.push(lte(mealOrders.mealDate, filters.toDate));
+        }
+      }
       if (filters.mealType) {
         conditions.push(eq(mealOrders.mealType, filters.mealType));
+      }
+      if (filters.status) {
+        conditions.push(eq(mealOrders.status, filters.status));
       }
       const rows = await db
         .select()
         .from(mealOrders)
         .where(and(...conditions))
-        .orderBy(desc(mealOrders.mealDate), asc(mealOrders.createdAt));
-      return rows.map(toMealOrderRecord);
+        .orderBy(desc(mealOrders.mealDate), desc(mealOrders.updatedAt));
+      const picked = new Map<string, MealOrderRecord>(
+        rows.map((row) => {
+          const record = toMealOrderRecord(row);
+          return [record.id, record];
+        }),
+      );
+      // includeActive：日期窗口之外再并入本家庭未完结单（按 orderId 去重）。
+      if (filters.includeActive) {
+        const active = await db
+          .select()
+          .from(mealOrders)
+          .where(
+            and(
+              eq(mealOrders.familyId, familyId),
+              inArray(mealOrders.status, ['OPEN', 'LOCKED', 'APPROVED']),
+            ),
+          );
+        for (const row of active) {
+          const record = toMealOrderRecord(row);
+          if (!picked.has(record.id)) picked.set(record.id, record);
+        }
+      }
+      return [...picked.values()].sort((a, b) =>
+        a.mealDate === b.mealDate
+          ? b.updatedAt.getTime() - a.updatedAt.getTime() ||
+            b.createdAt.getTime() - a.createdAt.getTime()
+          : b.mealDate.localeCompare(a.mealDate),
+      );
     },
     async create(input) {
       try {
@@ -1497,6 +1639,20 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         .from(orderItems)
         .leftJoin(users, eq(orderItems.requesterId, users.id))
         .where(eq(orderItems.orderId, orderId))
+        .orderBy(asc(orderItems.createdAt));
+      return rows.map<OrderItemWithRequester>((r) => ({
+        ...toOrderItemRecord(r.item),
+        requesterName:
+          r.status === 'active' ? (r.nickname ?? '已注销用户') : '已注销用户',
+      }));
+    },
+    async listForOrders(orderIds) {
+      if (orderIds.length === 0) return [];
+      const rows = await db
+        .select({ item: orderItems, nickname: users.nickname, status: users.status })
+        .from(orderItems)
+        .leftJoin(users, eq(orderItems.requesterId, users.id))
+        .where(inArray(orderItems.orderId, orderIds))
         .orderBy(asc(orderItems.createdAt));
       return rows.map<OrderItemWithRequester>((r) => ({
         ...toOrderItemRecord(r.item),
@@ -1807,6 +1963,8 @@ function mapUniqueViolation(err: unknown): unknown {
 export const ORDER_SLOT_CONSTRAINT = 'uq_order_slot_active';
 /** v1.4 `order_items` 单菜唯一索引（同一顿饭同一道菜非 REJECTED 最多 1 条）。 */
 export const ORDER_ACTIVE_DISH_CONSTRAINT = 'uq_order_active_dish';
+/** v1.5 `cooking_reviews` 三档评价唯一索引（同单同菜同作者最多 1 条）。 */
+export const REVIEW_RATING_CONSTRAINT = 'uq_order_dish_author_rating';
 
 /** 任意 PG 23505 唯一键冲突（含内存实现的同名错误）。 */
 export function isPgUniqueViolation(err: unknown): boolean {
@@ -1836,6 +1994,11 @@ export function isUniqueSlotConflict(err: unknown): boolean {
 /** 是否 `order_items.uq_order_active_dish` 撞菜冲突（v1.4 E4009）。 */
 export function isUniqueOrderDishConflict(err: unknown): boolean {
   return isUniqueViolationOf(err, ORDER_ACTIVE_DISH_CONSTRAINT);
+}
+
+/** 是否 `cooking_reviews.uq_order_dish_author_rating` 重复评价冲突（v1.5 E4010）。 */
+export function isUniqueReviewRatingConflict(err: unknown): boolean {
+  return isUniqueViolationOf(err, REVIEW_RATING_CONSTRAINT);
 }
 
 /** 判断某个唯一冲突是否来自指定约束名（Drizzle 实现带 constraint 字段）。 */

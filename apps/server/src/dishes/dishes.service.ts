@@ -7,8 +7,10 @@ import {
   type DishIngredient,
   type DishListQuery,
   type DishListResponse,
+  type DishRatingSummary,
   type DishReviewsResponse,
   type DishSummary,
+  type ReviewRating,
   type UpdateDishRequest,
 } from '@eatzy/shared';
 import { AppException } from '../common/app-exception';
@@ -71,16 +73,21 @@ export class DishesService {
       page: query.page,
       pageSize: query.pageSize,
     });
-    // 批量拿属主昵称（防 N+1）
-    const authorNames = await this.repos.dishes.listAuthorNames(familyId);
-    // v1.3：批量统计点赞数（防 N+1）
-    const likeCounts = await this.repos.cookingReviews.countLikesByDishIds(
-      familyId,
-      rows.map((d) => d.id),
-    );
+    const dishIds = rows.map((d) => d.id);
+    // 批量拿属主昵称、点赞数、三档评价分布（防 N+1）
+    const [authorNames, likeCounts, ratingMaps] = await Promise.all([
+      this.repos.dishes.listAuthorNames(familyId),
+      this.repos.cookingReviews.countLikesByDishIds(familyId, dishIds),
+      this.repos.cookingReviews.countRatingsByDishIds(familyId, dishIds),
+    ]);
     return {
       items: rows.map((d) =>
-        this.toSummary(d, authorNames, likeCounts.get(d.id) ?? 0),
+        this.toSummary(
+          d,
+          authorNames,
+          likeCounts.get(d.id) ?? 0,
+          toRatingSummary(ratingMaps.get(d.id)),
+        ),
       ),
       page: query.page,
       pageSize: query.pageSize,
@@ -127,18 +134,25 @@ export class DishesService {
   // ============ D3 详情 ============
   async detail(familyId: string, dishId: string): Promise<DishDetail> {
     const dish = await this.requireDish(familyId, dishId);
-    const [ingredients, reviews, authorNames, likeCounts] = await Promise.all([
-      this.repos.dishIngredients.listForDish(dishId),
-      this.repos.cookingReviews.listForDish(
-        familyId,
-        dishId,
-        RECENT_REVIEW_LIMIT,
-      ),
-      this.repos.dishes.listAuthorNames(familyId),
-      this.repos.cookingReviews.countLikesByDishIds(familyId, [dishId]),
-    ]);
+    const [ingredients, reviews, authorNames, likeCounts, ratingMaps] =
+      await Promise.all([
+        this.repos.dishIngredients.listForDish(dishId),
+        this.repos.cookingReviews.listForDish(
+          familyId,
+          dishId,
+          RECENT_REVIEW_LIMIT,
+        ),
+        this.repos.dishes.listAuthorNames(familyId),
+        this.repos.cookingReviews.countLikesByDishIds(familyId, [dishId]),
+        this.repos.cookingReviews.countRatingsByDishIds(familyId, [dishId]),
+      ]);
     return {
-      ...this.toSummary(dish, authorNames, likeCounts.get(dishId) ?? 0),
+      ...this.toSummary(
+        dish,
+        authorNames,
+        likeCounts.get(dishId) ?? 0,
+        toRatingSummary(ratingMaps.get(dishId)),
+      ),
       ingredients: ingredients.map(toIngredientDto),
       recentReviews: reviews.map((r) => this.toReviewDto(r)),
     };
@@ -271,6 +285,7 @@ export class DishesService {
     dish: DishRecord,
     authorNames?: Map<string, string>,
     likeCount = 0,
+    ratingSummary?: DishRatingSummary,
   ): DishSummary {
     return {
       id: dish.id,
@@ -285,6 +300,7 @@ export class DishesService {
       sourceType: dish.sourceType as DishSummary['sourceType'],
       successCookCount: dish.successCookCount,
       likeCount,
+      ...(ratingSummary ? { ratingSummary } : {}),
       createdBy: dish.createdBy,
       ...(authorNames
         ? { ownerNickname: authorNames.get(dish.createdBy) ?? null }
@@ -303,11 +319,28 @@ export class DishesService {
       authorName: row.authorName ?? '已注销用户',
       ...(row.authorRole ? { authorRole: row.authorRole } : {}),
       reaction: row.review.reaction,
+      ...(row.review.rating !== null ? { rating: row.review.rating } : {}),
       quickTags: row.review.quickTags,
       content: row.review.content,
+      isAutoDefault: row.review.isAutoDefault,
       createdAt: row.review.createdAt.toISOString(),
     };
   }
+}
+
+function toRatingSummary(
+  counts: Map<ReviewRating, number> | undefined,
+): DishRatingSummary | undefined {
+  if (!counts || counts.size === 0) return undefined;
+  const EXCELLENT = counts.get('EXCELLENT') ?? 0;
+  const GOOD = counts.get('GOOD') ?? 0;
+  const AVERAGE = counts.get('AVERAGE') ?? 0;
+  if (EXCELLENT + GOOD + AVERAGE === 0) return undefined;
+  return {
+    EXCELLENT,
+    GOOD,
+    AVERAGE,
+  };
 }
 
 export function toIngredientDto(row: DishIngredientRecord): DishIngredient {

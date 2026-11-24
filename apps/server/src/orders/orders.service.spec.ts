@@ -2227,4 +2227,315 @@ describe('OrdersService — v1.4 同餐单菜唯一', () => {
     const detail = await h.orders.detail(family.id, created.orderId);
     expect(detail.items).toHaveLength(1);
   });
+
+  // ============ v1.5：三档评价 / 15 天默认好评 / 完结推送 / 按日查询 / 餐次截止 ============
+  it('supports 3-tier dish ratings (EXCELLENT/GOOD/AVERAGE), blocks duplicate E4010, and computes ratingSummary', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const dish2 = await h.dishes.create({
+      familyId: family.id,
+      userId: chef.user.id,
+      userName: '大厨',
+      body: {
+        name: '青椒土豆丝',
+        category: 'VEGETABLE',
+        status: 'CAN_COOK',
+        ingredients: [],
+      },
+    });
+    const created = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: {
+        ...MEAL,
+        items: [
+          { dishId: dish.id, quantity: 1 },
+          { dishId: dish2.id, quantity: 1 },
+        ],
+      },
+    });
+    await h.orders.fastApprove({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+    });
+    await h.orders.complete({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+    });
+
+    // 优 / 良 两档评价
+    await h.orders.createReview({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      orderId: created.orderId,
+      body: { dishId: dish.id, rating: 'EXCELLENT', quickTags: ['下饭'] },
+    });
+    await h.orders.createReview({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      orderId: created.orderId,
+      body: { dishId: dish2.id, rating: 'GOOD', content: '火候刚刚好' },
+    });
+
+    // 同单同菜同食客重复评价 → E4010
+    await expectAppError(
+      () =>
+        h.orders.createReview({
+          familyId: family.id,
+          userId: diner.user.id,
+          userName: '食客',
+          orderId: created.orderId,
+          body: { dishId: dish.id, rating: 'AVERAGE', content: '改评' },
+        }),
+      ERROR_CODES.ORDER_ITEM_ALREADY_RATED,
+    );
+
+    const detail = await h.orders.detail(family.id, created.orderId);
+    expect(detail.reviews).toHaveLength(2);
+    expect(detail.reviews.find((r) => r.dishId === dish.id)?.rating).toBe('EXCELLENT');
+    expect(detail.reviews.find((r) => r.dishId === dish2.id)?.rating).toBe('GOOD');
+
+    const dishDetail = await h.dishes.detail(family.id, dish.id);
+    expect(dishDetail.ratingSummary).toEqual({ EXCELLENT: 1, GOOD: 0, AVERAGE: 0 });
+    expect(dishDetail.likeCount).toBe(1);
+    const dish2Detail = await h.dishes.detail(family.id, dish2.id);
+    expect(dish2Detail.ratingSummary).toEqual({ EXCELLENT: 0, GOOD: 1, AVERAGE: 0 });
+    expect(dish2Detail.likeCount).toBe(0);
+  });
+
+  it('auto-fills EXCELLENT default reviews after 15 days idempotently without overwriting existing ratings', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const dish2 = await h.dishes.create({
+      familyId: family.id,
+      userId: chef.user.id,
+      userName: '大厨',
+      body: {
+        name: '清炒西兰花',
+        category: 'VEGETABLE',
+        status: 'CAN_COOK',
+        ingredients: [],
+      },
+    });
+    const created = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: {
+        ...MEAL,
+        items: [
+          { dishId: dish.id, quantity: 1 },
+          { dishId: dish2.id, quantity: 1 },
+        ],
+      },
+    });
+    await h.orders.fastApprove({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+    });
+    await h.orders.complete({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+    });
+    // 食客先给 dish2 评了「良」，dish1 一直不评
+    await h.orders.createReview({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      orderId: created.orderId,
+      body: { dishId: dish2.id, rating: 'GOOD', content: '挺清爽' },
+    });
+
+    // 14 天尚未到期 → 不自动补评
+    h.clock.advanceMs(14 * 24 * 60 * 60 * 1000);
+    const before = await h.orders.detail(family.id, created.orderId);
+    expect(before.reviews).toHaveLength(1);
+
+    // 满 15 天 → 自动为未评的 dish1 补默认好评，不覆盖 dish2
+    h.clock.advanceMs(24 * 60 * 60 * 1000);
+    const after = await h.orders.detail(family.id, created.orderId);
+    expect(after.reviews).toHaveLength(2);
+    const autoReview = after.reviews.find((r) => r.dishId === dish.id)!;
+    expect(autoReview.rating).toBe('EXCELLENT');
+    expect(autoReview.isAutoDefault).toBe(true);
+    expect(autoReview.content).toBe('15天未评价，系统默认好评');
+
+    // 再次扫描幂等：不再新增
+    const swept = await h.orders.sweepAutoDefaultReviews(family.id);
+    expect(swept).toBe(0);
+    const again = await h.orders.detail(family.id, created.orderId);
+    expect(again.reviews).toHaveLength(2);
+  });
+
+  it('emits enriched order.completed WS payload and fires order.completed push on O10 complete', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const { orders, messages } = withRecordingPush(h);
+    const created = await orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    await orders.fastApprove({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+    });
+    await orders.complete({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+    });
+
+    const pushMsg = messages.find((m) => m.event === 'order.completed');
+    expect(pushMsg).toBeDefined();
+    expect(pushMsg!.title).toContain('开饭啦');
+    expect(pushMsg!.body).toContain(MEAL.mealDate);
+    expect(pushMsg!.body).toContain('晚餐');
+  });
+
+  it('defaults O1 list to today (Asia/Shanghai) and supports date range + includeActive', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    // 设为上海时间 2026-11-23 09:00（UTC 01:00）
+    h.clock.set(new Date('2026-11-23T01:00:00.000Z'));
+
+    const todayOrder = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: {
+        mealDate: '2026-11-23',
+        mealType: 'DINNER',
+        items: [{ dishId: dish.id, quantity: 1 }],
+      },
+    });
+    const tomorrowOrder = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: {
+        mealDate: '2026-11-24',
+        mealType: 'LUNCH',
+        items: [{ dishId: dish.id, quantity: 1 }],
+      },
+    });
+    // 把今日晚餐完结，只留明日午餐活跃
+    await h.orders.fastApprove({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: todayOrder.orderId,
+    });
+    await h.orders.complete({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: todayOrder.orderId,
+    });
+
+    // 无参默认只查当天
+    const defaultList = await h.orders.list(family.id, {});
+    expect(defaultList.orders.map((o) => o.id)).toEqual([todayOrder.orderId]);
+
+    // includeActive=true 并入明日活跃单
+    const withActive = await h.orders.list(family.id, { includeActive: true });
+    expect(withActive.orders.map((o) => o.id).sort()).toEqual(
+      [todayOrder.orderId, tomorrowOrder.orderId].sort(),
+    );
+
+    // 区间查询 + status 过滤
+    const rangeCompleted = await h.orders.list(family.id, {
+      fromDate: '2026-11-22',
+      toDate: '2026-11-24',
+      status: 'COMPLETED',
+    });
+    expect(rangeCompleted.orders.map((o) => o.id)).toEqual([todayOrder.orderId]);
+  });
+
+  it('rejects creating/appending orders after meal cutoff time, on past dates, or when COMPLETED (E4001)', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    // 设为上海时间 2026-11-23 21:35（晚餐 21:30 已截止，早餐 10:30 / 午餐 14:30 已截止）
+    h.clock.set(new Date('2026-11-23T13:35:00.000Z'));
+
+    // 过去日期 → E4001
+    await expectAppError(
+      () =>
+        h.orders.createOrAppend({
+          familyId: family.id,
+          userId: diner.user.id,
+          userName: '食客',
+          body: {
+            mealDate: '2026-11-22',
+            mealType: 'DINNER',
+            items: [{ dishId: dish.id, quantity: 1 }],
+          },
+        }),
+      ERROR_CODES.ORDER_SLOT_CLOSED,
+    );
+
+    // 当天晚餐已过 21:30 → E4001
+    await expectAppError(
+      () =>
+        h.orders.createOrAppend({
+          familyId: family.id,
+          userId: diner.user.id,
+          userName: '食客',
+          body: {
+            mealDate: '2026-11-23',
+            mealType: 'DINNER',
+            items: [{ dishId: dish.id, quantity: 1 }],
+          },
+        }),
+      ERROR_CODES.ORDER_SLOT_CLOSED,
+    );
+
+    // 明天午餐允许创建；完结后再加菜 → E4001
+    const created = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: {
+        mealDate: '2026-11-24',
+        mealType: 'LUNCH',
+        items: [{ dishId: dish.id, quantity: 1 }],
+      },
+    });
+    await h.orders.fastApprove({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+    });
+    await h.orders.complete({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+    });
+    await expectAppError(
+      () =>
+        h.orders.createOrAppend({
+          familyId: family.id,
+          userId: diner.user.id,
+          userName: '食客',
+          body: {
+            mealDate: '2026-11-24',
+            mealType: 'LUNCH',
+            items: [{ dishId: dish.id, quantity: 1 }],
+          },
+        }),
+      ERROR_CODES.ORDER_SLOT_CLOSED,
+    );
+  });
 });

@@ -6,6 +6,7 @@ export type PushEvent =
   | 'order.approved'
   | 'order.item.decided'
   | 'order.cancelled'
+  | 'order.completed'
   | 'order.wish.replied'
   | 'order.review.added'
   | 'chef.handover.changed';

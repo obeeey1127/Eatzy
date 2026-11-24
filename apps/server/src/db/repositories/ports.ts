@@ -12,6 +12,7 @@ import type {
   OrderStatus,
   OrderWish,
   PushProvider,
+  ReviewRating,
   ReviewReaction,
   UnitGroup,
   UserStatus,
@@ -178,6 +179,10 @@ export interface CookingReviewRecord {
   /** v1.3：快捷反馈标签（去重保序）。 */
   quickTags: string[];
   content: string;
+  /** v1.5：食客三档餐品评价；NULL = 大厨私房复盘笔记（未打分）。 */
+  rating: ReviewRating | null;
+  /** v1.5：15 天未评价由系统补写的默认好评。 */
+  isAutoDefault: boolean;
   createdAt: Date;
 }
 
@@ -244,6 +249,8 @@ export interface MealOrderDetail {
   lockedByName: string | null;
   chefNickname: string | null;
   items: OrderItemWithRequester[];
+  /** v1.5：本单已提交的评价（含 15 天自动默认好评）。 */
+  reviews?: CookingReviewWithAuthor[];
 }
 
 /** 厨师交接申请记录。 */
@@ -572,6 +579,23 @@ export interface CookingReviewRepository {
     dishId: string,
     limit?: number,
   ): Promise<CookingReviewWithAuthor[]>;
+  /**
+   * v1.5：批量查若干订单的全部评价（含 15 天自动默认好评）。
+   * 用于 O1/O3 一次性给每个订单挂 `reviews`，避免 N+1。
+   */
+  listForOrders(
+    familyId: string,
+    orderIds: string[],
+  ): Promise<CookingReviewWithAuthor[]>;
+  /**
+   * v1.5：该 (orderId, dishId, authorId) 是否已提交过三档评价（rating <> NULL）。
+   * 重复评价判定与自动默认好评的幂等补写共用。
+   */
+  hasRating(input: {
+    orderId: string;
+    dishId: string;
+    authorId: string;
+  }): Promise<boolean>;
   create(input: {
     familyId: string;
     dishId: string;
@@ -581,12 +605,41 @@ export interface CookingReviewRepository {
     /** v1.3：缺省视为 NOTE。 */
     reaction?: ReviewReaction;
     quickTags?: string[];
+    /** v1.5：食客三档评价；缺省 NULL（大厨复盘笔记）。 */
+    rating?: ReviewRating | null;
+    /** v1.5：系统自动默认好评标记。 */
+    isAutoDefault?: boolean;
   }): Promise<CookingReviewRecord>;
   /** v1.3：批量统计若干菜品的 LIKE 条数（key = dishId）。 */
   countLikesByDishIds(
     familyId: string,
     dishIds: string[],
   ): Promise<Map<string, number>>;
+  /**
+   * v1.5：批量统计若干菜品的三档评价分布（key = dishId）。
+   * 仅统计 `rating <> NULL` 的行，`ratingSummary.ratingCount` 为其总和。
+   */
+  countRatingsByDishIds(
+    familyId: string,
+    dishIds: string[],
+  ): Promise<Map<string, Map<ReviewRating, number>>>;
+}
+
+/** O1 列表筛选：日期窗口 + 餐次 + 状态 + 未完结单一并带出。 */
+export interface MealOrderListFilters {
+  /** 精确日期（YYYY-MM-DD）。 */
+  date?: string;
+  /** 日期区间下界（含）。 */
+  fromDate?: string;
+  /** 日期区间上界（含）。 */
+  toDate?: string;
+  mealType?: MealType;
+  status?: OrderStatus;
+  /**
+   * 为 true 时在日期窗口结果之外，额外并入该家庭的未完结单
+   * （OPEN | LOCKED | APPROVED），按 orderId 去重。
+   */
+  includeActive?: boolean;
 }
 
 export interface MealOrderRepository {
@@ -608,7 +661,7 @@ export interface MealOrderRepository {
   ): Promise<MealOrderRecord | null>;
   list(
     familyId: string,
-    filters: { date?: string; mealType?: MealType },
+    filters: MealOrderListFilters,
   ): Promise<MealOrderRecord[]>;
   create(input: {
     familyId: string;
@@ -671,6 +724,8 @@ export interface MealOrderRepository {
 
 export interface OrderItemRepository {
   listForOrder(orderId: string): Promise<OrderItemWithRequester[]>;
+  /** v1.5：批量取若干订单的明细（自动默认好评扫描、列表装配防 N+1）。 */
+  listForOrders(orderIds: string[]): Promise<OrderItemWithRequester[]>;
   findByIdInFamily(
     familyId: string,
     itemId: string,

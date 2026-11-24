@@ -1,8 +1,11 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import {
+  AUTO_REVIEW_DAYS,
   ERROR_CODES,
+  MEAL_CUTOFF_TIMES,
   MEAL_TYPE_LABELS,
+  REVIEW_RATING_LABELS,
   type AddManualShoppingItemRequest,
   type ApproveOrderResponse,
   type CreateCookingReviewRequest,
@@ -10,6 +13,7 @@ import {
   type CreateOrAppendOrderResponse,
   type FastApproveOrderResponse,
   type MealOrder,
+  type OrderDishReview,
   type OrderItem,
   type OrderItemAdjustment,
   type OrderItemDecisionRequest,
@@ -18,6 +22,7 @@ import {
   type OrderWish,
   type OrderWishInput,
   type ReplyOrderWishRequest,
+  type ReviewRating,
   type ShoppingListGroup,
   type ShoppingListItem,
   type ShoppingListResponse,
@@ -25,9 +30,13 @@ import {
 } from '@eatzy/shared';
 import { AppException } from '../common/app-exception';
 import { CLOCK, type Clock } from '../common/clock';
+import { parseHhMm, toShanghaiSnapshot } from '../common/shanghai-time';
 import {
   REPOSITORIES,
+  type CookingReviewRecord,
+  type CookingReviewWithAuthor,
   type MealOrderDetail,
+  type MealOrderListFilters,
   type MealOrderRecord,
   type OrderItemRecord,
   type Repositories,
@@ -35,6 +44,7 @@ import {
 } from '../db/repositories/ports';
 import {
   isUniqueOrderDishConflict,
+  isUniqueReviewRatingConflict,
   isUniqueSlotConflict,
 } from '../db/repositories/drizzle-repositories';
 import {
@@ -57,6 +67,8 @@ const WISH_LIMIT_PER_ORDER = 20;
 const QUICK_TAGS_LIMIT = 6;
 /** 食客只点「赞」时的兜底文案。 */
 const DEFAULT_LIKE_CONTENT = '好吃，下次还想吃！';
+/** v1.5：15 天未评价系统自动补写的默认好评文案。 */
+const AUTO_DEFAULT_REVIEW_CONTENT = '15天未评价，系统默认好评';
 
 /** 快捷标签：去空、去重（保序）、截断到上限。 */
 function normalizeQuickTags(tags: string[] | undefined): string[] {
@@ -143,10 +155,27 @@ export class OrdersService {
 
   // ============ O1 查餐次订单 ============
   async list(familyId: string, query: OrderQuery): Promise<OrderListResponse> {
-    const orders = await this.repos.mealOrders.list(familyId, {
-      date: query.date,
-      mealType: query.mealType,
-    });
+    // v1.5：date / fromDate / toDate 全缺省时默认只看当天，避免全表扫描。
+    const hasWindow =
+      query.date !== undefined ||
+      query.fromDate !== undefined ||
+      query.toDate !== undefined;
+    const today = hasWindow ? undefined : toShanghaiSnapshot(this.clock.now()).today;
+    const filters: MealOrderListFilters = {
+      ...(query.date !== undefined
+        ? { date: query.date }
+        : today !== undefined
+          ? { date: today }
+          : {}),
+      ...(query.fromDate !== undefined ? { fromDate: query.fromDate } : {}),
+      ...(query.toDate !== undefined ? { toDate: query.toDate } : {}),
+      ...(query.mealType !== undefined ? { mealType: query.mealType } : {}),
+      ...(query.status !== undefined ? { status: query.status } : {}),
+      ...(query.includeActive ? { includeActive: true } : {}),
+    };
+    const orders = await this.repos.mealOrders.list(familyId, filters);
+    // v1.5：扫一遍待物化的 15 天自动默认好评，保证列表读到的就是最新状态。
+    await this.ensureAutoDefaultReviews(familyId, orders);
     const details = await Promise.all(
       orders.map((order) => this.buildDetail(familyId, order)),
     );
@@ -162,6 +191,9 @@ export class OrdersService {
   }): Promise<CreateOrAppendOrderResponse> {
     const { familyId, userId, body } = input;
     const now = this.clock.now();
+
+    // v1.5：过去日期 / 当天已过餐次截止时刻 → E4001，不再允许新建或加菜。
+    this.assertSlotStillOpen(body.mealDate, body.mealType, now);
 
     // v1.4：一顿饭一道菜只点一次。先做与 DB 无关的入参校验（quantity 恒为 1）。
     this.assertItemQuantityIsOne(body.items);
@@ -325,6 +357,12 @@ export class OrdersService {
     order: MealOrderRecord;
   }): Promise<CreateOrAppendOrderResponse> {
     const { familyId, userId, body, dishSnapshots, newWishes } = input;
+    // v1.5：加菜同样受「当天餐次截止」约束（与新建入口同源校验）。
+    this.assertSlotStillOpen(
+      input.order.mealDate,
+      input.order.mealType,
+      this.clock.now(),
+    );
     if (input.order.status === 'COMPLETED') {
       throw new AppException(ERROR_CODES.ORDER_SLOT_CLOSED);
     }
@@ -595,6 +633,8 @@ export class OrdersService {
   // ============ O3 订单详情 ============
   async detail(familyId: string, orderId: string): Promise<MealOrder> {
     const order = await this.requireOrder(familyId, orderId);
+    // v1.5：按需物化 15 天自动默认好评（单测快进 15 天后详情立即可见）。
+    await this.ensureAutoDefaultReviews(familyId, [order]);
     return this.toMealOrderDto(await this.buildDetail(familyId, order));
   }
 
@@ -1113,6 +1153,7 @@ export class OrdersService {
   async complete(input: {
     familyId: string;
     chefId: string;
+    chefName: string;
     orderId: string;
   }): Promise<MealOrder> {
     const order = await this.requireOrder(input.familyId, input.orderId);
@@ -1123,6 +1164,7 @@ export class OrdersService {
       });
     }
 
+    let dishCount = 0;
     const completed = await this.repos.transaction(async (tx) => {
       const transitioned = await tx.mealOrders.transition(
         input.familyId,
@@ -1144,10 +1186,30 @@ export class OrdersService {
       for (const item of cooked) {
         await tx.dishes.incrementCookCount(input.familyId, item.dishId);
       }
+      dishCount = cooked.length;
       return transitioned;
     });
 
-    this.realtime.orderCompleted(input.familyId, { orderId: input.orderId });
+    // v1.5（Item #8）：大厨出锅 → 家庭房间广播 + 离线推送，提醒食客来吃饭并打分。
+    this.realtime.orderCompleted(input.familyId, {
+      orderId: input.orderId,
+      mealDate: completed.mealDate,
+      mealType: completed.mealType,
+      chefName: input.chefName,
+      dishCount,
+    });
+    this.push.fire({
+      event: 'order.completed',
+      familyId: input.familyId,
+      title: '开饭啦！大厨已做好',
+      body: `${completed.mealDate} ${MEAL_TYPE_LABELS[completed.mealType]}已全部出锅，快来用餐并给菜品打分吧`,
+      data: {
+        orderId: input.orderId,
+        mealDate: completed.mealDate,
+        mealType: completed.mealType,
+      },
+    });
+
     return this.toMealOrderDto(await this.buildDetail(input.familyId, completed));
   }
 
@@ -1244,34 +1306,80 @@ export class OrdersService {
     );
     if (!dish) throw new AppException(ERROR_CODES.DISH_NOT_FOUND);
 
-    const reaction = input.body.reaction ?? 'NOTE';
+    const rating: ReviewRating | null = input.body.rating ?? null;
+
+    // v1.5：食客三档评价只允许在菜已出锅（APPROVED）或已完结（COMPLETED）后提交；
+    // 大厨不传 rating 的私房复盘（NOTE）沿用旧规则，不在此受限。
+    if (rating !== null && order.status !== 'APPROVED' && order.status !== 'COMPLETED') {
+      throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT, undefined, {
+        status: order.status,
+      });
+    }
+    // v1.5：同一订单同一道菜同一食客只能评一次（E4010）。
+    if (
+      rating !== null &&
+      (await this.repos.cookingReviews.hasRating({
+        orderId: input.orderId,
+        dishId: input.body.dishId,
+        authorId: input.userId,
+      }))
+    ) {
+      throw new AppException(ERROR_CODES.ORDER_ITEM_ALREADY_RATED, undefined, {
+        orderId: input.orderId,
+        dishId: input.body.dishId,
+      });
+    }
+
+    // 三档评价默认映射：优 → LIKE（计入 likeCount），良/中 → NOTE。
+    // 调用方显式传 reaction 时按传入值，但 EXCELLENT 始终计入点赞统计。
+    const reaction =
+      input.body.reaction ??
+      (rating === 'EXCELLENT' ? 'LIKE' : 'NOTE');
     const quickTags = normalizeQuickTags(input.body.quickTags);
     const finalContent =
       input.body.content?.trim() ||
-      (quickTags.length > 0 ? quickTags.join(' · ') : DEFAULT_LIKE_CONTENT);
+      (quickTags.length > 0
+        ? quickTags.join(' · ')
+        : rating !== null
+          ? REVIEW_RATING_LABELS[rating]
+          : DEFAULT_LIKE_CONTENT);
 
-    // 只有菜谱作者本人（大厨）的复盘才回写菜品心得；食客夸菜不污染大厨笔记。
+    // 只有菜谱作者本人（大厨）的复盘才回写菜品心得；食客夸菜/评价不污染大厨笔记。
     const isDishOwner = dish.createdBy === input.userId;
+    const appendDishNote = isDishOwner && rating === null;
 
-    const review = await this.repos.transaction(async (tx) => {
-      const created = await tx.cookingReviews.create({
-        familyId: input.familyId,
-        dishId: input.body.dishId,
-        orderId: input.orderId,
-        authorId: input.userId,
-        content: finalContent,
-        reaction,
-        quickTags,
+    let review: CookingReviewRecord;
+    try {
+      review = await this.repos.transaction(async (tx) => {
+        const created = await tx.cookingReviews.create({
+          familyId: input.familyId,
+          dishId: input.body.dishId,
+          orderId: input.orderId,
+          authorId: input.userId,
+          content: finalContent,
+          reaction,
+          quickTags,
+          rating,
+        });
+        if (appendDishNote) {
+          await tx.dishes.appendNote(
+            input.familyId,
+            input.body.dishId,
+            `【复盘】${finalContent}`,
+          );
+        }
+        return created;
       });
-      if (isDishOwner) {
-        await tx.dishes.appendNote(
-          input.familyId,
-          input.body.dishId,
-          `【复盘】${finalContent}`,
-        );
+    } catch (err) {
+      // 并发双击：部分唯一索引 uq_order_dish_author_rating 兜底 → E4010。
+      if (rating !== null && isUniqueReviewRatingConflict(err)) {
+        throw new AppException(ERROR_CODES.ORDER_ITEM_ALREADY_RATED, undefined, {
+          orderId: input.orderId,
+          dishId: input.body.dishId,
+        });
       }
-      return created;
-    });
+      throw err;
+    }
 
     this.realtime.orderReviewAdded(input.familyId, {
       orderId: input.orderId,
@@ -1279,13 +1387,14 @@ export class OrdersService {
       dishName: dish.name,
       authorName: input.userName,
       reaction,
+      ...(rating !== null ? { rating } : {}),
     });
     // 食客夸了大厨的菜 → 额外推送给大厨
     if (!isDishOwner) {
       this.push.fire({
         event: 'order.review.added',
         familyId: input.familyId,
-        title: '家人夸你的菜啦',
+        title: rating !== null ? '家人给菜品打了分' : '家人夸你的菜啦',
         body: `${input.userName} 点评了「${dish.name}」：${finalContent}`,
         data: { orderId: input.orderId, dishId: dish.id },
       });
@@ -1429,6 +1538,137 @@ export class OrdersService {
   }
 
   // ============ 内部 ============
+  /**
+   * v1.5（Item #7）：15 天未评价 → 系统补写默认好评（幂等）。
+   *
+   * 对给定的已加载订单，仅处理 `COMPLETED` 且 `completedAt` 距今已满
+   * `AUTO_REVIEW_DAYS`（15 天）的订单；对 `CONFIRMED | ADJUSTED` 明细逐条补齐
+   * 尚不存在三档评价的 `(orderId, dishId, requesterId)`。
+   *
+   * 单测里 `h.clock.advanceDays(15)` 后立即读列表/详情即可看到物化结果；
+   * 并发双击由 `uq_order_dish_author_rating` 或 `hasRating` 前置检查兜底，不会重复。
+   */
+  private async ensureAutoDefaultReviews(
+    familyId: string,
+    orders: MealOrderRecord[],
+  ): Promise<number> {
+    const now = this.clock.now();
+    const thresholdMs = AUTO_REVIEW_DAYS * 24 * 60 * 60 * 1000;
+    const due = orders.filter(
+      (order) =>
+        order.status === 'COMPLETED' &&
+        order.completedAt !== null &&
+        now.getTime() - order.completedAt.getTime() >= thresholdMs,
+    );
+    if (due.length === 0) return 0;
+
+    const items = await this.repos.orderItems.listForOrders(
+      due.map((o) => o.id),
+    );
+    const itemsByOrder = new Map<string, OrderItemRecord[]>();
+    for (const item of items) {
+      if (item.status !== 'CONFIRMED' && item.status !== 'ADJUSTED') continue;
+      const bucket = itemsByOrder.get(item.orderId) ?? [];
+      bucket.push(item);
+      itemsByOrder.set(item.orderId, bucket);
+    }
+
+    let createdCount = 0;
+    for (const order of due) {
+      const candidates = itemsByOrder.get(order.id) ?? [];
+      for (const item of candidates) {
+        // 幂等：已有三档评价（含自动默认）不再补写。
+        if (
+          await this.repos.cookingReviews.hasRating({
+            orderId: order.id,
+            dishId: item.dishId,
+            authorId: item.requesterId,
+          })
+        ) {
+          continue;
+        }
+        try {
+          await this.repos.cookingReviews.create({
+            familyId,
+            dishId: item.dishId,
+            orderId: order.id,
+            authorId: item.requesterId,
+            content: AUTO_DEFAULT_REVIEW_CONTENT,
+            reaction: 'LIKE',
+            quickTags: [],
+            rating: 'EXCELLENT',
+            isAutoDefault: true,
+          });
+          createdCount += 1;
+        } catch (err) {
+          // 并发扫描撞上部分唯一索引 → 已有他人写入，视为幂等成功。
+          if (!isUniqueReviewRatingConflict(err)) throw err;
+        }
+      }
+    }
+    return createdCount;
+  }
+
+  /**
+   * v1.5：对外暴露的按需扫描入口（定时任务/管理端点可调用）。
+   *
+   * 与 O1 默认只看当天不同，这里扫描本家庭全部已完结单（截至本地当天）。
+   * @returns 本次补写的默认好评条数。
+   */
+  async sweepAutoDefaultReviews(familyId: string): Promise<number> {
+    const today = toShanghaiSnapshot(this.clock.now()).today;
+    const completed = await this.repos.mealOrders.list(familyId, {
+      toDate: today,
+      status: 'COMPLETED',
+    });
+    const thresholdMs = AUTO_REVIEW_DAYS * 24 * 60 * 60 * 1000;
+    const now = this.clock.now().getTime();
+    const due = completed.filter(
+      (order) =>
+        order.status === 'COMPLETED' &&
+        order.completedAt !== null &&
+        now - order.completedAt.getTime() >= thresholdMs,
+    );
+    if (due.length === 0) return 0;
+    return this.ensureAutoDefaultReviews(familyId, due);
+  }
+
+  /**
+   * v1.5：当天餐次截止 / 过去日期拦截（Item #10）。
+   *
+   * - `mealDate` 早于本地当天 → E4001
+   * - `mealDate` 等于当天且当前分钟数已过 `MEAL_CUTOFF_TIMES[mealType]` → E4001
+   *   早 10:30 / 午 14:30 / 晚 21:30（Asia/Shanghai）
+   *
+   * 未来日期一律放行；`mealDate` 与时刻均为客户端行为，服务端不信任入参顺序，
+   * 这里只做单向比较（避免闰秒/时区差异引入的抖动）。
+   */
+  private assertSlotStillOpen(
+    mealDate: string,
+    mealType: MealOrderRecord['mealType'],
+    now: Date,
+  ): void {
+    const { today, minutes } = toShanghaiSnapshot(now);
+    if (mealDate < today) {
+      throw new AppException(ERROR_CODES.ORDER_SLOT_CLOSED, undefined, {
+        mealDate,
+        mealType,
+        reason: 'PAST_DATE',
+      });
+    }
+    if (mealDate === today) {
+      const cutoff = parseHhMm(MEAL_CUTOFF_TIMES[mealType]);
+      if (!Number.isNaN(cutoff) && minutes >= cutoff) {
+        throw new AppException(ERROR_CODES.ORDER_SLOT_CLOSED, undefined, {
+          mealDate,
+          mealType,
+          reason: 'CUTOFF_PASSED',
+          cutoff: MEAL_CUTOFF_TIMES[mealType],
+        });
+      }
+    }
+  }
+
   private async requireOrder(
     familyId: string,
     orderId: string,
@@ -1456,7 +1696,10 @@ export class OrdersService {
     familyId: string,
     order: MealOrderRecord,
   ): Promise<MealOrderDetail> {
-    const items = await this.repos.orderItems.listForOrder(order.id);
+    const [items, reviewRows] = await Promise.all([
+      this.repos.orderItems.listForOrder(order.id),
+      this.repos.cookingReviews.listForOrders(familyId, [order.id]),
+    ]);
     let lockedByName: string | null = null;
     if (order.lockedBy) {
       const user = await this.repos.users.findById(order.lockedBy);
@@ -1469,8 +1712,13 @@ export class OrdersService {
       chefNickname =
         chef && chef.status === 'active' ? chef.nickname : '已注销用户';
     }
-    void familyId;
-    return { order, lockedByName, chefNickname, items };
+    return {
+      order,
+      lockedByName,
+      chefNickname,
+      items,
+      reviews: reviewRows,
+    };
   }
 
   /** 组装采购清单合并输入：仅 CONFIRMED/ADJUSTED 明细，按份数倍增。 */
@@ -1530,8 +1778,25 @@ export class OrdersService {
       cancelReason: detail.order.cancelReason,
       version: detail.order.version,
       items: detail.items.map((i) => this.toOrderItemDto(i)),
+      reviews: (detail.reviews ?? []).map((r) => this.toOrderDishReviewDto(r)),
       createdAt: detail.order.createdAt.toISOString(),
       updatedAt: detail.order.updatedAt.toISOString(),
+    };
+  }
+
+  /** v1.5：订单内评价 DTO（含三档 rating 与自动默认好评标记）。 */
+  private toOrderDishReviewDto(row: CookingReviewWithAuthor): OrderDishReview {
+    return {
+      id: row.review.id,
+      dishId: row.review.dishId,
+      authorId: row.review.authorId,
+      authorName: row.authorName ?? '已注销用户',
+      reaction: row.review.reaction,
+      ...(row.review.rating !== null ? { rating: row.review.rating } : {}),
+      quickTags: row.review.quickTags,
+      content: row.review.content,
+      isAutoDefault: row.review.isAutoDefault,
+      createdAt: row.review.createdAt.toISOString(),
     };
   }
 

@@ -483,6 +483,13 @@ export const cookingReviews = pgTable(
     /** v1.3：快捷反馈标签（去重保序，最多 6 个）。 */
     quickTags: jsonb('quick_tags').notNull().default(sql`'[]'::jsonb`),
     content: text('content').notNull(),
+    /**
+     * v1.5：食客三档餐品评价（优 / 良 / 中）。
+     * NULL = 大厨私房复盘笔记（未打分），不参与 `ratingSummary` 聚合。
+     */
+    rating: varchar('rating', { length: 16 }),
+    /** v1.5：15 天未评价由系统补写的默认好评标记。 */
+    isAutoDefault: boolean('is_auto_default').notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
@@ -494,7 +501,16 @@ export const cookingReviews = pgTable(
       'cooking_reviews_reaction_check',
       sql`${t.reaction} IN ('LIKE', 'NOTE')`,
     ),
+    check(
+      'cooking_reviews_rating_check',
+      sql`${t.rating} IS NULL OR ${t.rating} IN ('EXCELLENT', 'GOOD', 'AVERAGE')`,
+    ),
     index('idx_reviews_dish').on(t.dishId, t.createdAt.desc()),
+    // v1.5：同一订单同一道菜同一食客的三档评价只能提交一次。
+    // rating IS NULL 的大厨复盘笔记不受约束（可多次复盘），故用部分索引。
+    uniqueIndex('uq_order_dish_author_rating')
+      .on(t.orderId, t.dishId, t.authorId)
+      .where(sql`rating IS NOT NULL`),
   ],
 );
 

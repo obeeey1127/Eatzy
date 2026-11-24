@@ -216,6 +216,7 @@ export class OrdersController {
     return this.orders.complete({
       familyId: ctx.familyId,
       chefId: user.id,
+      chefName: user.nickname,
       orderId,
     });
   }
