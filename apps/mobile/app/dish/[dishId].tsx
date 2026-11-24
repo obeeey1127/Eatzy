@@ -25,6 +25,7 @@ import {
   DISH_CATEGORY_LABELS,
   EXTERNAL_LINK_PLATFORM_LABELS,
   INGREDIENT_CATEGORY_LABELS,
+  REVIEW_RATING_LABELS,
   REVIEW_REACTION_LABELS,
   type DishDetail,
   type DishIngredient,
@@ -41,7 +42,7 @@ import {
 } from '../../src/components';
 import { resolveImageUrl } from '../../src/services/remote';
 import { selectDishDetail, takenDishesInSlot, useAppStore } from '../../src/store/useAppStore';
-import { mealSlotLabel } from '../../src/services/mock-data';
+import { isMealSlotEnded, mealSlotLabel } from '../../src/services/mock-data';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
 const CATEGORY_EMOJI: Record<IngredientCategory, string> = {
@@ -97,14 +98,12 @@ export default function DishDetailScreen() {
   // 属主校验取代旧的 isChef：看家人的菜只能只读，自己的菜才能改
   const isOwner = detail !== null && detail.createdBy === userId;
 
-  // v1.4 一菜一餐只能选一人：本餐已有人选过就不能再加，已在待选则变成可移出
+  // v1.4 一菜一餐只能选一人 + v1.5 当前餐次已结束拦截
   const slotLabel = mealSlotLabel(cartMealDate, cartMealType);
+  const familyOrders = activeFamilyId ? (ordersByFamily[activeFamilyId] ?? []) : [];
+  const slotEnded = isMealSlotEnded(cartMealDate, cartMealType, familyOrders).ended;
   const takenBy = detail
-    ? (takenDishesInSlot(
-        activeFamilyId ? (ordersByFamily[activeFamilyId] ?? []) : [],
-        cartMealDate,
-        cartMealType,
-      ).get(detail.id) ?? null)
+    ? (takenDishesInSlot(familyOrders, cartMealDate, cartMealType).get(detail.id) ?? null)
     : null;
   const inCart = detail !== null && cart.some((line) => line.dishId === detail.id);
 
@@ -165,7 +164,16 @@ export default function DishDetailScreen() {
       }
       footer={
         <View style={styles.footerRow}>
-          {takenBy ? (
+          {slotEnded ? (
+            <Button
+              label={`${slotLabel}已结束，不可加菜`}
+              size="lg"
+              fullWidth
+              variant="secondary"
+              disabled
+              onPress={() => undefined}
+            />
+          ) : takenBy ? (
             <Button
               label={`这顿已被 ${takenBy.requesterName} 点过了`}
               size="lg"
@@ -223,7 +231,16 @@ export default function DishDetailScreen() {
       <View style={styles.metaRow}>
         <TagBadge label={DISH_CATEGORY_LABELS[detail.category]} tone="muted" />
         {ownerName ? <TagBadge label={`${ownerName} 的菜`} tone="ink" /> : null}
-        {(detail.likeCount ?? 0) > 0 ? (
+        {detail.ratingSummary &&
+        detail.ratingSummary.EXCELLENT +
+          detail.ratingSummary.GOOD +
+          detail.ratingSummary.AVERAGE >
+          0 ? (
+          <TagBadge
+            label={`🌟 优 ${detail.ratingSummary.EXCELLENT} · 👍 良 ${detail.ratingSummary.GOOD} · 🤔 中 ${detail.ratingSummary.AVERAGE}`}
+            tone="moss"
+          />
+        ) : (detail.likeCount ?? 0) > 0 ? (
           <TagBadge label={`👍 被夸 ${detail.likeCount} 次`} tone="amber" />
         ) : null}
         <Text style={[typography.caption, styles.meta]}>
@@ -308,9 +325,20 @@ export default function DishDetailScreen() {
               <View style={styles.reviewBody}>
                 <View style={styles.reviewHead}>
                   <TagBadge
-                    label={REVIEW_REACTION_LABELS[review.reaction ?? 'NOTE']}
-                    tone={review.reaction === 'LIKE' ? 'amber' : 'muted'}
+                    label={
+                      review.rating
+                        ? REVIEW_RATING_LABELS[review.rating]
+                        : REVIEW_REACTION_LABELS[review.reaction ?? 'NOTE']
+                    }
+                    tone={
+                      review.rating === 'EXCELLENT' || review.reaction === 'LIKE'
+                        ? 'moss'
+                        : review.rating === 'AVERAGE'
+                          ? 'amber'
+                          : 'muted'
+                    }
                   />
+                  {review.isAutoDefault ? <TagBadge label="15天默认好评" tone="muted" /> : null}
                   {(review.quickTags ?? []).map((tag) => (
                     <TagBadge key={tag} label={tag} tone="ink" />
                   ))}

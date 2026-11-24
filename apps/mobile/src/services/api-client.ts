@@ -450,8 +450,21 @@ export const dishApi = {
 };
 
 export const orderApi = {
-  list: (familyId: string, query?: { date?: string; mealType?: string }) =>
-    api.get(API_ROUTES.orders.list(familyId), OrderListResponseSchema, { query }),
+  /**
+   * O1 订单列表：支持单日 / 区间 / 餐次 / 状态过滤。
+   * v1.5 起默认只拉当天，不再一上来把所有历史单全量拉回手机。
+   */
+  list: (
+    familyId: string,
+    query?: {
+      date?: string;
+      fromDate?: string;
+      toDate?: string;
+      mealType?: string;
+      status?: string;
+      includeActive?: boolean;
+    },
+  ) => api.get(API_ROUTES.orders.list(familyId), OrderListResponseSchema, { query }),
   createOrAppend: (familyId: string, body: unknown) =>
     api.post(API_ROUTES.orders.create(familyId), CreateOrAppendOrderResponseSchema, body),
   detail: (familyId: string, orderId: string) =>

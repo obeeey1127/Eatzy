@@ -89,6 +89,7 @@ export default function KitchenScreen() {
   const [cancelTarget, setCancelTarget] = useState<MealOrder | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelBusy, setCancelBusy] = useState(false);
+  const [wishPromptNames, setWishPromptNames] = useState<string[]>([]);
 
   const today = todayCalendarDate();
 
@@ -190,6 +191,18 @@ export default function KitchenScreen() {
     setDraft(null);
   };
 
+  const handleOrderCompleted = (completedOrder: MealOrder) => {
+    const existingNames = new Set(myDishes.map((dish) => dish.name.trim().toLowerCase()));
+    const uncollected = (completedOrder.wishRequests ?? [])
+      .filter((wish) => wish.status === 'ACCEPTED')
+      .map((wish) => wish.dishName.trim())
+      .filter((name, idx, arr) => name.length > 0 && arr.indexOf(name) === idx)
+      .filter((name) => !existingNames.has(name.toLowerCase()));
+    if (uncollected.length > 0) {
+      setWishPromptNames(uncollected);
+    }
+  };
+
   const renderOrder = (order: MealOrder) => (
     <KitchenOrderCard
       key={order.id}
@@ -200,6 +213,7 @@ export default function KitchenScreen() {
       onOpenCook={() => router.push({ pathname: '/kitchen/cook/[orderId]', params: { orderId: order.id } })}
       onOpenOrder={() => router.push({ pathname: '/order/[orderId]', params: { orderId: order.id } })}
       onCancelOrder={() => confirmCancelOrder(order)}
+      onOrderCompleted={() => handleOrderCompleted(order)}
     />
   );
 
@@ -264,22 +278,32 @@ export default function KitchenScreen() {
       title="厨房看板"
       subtitle={`今天 · ${today} · ${activeOrders.length} 个餐次待处理`}
       headerRight={
-        <Button
-          label="＋ 大厨加菜"
-          variant="ghost"
-          size="sm"
-          onPress={() => {
-            if (!focusedOrder) {
-              showToast('现在没有未完结的餐次可以加菜', 'warn');
-              return;
-            }
-            if (focusedOrder.status !== 'OPEN') {
-              showToast('这一餐已经锁单或开火了，先解锁订单再加菜', 'warn');
-              return;
-            }
-            setAddDishOpen(true);
-          }}
-        />
+        <View style={styles.headerActions}>
+          <Button
+            label="记录"
+            variant="ghost"
+            size="sm"
+            compact
+            onPress={() => router.push('/orders/history')}
+          />
+          <Button
+            label="＋ 加菜"
+            variant="ghost"
+            size="sm"
+            compact
+            onPress={() => {
+              if (!focusedOrder) {
+                showToast('现在没有未完结的餐次可以加菜', 'warn');
+                return;
+              }
+              if (focusedOrder.status !== 'OPEN') {
+                showToast('这一餐已经锁单或开火了，先解锁订单再加菜', 'warn');
+                return;
+              }
+              setAddDishOpen(true);
+            }}
+          />
+        </View>
       }
     >
       {/* 交接入口：有未完结订单时置灰并说明原因（§5 风险 2 / D-2） */}
@@ -515,6 +539,39 @@ export default function KitchenScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+
+      {/* v1.5 需求 #13：收尾包含已答应心愿菜时，邀请大厨一键收入自己的菜库 */}
+      <BottomSheet
+        visible={wishPromptNames.length > 0}
+        onClose={() => setWishPromptNames([])}
+        title="把刚做完的心愿菜收入菜库？"
+        subtitle="收进你的菜库后，家人以后就能直接点到它"
+        footer={
+          <Button
+            label="先不加"
+            variant="ghost"
+            size="md"
+            fullWidth
+            onPress={() => setWishPromptNames([])}
+          />
+        }
+      >
+        {wishPromptNames.map((dishName) => (
+          <View key={dishName} style={styles.addRow}>
+            <Text style={[styles.addRowName, styles.addRowText]} numberOfLines={1}>
+              ✨ {dishName}
+            </Text>
+            <Button
+              label="＋ 收入菜库"
+              size="sm"
+              onPress={() => {
+                setWishPromptNames([]);
+                router.push({ pathname: '/dish/edit', params: { prefillName: dishName } });
+              }}
+            />
+          </View>
+        ))}
+      </BottomSheet>
     </TabScaffold>
   );
 }
@@ -528,6 +585,8 @@ interface KitchenOrderCardProps {
   onOpenOrder: () => void;
   /** 取消这单（O15）：按钮现在长在卡片内部，不再露在卡片外面 */
   onCancelOrder: () => void;
+  /** 订单收尾成功回调：用于检查是否需要弹窗把心愿菜收入大厨菜库 */
+  onOrderCompleted: () => void;
 }
 
 function KitchenOrderCard({
@@ -538,6 +597,7 @@ function KitchenOrderCard({
   onOpenCook,
   onOpenOrder,
   onCancelOrder,
+  onOrderCompleted,
 }: KitchenOrderCardProps) {
   const router = useRouter();
   const decideItem = useAppStore((state) => state.decideItem);
@@ -592,10 +652,11 @@ function KitchenOrderCard({
     ]),
   );
 
-  const allShoppingItems = shoppingList
-    ? [...shoppingList.groups.flatMap((group) => group.items), ...shoppingList.pantryItems]
+  // v1.5 需求 #1：常备调料不计入今日待买项
+  const buyShoppingItems = shoppingList
+    ? shoppingList.groups.flatMap((group) => group.items)
     : [];
-  const boughtCount = allShoppingItems.filter((item) => item.isBought).length;
+  const boughtCount = buyShoppingItems.filter((item) => item.isBought).length;
 
   const personGroups = useMemo(() => {
     const buckets = new Map<string, OrderItem[]>();
@@ -831,7 +892,11 @@ function KitchenOrderCard({
             <Text style={styles.approvedTitle}>买菜清单</Text>
             <Text style={[typography.caption, styles.approvedMeta]}>
               {shoppingList
-                ? `${allShoppingItems.length} 项 · 已买 ${boughtCount}`
+                ? `待买 ${buyShoppingItems.length} 项 · 已买 ${boughtCount}${
+                    shoppingList.pantryItems.length > 0
+                      ? ` · 常备 ${shoppingList.pantryItems.length}`
+                      : ''
+                  }`
                 : '清单还在生成，进去会重新拉一次'}
             </Text>
           </View>
@@ -855,7 +920,19 @@ function KitchenOrderCard({
             variant="ghost"
             size="sm"
             onPress={() => {
-              void run(completeOrder(order.id));
+              void (async () => {
+                if (busy) {
+                  return;
+                }
+                setBusy(true);
+                const result = await completeOrder(order.id);
+                setBusy(false);
+                if (!result.ok) {
+                  showToast(result.message, 'warn');
+                  return;
+                }
+                onOrderCompleted();
+              })();
             }}
           />
         </View>
@@ -958,6 +1035,11 @@ function AddDishRow({ dish, disabled, added, onAdd }: AddDishRowProps) {
 }
 
 const styles = StyleSheet.create({
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
   // 多个未完结餐次时的切换胶囊（只在 >= 2 时渲染）
   focusChips: {
     flexDirection: 'row',
@@ -1130,6 +1212,7 @@ const styles = StyleSheet.create({
   decisionRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: space.xs,
     marginLeft: 2,
   },

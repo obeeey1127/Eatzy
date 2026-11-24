@@ -44,6 +44,7 @@ import {
   type MealOrder,
   type MealType,
   type OrderWish,
+  type ReviewRating,
   type ReviewReaction,
   type ShoppingListResponse,
   type TokenPair,
@@ -62,6 +63,7 @@ import {
   orderApi,
   request,
 } from './api-client';
+import { todayCalendarDate } from './mock-data';
 
 /**
  * 契约里没有「无返回体」这个类型，而 api-client 会把 204 当成异常。
@@ -381,8 +383,31 @@ export async function uploadAvatarRemote(
 
 // ------------------------------------------------------------------ 点单与审批
 
-export async function listOrdersRemote(familyId: string): Promise<MealOrder[]> {
-  const result = await api.get(API_ROUTES.orders.list(familyId), OrderListResponseSchema);
+/** O1 订单查询参数（与 shared 的 OrderQuerySchema 同形，页面只转传不改名） */
+export interface OrderListQuery {
+  date?: string;
+  fromDate?: string;
+  toDate?: string;
+  mealType?: MealType;
+  status?: MealOrder['status'];
+  includeActive?: boolean;
+}
+
+export async function listOrdersRemote(
+  familyId: string,
+  query?: OrderListQuery,
+): Promise<MealOrder[]> {
+  // includeActive 在真接口是 query 参数：这里只把「确实要传」的字段发出去，避免发 undefined
+  const remoteQuery: Parameters<typeof orderApi.list>[1] = {};
+  if (query?.date) remoteQuery.date = query.date;
+  if (query?.fromDate) remoteQuery.fromDate = query.fromDate;
+  if (query?.toDate) remoteQuery.toDate = query.toDate;
+  if (query?.mealType) remoteQuery.mealType = query.mealType;
+  if (query?.status) remoteQuery.status = query.status;
+  if (query?.includeActive) remoteQuery.includeActive = true;
+  const result = await api.get(API_ROUTES.orders.list(familyId), OrderListResponseSchema, {
+    query: remoteQuery,
+  });
   return result.orders;
 }
 
@@ -516,6 +541,8 @@ export async function createReviewRemote(
   orderId: string,
   body: {
     dishId: string;
+    /** v1.5 三档评价：优 / 良 / 中 */
+    rating?: ReviewRating;
     reaction?: ReviewReaction;
     quickTags?: string[];
     content?: string;
@@ -554,11 +581,16 @@ export interface RemoteWorkspace {
 }
 
 export async function loadWorkspaceRemote(familyId: string): Promise<RemoteWorkspace> {
+  // v1.5：默认只拉「当天 + 进行中」的餐次。历史订单去「餐次记录」按日期区间杬需查，
+  // 不然一个用了半年的家庭每次冷启动都要拖几百单回来，首屏还特别慢。
   const [families, members, dishes, orders, handovers] = await Promise.all([
     listFamiliesRemote(),
     listMembersRemote(familyId),
     listDishesRemote(familyId, 'ALL'),
-    listOrdersRemote(familyId),
+    listOrdersRemote(familyId, {
+      date: todayCalendarDate(),
+      includeActive: true,
+    }),
     // 交接列表拉不到不该阻断整页（老版本后端没有 F9 时也能正常用菜库与点单）
     handoverApi.list(familyId).catch(() => null),
   ]);

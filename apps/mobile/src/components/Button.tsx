@@ -64,9 +64,9 @@ const VARIANTS: Record<ButtonVariant, VariantTokens> = {
 
 const SIZES: Record<ButtonSize, { height: number; paddingHorizontal: number; fontSize: number }> =
   {
-    sm: { height: touch.min, paddingHorizontal: 14, fontSize: 14 },
-    md: { height: 48, paddingHorizontal: 18, fontSize: 16 },
-    lg: { height: 56, paddingHorizontal: 22, fontSize: 18 },
+    sm: { height: touch.min, paddingHorizontal: 12, fontSize: 14 },
+    md: { height: 48, paddingHorizontal: 16, fontSize: 15 },
+    lg: { height: 54, paddingHorizontal: 20, fontSize: 17 },
   };
 
 export interface ButtonProps {
@@ -120,8 +120,9 @@ export function Button({
       style={({ pressed }) => [
         styles.base,
         {
-          height: metrics.height,
-          paddingHorizontal: compact ? 0 : metrics.paddingHorizontal,
+          minHeight: metrics.height,
+          paddingVertical: 6,
+          paddingHorizontal: compact ? 4 : metrics.paddingHorizontal,
           borderRadius: radius.pill,
           backgroundColor: pressed ? tokens.pressedBackground : tokens.background,
           borderColor: tokens.border,
@@ -139,7 +140,6 @@ export function Button({
           {leftIcon ? <View style={styles.icon}>{leftIcon}</View> : null}
           {label ? (
             <Text
-              numberOfLines={1}
               style={[
                 styles.label,
                 { color: tokens.text, fontSize: metrics.fontSize },
@@ -168,6 +168,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 1,
   },
   icon: {
     marginRight: 6,
@@ -175,6 +176,8 @@ const styles = StyleSheet.create({
   label: {
     fontFamily: fonts.body,
     fontWeight: '600',
+    textAlign: 'center',
+    flexShrink: 1,
   },
   fullWidth: {
     alignSelf: 'stretch',

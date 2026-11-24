@@ -82,6 +82,7 @@ export default function ShoppingListScreen() {
   const [manualCategory, setManualCategory] = useState<IngredientCategory>('AUXILIARY');
   const [saving, setSaving] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [includeBought, setIncludeBought] = useState(false);
   const [includePantry, setIncludePantry] = useState(false);
 
@@ -109,12 +110,14 @@ export default function ShoppingListScreen() {
     [],
   );
 
-  const allItems = useMemo(
-    () => (list ? [...list.groups.flatMap((group) => group.items), ...list.pantryItems] : []),
+  // v1.5 需求 #1：常备调料默认家里已有，绝不计入待买/剩余未买计数，也不阻塞开火
+  const buyItems = useMemo(
+    () => (list ? list.groups.flatMap((group) => group.items) : []),
     [list],
   );
-  const boughtCount = allItems.filter((item) => item.isBought).length;
-  const allBought = allItems.length > 0 && boughtCount === allItems.length;
+  const boughtCount = buyItems.filter((item) => item.isBought).length;
+  const remainingCount = buyItems.length - boughtCount;
+  const allBought = buyItems.length === 0 || boughtCount === buyItems.length;
 
   /** 按微信易读格式生成纯文本清单，方便直接复制或分享给家人顺路采购 */
   const shareText = useMemo(() => {
@@ -272,23 +275,19 @@ export default function ShoppingListScreen() {
       title="买菜清单"
       subtitle={
         order
-          ? `${mealSlotLabel(order.mealDate, order.mealType)} · ${allItems.length} 项 · 已买 ${boughtCount}`
-          : `${allItems.length} 项 · 已买 ${boughtCount}`
+          ? `${mealSlotLabel(order.mealDate, order.mealType)} · 待买 ${buyItems.length} 项 · 已买 ${boughtCount}${
+              list.pantryItems.length > 0 ? ` · 常备 ${list.pantryItems.length}` : ''
+            }`
+          : `待买 ${buyItems.length} 项 · 已买 ${boughtCount}${
+              list.pantryItems.length > 0 ? ` · 常备 ${list.pantryItems.length}` : ''
+            }`
       }
       headerRight={
-        <View style={styles.headerActions}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="复制或发给家人买"
-            onPress={() => setShareOpen(true)}
-            hitSlop={8}
-          >
-            <Text style={styles.shareAction}>📋 发家人</Text>
-          </Pressable>
+        buyItems.length > 0 && !allBought ? (
           <Pressable onPress={() => markAllShoppingBought(orderId)} hitSlop={8}>
             <Text style={styles.markAll}>全部已买</Text>
           </Pressable>
-        </View>
+        ) : undefined
       }
       footer={
         <>
@@ -301,44 +300,38 @@ export default function ShoppingListScreen() {
             />
           ) : (
             <Button
-              label={`还剩 ${allItems.length - boughtCount} 项没买`}
+              label={`还剩 ${remainingCount} 项没买`}
               size="lg"
               fullWidth
               disabled
               onPress={() => undefined}
             />
           )}
+          {/* v1.5 需求 #2 + #3：全页只保留唯一「发给家人买」入口，次级动作收进「更多 ⋯」保证按钮文字完整 */}
           <View style={styles.footerRow}>
             <Button
-              label="📋 发给家人买"
+              label="发给家人买"
               variant="secondary"
               size="md"
               onPress={() => setShareOpen(true)}
               style={styles.footerButton}
             />
             <Button
-              label="+ 手动增补"
+              label="更多 ⋯"
               variant="secondary"
               size="md"
-              onPress={() => setManualOpen(true)}
-              style={styles.footerButton}
-            />
-            <Button
-              label="去厨房做菜"
-              variant="ghost"
-              size="md"
-              onPress={() => router.replace({ pathname: '/kitchen/cook/[orderId]', params: { orderId } })}
+              onPress={() => setMoreOpen(true)}
               style={styles.footerButton}
             />
           </View>
         </>
       }
     >
-      {allItems.length === 0 ? (
+      {buyItems.length === 0 && list.pantryItems.length === 0 ? (
         <EmptyState
           illustration="empty-shopping"
           title="这一餐没有需要买的料"
-          description="可能配料都是常备调料，直接进厨房开火吧。"
+          description="配料都齐全，直接进厨房开火吧。"
           actionLabel="进入厨房开始做菜"
           onAction={() => router.replace({ pathname: '/kitchen/cook/[orderId]', params: { orderId } })}
         />
@@ -351,6 +344,15 @@ export default function ShoppingListScreen() {
               tasteTags={order.tasteTags}
               compact
             />
+          ) : null}
+
+          {buyItems.length === 0 ? (
+            <Card tone="moss" padding={space.md} style={styles.groupCard}>
+              <Text style={styles.groupTitle}>✓ 今日无需额外采购</Text>
+              <Text style={[typography.caption, styles.pantryHint]}>
+                所需配料都在下方「家里已有常备调料」里；如果某样缺了，展开点「缺了，必买」即可移回采购单。
+              </Text>
+            </Card>
           ) : null}
 
           {list.groups.map((group) => (
@@ -527,6 +529,36 @@ export default function ShoppingListScreen() {
             {shareText}
           </Text>
         </View>
+      </BottomSheet>
+
+      <BottomSheet
+        visible={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        title="更多操作"
+        footer={
+          <Button label="收起" variant="ghost" size="sm" onPress={() => setMoreOpen(false)} />
+        }
+      >
+        <Button
+          label="＋ 手动增补食材"
+          variant="secondary"
+          size="md"
+          fullWidth
+          onPress={() => {
+            setMoreOpen(false);
+            setManualOpen(true);
+          }}
+        />
+        <Button
+          label="直接进厨房做菜 🔥"
+          variant="secondary"
+          size="md"
+          fullWidth
+          onPress={() => {
+            setMoreOpen(false);
+            router.replace({ pathname: '/kitchen/cook/[orderId]', params: { orderId } });
+          }}
+        />
       </BottomSheet>
     </StackScaffold>
   );

@@ -21,6 +21,7 @@ import type {
   FamilyMember,
   MealType,
   MealOrder,
+  OrderDishReview,
   OrderItem,
   OrderWish,
   ShoppingListResponse,
@@ -30,7 +31,9 @@ import type {
 } from '@eatzy/shared';
 import {
   BLINDBOX_PRESET_LABELS,
+  MEAL_CUTOFF_TIMES,
   MEAL_DEFAULT_ANCHOR_TIMES,
+  MEAL_TYPES,
   MEAL_TYPE_LABELS,
   ORDER_STATUS_LABELS,
 } from '@eatzy/shared';
@@ -71,6 +74,11 @@ const ORDER_OPEN_ID = '33333333-3333-4333-8333-000000000001';
 const ORDER_APPROVED_ID = '33333333-3333-4333-8333-000000000002';
 /** v1.3 新增：昨天的已完结餐次，用来直接体验「夸菜 / 写复盘」 */
 export const ORDER_COMPLETED_ID = '33333333-3333-4333-8333-000000000003';
+/** v1.5 新增：20 天前就完结、一直没人评价的餐次，用来演示「15 天自动默认好评」 */
+export const ORDER_OLD_COMPLETED_ID = '33333333-3333-4333-8333-000000000004';
+
+/** 15 天到期后系统自动补写的评价文案（Mock 与真后端保持同一句人话） */
+export const AUTO_DEFAULT_REVIEW_CONTENT = '15天未评价，系统默认好评';
 
 function iso(day: number, hour: number, minute = 0): string {
   const dd = day.toString().padStart(2, '0');
@@ -120,10 +128,136 @@ export function mealSlotLabel(mealDate: string, mealType: MealType): string {
   return `${dayLabel}${MEAL_TYPE_LABELS[mealType]}`;
 }
 
+export interface MealSlotState {
+  ended: boolean;
+  /** COMPLETED = 这餐已经做完；PAST_TIME = 日期已过或已过截止时刻 */
+  reason: 'COMPLETED' | 'PAST_TIME' | null;
+}
+
+/** HH:mm → 当天的分钟数，便于和截止时刻做纯数值比较 */
+function minutesOfClock(clock: string): number {
+  const [hourPart, minutePart] = clock.split(':');
+  return Number(hourPart ?? '0') * 60 + Number(minutePart ?? '0');
+}
+
+/**
+ * 餐次是否已结束（v1.5）：结束后不许再创建订单、也不许加菜。
+ *
+ * 三条判定按「先说最确定的」排序：已有 COMPLETED 订单 > 日期已过 > 今天已过截止时刻。
+ * 截止时刻取 shared 的 MEAL_CUTOFF_TIMES（早 10:30 / 午 14:30 / 晚 21:30），前后端同一份真相。
+ */
+export function isMealSlotEnded(
+  mealDate: string,
+  mealType: MealType,
+  ordersInFamily: Pick<MealOrder, 'mealDate' | 'mealType' | 'status'>[] = [],
+  now: Date = new Date(),
+): MealSlotState {
+  const completed = ordersInFamily.some(
+    (order) =>
+      order.mealDate === mealDate &&
+      order.mealType === mealType &&
+      order.status === 'COMPLETED',
+  );
+  if (completed) {
+    return { ended: true, reason: 'COMPLETED' };
+  }
+
+  const today = todayCalendarDate();
+  if (mealDate < today) {
+    return { ended: true, reason: 'PAST_TIME' };
+  }
+  if (mealDate > today) {
+    return { ended: false, reason: null };
+  }
+
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const cutoff = minutesOfClock(MEAL_CUTOFF_TIMES[mealType]);
+  return nowMinutes >= cutoff
+    ? { ended: true, reason: 'PAST_TIME' }
+    : { ended: false, reason: null };
+}
+
+/** 餐次顺序（早 → 午 → 晚）上前后移动 n 格，跨天自动进位 */
+export function shiftMealSlot(
+  slot: { mealDate: string; mealType: MealType },
+  steps: number,
+): { mealDate: string; mealType: MealType } {
+  let index = MEAL_TYPES.indexOf(slot.mealType) + steps;
+  let mealDate = slot.mealDate;
+  while (index >= MEAL_TYPES.length) {
+    index -= MEAL_TYPES.length;
+    mealDate = addDaysToCalendarDate(mealDate, 1);
+  }
+  while (index < 0) {
+    index += MEAL_TYPES.length;
+    mealDate = addDaysToCalendarDate(mealDate, -1);
+  }
+  return { mealDate, mealType: MEAL_TYPES[index] as MealType };
+}
+
+/**
+ * 默认餐次：从「今天早餐」往后找第一个还没过截止时刻的餐次。
+ * 22:00 打开 App 时不会再默认到今天晚餐（已过 21:30 截止），而是明天早餐——
+ * 点菜页一进来就能提交，避免「默认餐次已结束」的别扭体验。
+ */
 export function defaultMealSlot(): { mealDate: string; mealType: MealType } {
-  const hour = new Date().getHours();
-  const mealType: MealType = hour < 10 ? 'BREAKFAST' : hour < 15 ? 'LUNCH' : 'DINNER';
-  return { mealDate: todayCalendarDate(), mealType };
+  const now = new Date();
+  const today = todayCalendarDate();
+  const candidates: { mealDate: string; mealType: MealType }[] = [
+    ...MEAL_TYPES.map((mealType) => ({ mealDate: today, mealType })),
+    ...MEAL_TYPES.map((mealType) => ({
+      mealDate: addDaysToCalendarDate(today, 1),
+      mealType,
+    })),
+  ];
+  return (
+    candidates.find((slot) => !isMealSlotEnded(slot.mealDate, slot.mealType, [], now).ended) ?? {
+      mealDate: addDaysToCalendarDate(today, 1),
+      mealType: 'BREAKFAST',
+    }
+  );
+}
+
+/**
+ * CookingReviewItem（菜库时间线形状）→ OrderDishReview（订单内嵌形状）。
+ * 两者字段几乎一致，差在订单内嵌版没有 orderId、且 isAutoDefault 必填——
+ * 种子数据走一次归一化，“订单里的 reviews” 与 “菜库里的 recentReviews” 永远同一份内容。
+ */
+export function toOrderDishReview(review: CookingReviewItem): OrderDishReview {
+  return {
+    id: review.id,
+    dishId: review.dishId,
+    authorId: review.authorId,
+    authorName: review.authorName,
+    rating: review.rating ?? null,
+    reaction: review.reaction,
+    quickTags: review.quickTags,
+    content: review.content,
+    isAutoDefault: review.isAutoDefault ?? false,
+    createdAt: review.createdAt,
+  };
+}
+
+/** 15 天自动默认好评的订单内嵌形状（Mock 与真后端同一套语义） */
+export function autoDefaultOrderReview(params: {
+  id: string;
+  dishId: string;
+  authorId: string;
+  authorName: string;
+  createdAt: string;
+}): OrderDishReview {
+  return {
+    id: params.id,
+    dishId: params.dishId,
+    authorId: params.authorId,
+    authorName: params.authorName,
+    rating: 'EXCELLENT',
+    reaction: 'LIKE',
+    quickTags: [],
+    content: AUTO_DEFAULT_REVIEW_CONTENT,
+    isAutoDefault: true,
+    createdAt: params.createdAt,
+  };
 }
 
 /**
@@ -395,6 +529,8 @@ const REVIEW_RIBS_LIKE_WIFE: CookingReviewItem = {
   authorName: '李慧',
   authorRole: 'DINER',
   reaction: 'LIKE',
+  // v1.5 三档评价：李慧给红烧排骨打了「优」，做菜页与订单页都按 rating 渲染已评徽标
+  rating: 'EXCELLENT',
   quickTags: ['超下饭', '咸淡刚好'],
   content: '👍 好吃再做',
   createdAt: iso(22, 19, 20),
@@ -408,6 +544,7 @@ const REVIEW_RIBS_LIKE_KID: CookingReviewItem = {
   authorName: '王小宝',
   authorRole: 'DINER',
   reaction: 'LIKE',
+  rating: 'EXCELLENT',
   quickTags: ['火候绝了'],
   content: '排骨好嫩，下次还要吃！',
   createdAt: iso(22, 19, 26),
@@ -422,6 +559,7 @@ const REVIEW_TOMATO_FEEDBACK: CookingReviewItem = {
   authorName: '李慧',
   authorRole: 'DINER',
   reaction: 'NOTE',
+  rating: 'GOOD',
   quickTags: ['下次少盐'],
   content: '今天番茄偏酸，糖可以多一点点。',
   createdAt: iso(22, 19, 32),
@@ -841,12 +979,37 @@ export function createMockOrders(): MealOrder[] {
     }),
   ];
 
+  /**
+   * v1.5 演示用「超过 15 天一直没人评」的餐次：
+   * 一进来就能在「餐次记录」里看到系统自动补写的默认好评，而不是一片空白。
+   */
+  const oldCompletedItems: OrderItem[] = [
+    orderItem({
+      id: '44444444-4444-4444-8444-000000000031',
+      orderId: ORDER_OLD_COMPLETED_ID,
+      requesterId: DINER_WIFE_ID,
+      requesterName: '李慧',
+      dishId: DISH_IDS.tomatoSoup,
+      dishName: '番茄蛋汤',
+      quantity: 1,
+      remark: null,
+      status: 'CONFIRMED',
+      createdAt: iso(3, 9, 12),
+      decidedBy: CHEF_ID,
+      decidedAt: iso(3, 9, 20),
+    }),
+  ];
+
+  // 演示餐次按「此刻还能不能点」自动选位：任何时段打开 App 都有一单可追加、一单进行中。
+  const openSlot = defaultMealSlot();
+  const approvedSlot = shiftMealSlot(openSlot, 1);
+
   return [
     {
       id: ORDER_OPEN_ID,
       familyId: MOCK_FAMILY_ID,
-      mealDate: todayCalendarDate(),
-      mealType: 'DINNER',
+      mealDate: openSlot.mealDate,
+      mealType: openSlot.mealType,
       status: 'OPEN',
       note: '我 7 点到家，早点开火',
       // v1.2 用餐元数据：让「扫码进来看一眼」就能看到人数 / 开饭时间 / 口味标签的完整效果
@@ -866,14 +1029,15 @@ export function createMockOrders(): MealOrder[] {
       cancelReason: null,
       version: 2,
       items: openItems,
+      reviews: [],
       createdAt: iso(23, 17, 20),
       updatedAt: iso(23, 17, 46),
     },
     {
       id: ORDER_APPROVED_ID,
       familyId: MOCK_FAMILY_ID,
-      mealDate: todayCalendarDate(),
-      mealType: 'LUNCH',
+      mealDate: approvedSlot.mealDate,
+      mealType: approvedSlot.mealType,
       status: 'APPROVED',
       note: '中午简单吃，鲈鱼是给小宝补的',
       // 已开火的历史餐次同样补上用餐元数据，方便详情页 / 厨房卡片统一渲染（不必判空）
@@ -893,6 +1057,7 @@ export function createMockOrders(): MealOrder[] {
       cancelReason: null,
       version: 5,
       items: approvedItems,
+      reviews: [],
       createdAt: iso(21, 9, 12),
       updatedAt: iso(21, 9, 35),
     },
@@ -919,8 +1084,50 @@ export function createMockOrders(): MealOrder[] {
       cancelReason: null,
       version: 6,
       items: completedItems,
+      // 排骨两人评了「优」、番茄炒蛋一条「良」；蒜蓉西兰花**没人评**
+      // → 食客一进订单就能看到「待评价（剩 N 天默认好评）」并实际点一下三档按钮
+      reviews: [
+        toOrderDishReview(REVIEW_RIBS_LIKE_WIFE),
+        toOrderDishReview(REVIEW_RIBS_LIKE_KID),
+        toOrderDishReview(REVIEW_TOMATO_FEEDBACK),
+      ],
       createdAt: iso(22, 9, 12),
       updatedAt: iso(22, 19, 40),
+    },
+    {
+      id: ORDER_OLD_COMPLETED_ID,
+      familyId: MOCK_FAMILY_ID,
+      mealDate: addDaysToCalendarDate(todayCalendarDate(), -20),
+      mealType: 'DINNER',
+      status: 'COMPLETED',
+      note: '这顿之后一直忙，没顾上评价',
+      dinersCount: 3,
+      expectedServeTime: '18:30',
+      tasteTags: [],
+      wishRequests: [],
+      chefUserId: CHEF_ID,
+      chefNickname: '王建国',
+      lockedBy: CHEF_ID,
+      lockedByName: '王建国',
+      lockedAt: iso(3, 9, 22),
+      approvedAt: iso(3, 9, 25),
+      completedAt: iso(3, 19, 40),
+      cancelledBy: null,
+      cancelledAt: null,
+      cancelReason: null,
+      version: 3,
+      items: oldCompletedItems,
+      reviews: [
+        autoDefaultOrderReview({
+          id: '99999999-9999-4999-8999-000000000021',
+          dishId: DISH_IDS.tomatoSoup,
+          authorId: DINER_WIFE_ID,
+          authorName: '李慧',
+          createdAt: iso(3, 19, 40),
+        }),
+      ],
+      createdAt: iso(3, 9, 12),
+      updatedAt: iso(3, 19, 40),
     },
   ];
 }

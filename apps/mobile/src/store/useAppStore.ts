@@ -12,8 +12,11 @@
  *    `applyRealtimeEvent()` 做「toast + 增量刷新」，不整页重载。
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
 import { create } from 'zustand';
 import {
+  AUTO_REVIEW_DAYS,
+  MEAL_TYPE_LABELS,
   WS_EVENTS,
   WsChefHandoverChangedPayloadSchema,
   WsDishChangedPayloadSchema,
@@ -53,6 +56,7 @@ import type {
   OrderWish,
   OrderWishInput,
   RegisterRequest,
+  ReviewRating,
   ReviewReaction,
   ShoppingListItem,
   ShoppingListResponse,
@@ -73,6 +77,7 @@ import {
   MOCK_FAMILY_ID,
   MOCK_INVITE_CODE,
   addDaysToCalendarDate,
+  autoDefaultOrderReview,
   createMockDishDetails,
   createMockDishes,
   createMockFamily,
@@ -83,9 +88,11 @@ import {
   createMockTokens,
   createMockUser,
   defaultMealSlot,
+  isMealSlotEnded,
   mealSlotLabel,
   getOrderAnchorTimestamp,
   todayCalendarDate,
+  toOrderDishReview,
   type BlindboxPlan,
 } from '../services/mock-data';
 import { buildShoppingList } from '../services/shopping-list';
@@ -208,7 +215,13 @@ export interface AuthResult {
 
 export type OrderReviewInput =
   | string
-  | { reaction?: ReviewReaction; quickTags?: string[]; content?: string };
+  | {
+      /** v1.5 电商三档：优 / 良 / 中（带了 rating 就能一键提交，不必写文字） */
+      rating?: ReviewRating;
+      reaction?: ReviewReaction;
+      quickTags?: string[];
+      content?: string;
+    };
 
 export interface ItemDecisionInput {
   action: 'CONFIRM' | 'REJECT' | 'ADJUST';
@@ -488,6 +501,8 @@ export interface AppActions {
 
   // ---------------------------------------------------------------- 数据与实时
   refreshWorkspace: () => Promise<void>;
+  /** v1.5：按日期区间杬需拉订单（食客订单页 / 餐次记录页切日期时调） */
+  loadOrdersByDateRange: (query: OrderDateRange) => Promise<void>;
   loadOrderDetail: (orderId: string) => Promise<void>;
   loadShoppingList: (orderId: string) => Promise<void>;
   connectRealtime: () => void;
@@ -571,7 +586,9 @@ function demoSeed(): Pick<
 > {
   const details = createMockDishDetails();
   const dishes = createMockDishes();
-  const orders = createMockOrders();
+  // 种子数据先跑一遍「15 天自动默认好评」：超过 15 天还没人评的餐次直接落成好评，
+  // 历史餐次不会永远停在「待评价」（真后端由定时任务做同一件事）。
+  const orders = withAutoDefaultReviews(createMockOrders()).orders;
   const members = createMockMembers();
   const reviews: Record<string, CookingReviewItem[]> = {};
   for (const detail of details) {
@@ -752,6 +769,211 @@ function sortOrders(orders: MealOrder[]): MealOrder[] {
     }
     return a.mealDate < b.mealDate ? 1 : -1;
   });
+}
+
+/** 一天 = 24h 毫秒，给「15 天未评」判定用 */
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 开饭本地系统通知（v1.5）。
+ *
+ * 只做三件事：web 直接跳过 → 静默查权限（不弹授权弹窗）→ 有权限才发一条即时通知。
+ * 全程 try/catch：通知只是锦上添花，权限被拒 / 模拟器无通知通道 / 模块缺失
+ * 都不能把「大厨收尾」这个核心动作弄崩。
+ */
+async function notifyLocalMealReady(mealLabel: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    return;
+  }
+  try {
+    const Notifications = await import('expo-notifications');
+    const permission = await Notifications.getPermissionsAsync();
+    if (!permission.granted) {
+      return;
+    }
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: '🎉 开饭啦',
+        body: `${mealLabel}已做好，快来吃饭并给菜品打分吧`,
+        sound: true,
+      },
+      // null = 立即推送，不排队（做成定时的话人可能已经吃完了）
+      trigger: null,
+    });
+  } catch {
+    // 权限、通道、模块任一环节出错都静默放弃
+  }
+}
+
+/** 这单「可以吃」的菜：驳回的不算，一个都没点头的空单也不算 */
+function reviewableItems(order: MealOrder): OrderItem[] {
+  return order.items.filter(
+    (item) => item.status === 'CONFIRMED' || item.status === 'ADJUSTED',
+  );
+}
+
+/** 某位食客是否已经评过这单的这道菜（订单内嵌 reviews 就是唯一真相） */
+function hasReviewed(
+  order: MealOrder,
+  dishId: string,
+  authorId: string,
+): boolean {
+  return (order.reviews ?? []).some(
+    (review) => review.dishId === dishId && review.authorId === authorId,
+  );
+}
+
+/** 订单完结到现在的天数（用 completedAt，缺省用 mealDate 当天中午作作近似） */
+function daysSinceCompleted(order: MealOrder, now: Date): number {
+  const completedAt = order.completedAt
+    ? new Date(order.completedAt)
+    : new Date(`${order.mealDate}T12:00:00`);
+  const diff = now.getTime() - completedAt.getTime();
+  return diff / DAY_MS;
+}
+
+/**
+ * 我还没评的菜（v1.5 必评引导的唯一数据源）。
+ *
+ * 只算「已完结、还在 15 天窗口内、我点过而且我还没评」的菜：
+ * 超过 15 天系统已经默认好评，再去催人反而是打扰。
+ */
+export interface PendingReviewDish {
+  order: MealOrder;
+  dishId: string;
+  dishName: string;
+  /** 距离系统自动默认好评还有几天（至少 0） */
+  daysLeft: number;
+}
+
+/** 订单日期区间查询（今天 / 昨天 / 近 7 天 / 指定日期都由它兜底） */
+export interface OrderDateRange {
+  /** 单日查询（优先级最高） */
+  date?: string;
+  fromDate?: string;
+  toDate?: string;
+}
+
+/** 页面侧过滤：只靠本地已加载的订单就能切日期，不必每次都打网络 */
+export function matchesOrderDateRange(
+  mealDate: string,
+  range: OrderDateRange,
+): boolean {
+  if (range.date) {
+    return mealDate === range.date;
+  }
+  if (range.fromDate && range.toDate) {
+    return mealDate >= range.fromDate && mealDate <= range.toDate;
+  }
+  if (range.fromDate) {
+    return mealDate >= range.fromDate;
+  }
+  if (range.toDate) {
+    return mealDate <= range.toDate;
+  }
+  return mealDate === todayCalendarDate();
+}
+
+/** 按 id 去重后合并（远端拉回来的区间订单不覆盖本地更新过的同一单） */
+function mergeOrders(current: MealOrder[], incoming: MealOrder[]): MealOrder[] {
+  const byId = new Map<string, MealOrder>();
+  for (const order of current) {
+    byId.set(order.id, order);
+  }
+  for (const order of incoming) {
+    const existing = byId.get(order.id);
+    // 同一单以 version 更大的（或本地的）为准，避免旧响应把刚收尾的单打回 APPROVED
+    if (!existing || order.version >= existing.version) {
+      byId.set(order.id, order);
+    }
+  }
+  return sortOrders(Array.from(byId.values()));
+}
+
+export function selectPendingReviews(state: AppState): PendingReviewDish[] {
+  const familyId = state.activeFamilyId;
+  const userId = state.user?.id;
+  if (!familyId || !userId) {
+    return [];
+  }
+  const now = new Date();
+  const result: PendingReviewDish[] = [];
+  for (const order of state.ordersByFamily[familyId] ?? []) {
+    if (order.status !== 'COMPLETED') {
+      continue;
+    }
+    const age = daysSinceCompleted(order, now);
+    if (age >= AUTO_REVIEW_DAYS) {
+      continue;
+    }
+    for (const item of reviewableItems(order)) {
+      if (item.requesterId !== userId || hasReviewed(order, item.dishId, userId)) {
+        continue;
+      }
+      result.push({
+        order,
+        dishId: item.dishId,
+        dishName: item.dishName,
+        daysLeft: Math.max(0, Math.ceil(AUTO_REVIEW_DAYS - age)),
+      });
+    }
+  }
+  return result;
+}
+
+/** 评价成功后的 toast 文案：三档评价与纯文字反馈要说得不一样 */
+function reviewToastText(rating: ReviewRating | undefined, reaction: ReviewReaction): string {
+  switch (rating) {
+    case 'EXCELLENT':
+      return '🌟 给了「优」，大厨看到会最有劲';
+    case 'GOOD':
+      return '👍 给了「良」，谢谢你的评分';
+    case 'AVERAGE':
+      return '🤔 给了「中」，大厨会想办法改进';
+    default:
+      return reaction === 'LIKE'
+        ? '👍 已夸给大厨听：好吃再做！'
+        : '反馈记下了，下次做这道菜会提醒大厨';
+  }
+}
+
+/**
+ * 15 天自动默认好评（Mock 侧的“定时任务”）。
+ *
+ * bootstrap / enterDemo / 切身份时跑一遍，把已经超过 15 天还没人评的菜补上
+ * `rating: 'EXCELLENT', isAutoDefault: true`，历史餐次就不会永远是「待评价」。
+ * 幂等：已有任何人评过的菜不再补；补过一次的菜不会补第二次。
+ */
+function withAutoDefaultReviews(
+  orders: MealOrder[],
+  now: Date = new Date(),
+): { orders: MealOrder[]; changed: boolean } {
+  let changed = false;
+  const next = orders.map((order) => {
+    if (order.status !== 'COMPLETED') {
+      return order;
+    }
+    if (daysSinceCompleted(order, now) < AUTO_REVIEW_DAYS) {
+      return order;
+    }
+    const additions = reviewableItems(order)
+      .filter((item) => !hasReviewed(order, item.dishId, item.requesterId))
+      .map((item) =>
+        autoDefaultOrderReview({
+          id: makeId(),
+          dishId: item.dishId,
+          authorId: item.requesterId,
+          authorName: item.requesterName,
+          createdAt: now.toISOString(),
+        }),
+      );
+    if (additions.length === 0) {
+      return order;
+    }
+    changed = true;
+    return { ...order, reviews: [...(order.reviews ?? []), ...additions] };
+  });
+  return { orders: next, changed };
 }
 
 const SHOPPING_GROUP_ORDER: IngredientCategory[] = ['MAIN', 'AUXILIARY', 'SEASONING'];
@@ -1816,6 +2038,17 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     });
     await persistSession(get());
     get().showToast(`已切换到 ${member.nickname}`, 'info');
+    // 切到食客身份且上一餐还没评：立刻推一句，否则「开饭提醒」会沉在未读角标里没人点
+    if (member.role === DINER_ROLE) {
+      const pending = selectPendingReviews(get());
+      const latest = pending[0];
+      if (latest) {
+        get().showToast(
+          `📝 ${mealSlotLabel(latest.order.mealDate, latest.order.mealType)}还有 ${pending.length} 道菜待评价，去评一下`,
+          'info',
+        );
+      }
+    }
     return { ok: true, message: '已切换' };
   },
 
@@ -2229,6 +2462,19 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 
     const { cartMealDate, cartMealType, cartNote } = state;
     const orders = state.ordersByFamily[familyId] ?? [];
+
+    // v1.5：餐次结束后不许再创建也不许加菜，Mock 也要和真后端 E4001 同一句人话
+    const slotState = isMealSlotEnded(cartMealDate, cartMealType, orders);
+    if (slotState.ended) {
+      return {
+        ok: false,
+        message:
+          slotState.reason === 'COMPLETED'
+            ? '这一餐已经做完了，换下一顿吧'
+            : '该餐次已结束，不可再创建或加菜',
+      };
+    }
+
     const existing = orders.find(
       (order) =>
         order.mealDate === cartMealDate &&
@@ -2326,6 +2572,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       completedAt: null,
       version: 1,
       items,
+      reviews: [],
       createdAt: stamp,
       updatedAt: stamp,
     };
@@ -2972,6 +3219,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
             ),
           },
         }));
+        // 真实模式主要靠别人端的 WS 提醒；自己手机上也给一条本地通知，收尾的人一抬头就能看到
+        void notifyLocalMealReady(mealSlotLabel(updated.mealDate, updated.mealType));
         get().showToast('这一餐收尾了，复盘会留在菜库里', 'success');
         return { ok: true, message: '已完成' };
       } catch (error) {
@@ -2994,8 +3243,14 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           candidate.id === orderId ? updated : candidate,
         ),
       },
+      // Mock 下没有对方端，直接把「开饭提醒」写进本地未读，切到食客身份就能看到
+      unreadNotifications: current.unreadNotifications + 1,
     }));
-    get().showToast('这一餐收尾了，复盘会留在菜库里', 'success');
+    void persistSession(get());
+    const mealLabel = mealSlotLabel(updated.mealDate, updated.mealType);
+    // 一句话说两件事：这单归档了 + 家人可以开饭打分了
+    get().showToast(`🎉 ${mealLabel}已做好，一家人快来吃饭并给菜品打分吧`, 'success');
+    void notifyLocalMealReady(mealLabel);
     return { ok: true, message: '已完成' };
   },
 
@@ -3059,42 +3314,68 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   },
 
   async createOrderReview(orderId, dishId, input) {
-    const raw = typeof input === 'string' ? { reaction: 'NOTE' as const, content: input } : input;
-    const reaction: ReviewReaction = raw.reaction ?? 'NOTE';
+    const raw =
+      typeof input === 'string' ? { reaction: 'NOTE' as const, content: input } : input;
+    const rating: ReviewRating | undefined = raw.rating;
+    const reaction: ReviewReaction =
+      raw.reaction ??
+      (rating === 'EXCELLENT' || rating === 'GOOD'
+        ? 'LIKE'
+        : rating === 'AVERAGE'
+          ? 'NOTE'
+          : 'NOTE');
     const quickTags = Array.from(
       new Set((raw.quickTags ?? []).map((tag) => tag.trim()).filter((tag) => tag.length > 0)),
     ).slice(0, 6);
     const trimmed = (raw.content ?? '').trim();
 
-    if (reaction === 'NOTE' && trimmed.length === 0 && quickTags.length === 0) {
+    // 带了三档评价（优/良/中）就能一键提交，文字与标签都只是加分项
+    if (rating === undefined && reaction === 'NOTE' && trimmed.length === 0 && quickTags.length === 0) {
       return { ok: false, message: '写一句评价或选个标签吧' };
     }
+    const fallbackContent =
+      rating === 'AVERAGE'
+        ? '一般般，下次换个做法试试'
+        : rating === 'GOOD'
+          ? '👍 还不错，下次可以再做'
+          : rating === 'EXCELLENT'
+            ? '🌟 太好吃了，下次还要'
+            : '👍 好吃再做';
     const finalContent =
       trimmed.length > 0
         ? trimmed
         : quickTags.length > 0
           ? quickTags.join(' · ')
-          : '👍 好吃再做';
+          : fallbackContent;
 
     const state = get();
+    const familyId = state.activeFamilyId;
+    const order = familyId
+      ? (state.ordersByFamily[familyId] ?? []).find((candidate) => candidate.id === orderId) ?? null
+      : null;
+    const myUserId = state.user?.id ?? null;
+
+    // 防重（E4010）：同一个人对同一单的同一道菜只能评一次，先在本地拦一次，
+    // 不去打一圈网络再被后端拒绝——食客点第二遍时会看到「已经评过了」而不是转圈。
+    if (order && myUserId && hasReviewed(order, dishId, myUserId)) {
+      return { ok: false, message: '这道菜你已经评价过了' };
+    }
 
     if (realMode()) {
-      const familyId = state.activeFamilyId;
       if (!familyId) {
         return { ok: false, message: '请先进入一个家庭' };
       }
       try {
         await remote.createReviewRemote(familyId, orderId, {
           dishId,
+          rating,
           reaction,
           quickTags: quickTags.length > 0 ? quickTags : undefined,
           content: trimmed.length > 0 ? trimmed : undefined,
         });
         await get().loadDishDetail(dishId);
-        get().showToast(
-          reaction === 'LIKE' ? '👍 已夸给大厨听：好吃再做！' : '反馈记下了，下次做这道菜会提醒大厨',
-          'success',
-        );
+        await get().loadOrderDetail(orderId);
+        get().showToast(reviewToastText(rating, reaction), 'success');
         return { ok: true, message: '已记录' };
       } catch (error) {
         return { ok: false, message: errorMessage(error, '评价没存上，稍后再试') };
@@ -3115,6 +3396,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       authorName: user?.nickname ?? '家人',
       authorRole,
       reaction,
+      rating: rating ?? null,
       quickTags,
       content: finalContent,
       createdAt: nowIso(),
@@ -3126,6 +3408,13 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           ? {
               ...candidate,
               likeCount: (candidate.likeCount ?? 0) + (reaction === 'LIKE' ? 1 : 0),
+              ratingSummary: rating
+                ? {
+                    ...(candidate.ratingSummary ?? { EXCELLENT: 0, GOOD: 0, AVERAGE: 0 }),
+                    [rating]:
+                      (candidate.ratingSummary?.[rating] ?? 0) + 1,
+                  }
+                : candidate.ratingSummary,
               myNotes:
                 isOwnerNote && trimmed.length > 0
                   ? candidate.myNotes && candidate.myNotes.trim().length > 0
@@ -3149,15 +3438,39 @@ export const useAppStore = create<AppStore>()((set, get) => ({
             ? {
                 ...dish,
                 likeCount: (dish.likeCount ?? 0) + (reaction === 'LIKE' ? 1 : 0),
+                ratingSummary: rating
+                  ? {
+                      ...(dish.ratingSummary ?? { EXCELLENT: 0, GOOD: 0, AVERAGE: 0 }),
+                      [rating]: (dish.ratingSummary?.[rating] ?? 0) + 1,
+                    }
+                  : dish.ratingSummary,
                 successCookCount: isOwnerNote ? dish.successCookCount + 1 : dish.successCookCount,
                 updatedAt: review.createdAt,
               }
             : dish,
         );
       }
+      // 订单内嵌 reviews 同步追加：评价完立刻回列表就能看到「已评 · 优」，不用整页重拉
+      const nextOrdersByFamily = { ...current.ordersByFamily };
+      for (const familyKey of Object.keys(current.ordersByFamily)) {
+        const list = current.ordersByFamily[familyKey] ?? [];
+        if (!list.some((item) => item.id === orderId)) {
+          continue;
+        }
+        nextOrdersByFamily[familyKey] = list.map((item) =>
+          item.id === orderId
+            ? {
+                ...item,
+                reviews: [...(item.reviews ?? []), toOrderDishReview(review)],
+                updatedAt: review.createdAt,
+              }
+            : item,
+        );
+      }
       return {
         dishDetails: nextDetails,
         dishesByFamily: nextDishesByFamily,
+        ordersByFamily: nextOrdersByFamily,
         reviewsByDish: {
           ...current.reviewsByDish,
           [dishId]: [review, ...(current.reviewsByDish[dishId] ?? [])],
@@ -3165,14 +3478,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       };
     });
     void persistSession(get());
-    get().showToast(
-      reaction === 'LIKE' ? '👍 已夸给大厨听：好吃再做！' : '反馈记下了，下次做这道菜会提醒大厨',
-      'success',
-    );
+    get().showToast(reviewToastText(rating, reaction), 'success');
     return { ok: true, message: '已记录' };
   },
-
-  // ---------------------------------------------------------------- 买菜清单
 
   toggleShoppingItem(orderId, itemId) {
     const stamp = nowIso();
@@ -3267,10 +3575,10 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   markAllShoppingBought(orderId) {
     const stamp = nowIso();
     const before = get().shoppingListByOrder[orderId];
+    // 「全部已买」只作用于**今日必买项**（groups）。常备调料本来就不计入待买，
+    // 把它们一起标成已买会让「缺了必买」的搬回动作失去意义。
     const pending = before
-      ? [...before.groups.flatMap((group) => group.items), ...before.pantryItems].filter(
-          (item) => !item.isBought,
-        )
+      ? before.groups.flatMap((group) => group.items).filter((item) => !item.isBought)
       : [];
 
     set((state) => {
@@ -3289,7 +3597,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           [orderId]: {
             ...list,
             groups: list.groups.map((group) => ({ ...group, items: group.items.map(buy) })),
-            pantryItems: list.pantryItems.map(buy),
+            // 常备区原样保留（不做任何改动）
+            pantryItems: list.pantryItems,
           },
         },
       };
@@ -3571,6 +3880,47 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     }
   },
 
+  async loadOrdersByDateRange(query) {
+    const familyId = get().activeFamilyId;
+    if (!familyId) {
+      return;
+    }
+    if (!realMode()) {
+      set((state) => {
+        const current = state.ordersByFamily[familyId] ?? [];
+        const swept = withAutoDefaultReviews(current);
+        if (!swept.changed) {
+          return {};
+        }
+        return {
+          ordersByFamily: {
+            ...state.ordersByFamily,
+            [familyId]: sortOrders(swept.orders),
+          },
+        };
+      });
+      return;
+    }
+    set({ workspaceLoading: true });
+    try {
+      const incoming = await remote.listOrdersRemote(familyId, {
+        ...(query.date ? { date: query.date } : {}),
+        ...(query.fromDate ? { fromDate: query.fromDate } : {}),
+        ...(query.toDate ? { toDate: query.toDate } : {}),
+      });
+      set((state) => ({
+        ordersByFamily: {
+          ...state.ordersByFamily,
+          [familyId]: mergeOrders(state.ordersByFamily[familyId] ?? [], incoming),
+        },
+        workspaceLoading: false,
+      }));
+    } catch (error) {
+      set({ workspaceLoading: false });
+      get().showToast(errorMessage(error, '历史订单没拉下来，稍后再试'), 'warn');
+    }
+  },
+
   async loadOrderDetail(orderId) {
     const familyId = get().activeFamilyId;
     if (!realMode() || !familyId) {
@@ -3677,7 +4027,14 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       case WS_EVENTS.ORDER_COMPLETED: {
         const parsed = WsOrderCompletedPayloadSchema.safeParse(payload);
         if (parsed.success && parsed.data.familyId === familyId) {
-          get().showToast('开饭啦 🎉', 'success');
+          const { orderId, mealType } = parsed.data;
+          // 先把这单详情拉回来（状态变 COMPLETED 后页面直接能看到「去评价」），
+          // 拉不到也不影响下面的提醒，用户在列表页刷新次就能看到。
+          void get().loadOrderDetail(orderId);
+          const mealLabel = mealType ? MEAL_TYPE_LABELS[mealType] : '这一餐';
+          set((current) => ({ unreadNotifications: current.unreadNotifications + 1 }));
+          get().showToast(`🎉 开饭啦！${mealLabel}已做好，快来吃饭并给菜品打分吧`, 'success');
+          void notifyLocalMealReady(mealLabel);
         }
         break;
       }
@@ -3941,6 +4298,26 @@ export function selectChefMenu(state: AppState): DishSummary[] {
 /** 我的私房菜库：每人只看并维护自己的菜（大厨/食客一致） */
 export function selectMyDishes(state: AppState): DishSummary[] {
   return filterDishesByOwner(selectActiveDishes(state), state.user?.id ?? null);
+}
+
+const otherDishesCache = new WeakMap<DishSummary[], Map<string, DishSummary[]>>();
+
+/** 家人的菜库（除我之外的其他成员的菜，严格与我的菜库互斥，v1.5 需求 #11） */
+export function selectOtherFamilyDishes(state: AppState): DishSummary[] {
+  const dishes = selectActiveDishes(state);
+  const myId = state.user?.id ?? '';
+  let byExclude = otherDishesCache.get(dishes);
+  if (!byExclude) {
+    byExclude = new Map<string, DishSummary[]>();
+    otherDishesCache.set(dishes, byExclude);
+  }
+  const cached = byExclude.get(myId);
+  if (cached) {
+    return cached;
+  }
+  const filtered = dishes.filter((dish) => dish.createdBy !== myId);
+  byExclude.set(myId, filtered);
+  return filtered;
 }
 
 /** 家庭当前 PENDING 交接（无论我是哪一方） */

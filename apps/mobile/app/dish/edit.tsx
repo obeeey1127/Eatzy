@@ -105,7 +105,6 @@ export default function DishEditScreen() {
   // 新建菜品且带 prefillName 时直接预填，省掉大厨再手打一遍心愿菜的名字
   const [name, setName] = useState(isEditing ? '' : prefillName);
   const [category, setCategory] = useState<DishCategory>('MEAT');
-  const [status, setStatus] = useState<DishStatus>('CAN_COOK');
   const [prepTime, setPrepTime] = useState('');
   const [notes, setNotes] = useState('');
   const [coverUri, setCoverUri] = useState<string | null>(null);
@@ -132,7 +131,6 @@ export default function DishEditScreen() {
     hydratedRef.current = true;
     setName(detail.name);
     setCategory(detail.category);
-    setStatus(detail.status);
     setPrepTime(detail.prepTimeMinutes ? String(detail.prepTimeMinutes) : '');
     setNotes(detail.myNotes ?? '');
     setCoverUri(detail.coverUrl);
@@ -255,7 +253,8 @@ export default function DishEditScreen() {
       name: name.trim(),
       coverUrl,
       category,
-      status,
+      // v1.5 需求 #13：菜库只保存正式菜品，不再在菜库维护「心愿单」状态
+      status: 'CAN_COOK' as DishStatus,
       prepTimeMinutes: prepTimeMinutes === null ? null : Math.min(600, Math.round(prepTimeMinutes)),
       myNotes: notes.trim().length > 0 ? notes.trim() : null,
       externalLinks: validLinks.map((row) => ({
@@ -362,7 +361,8 @@ export default function DishEditScreen() {
           />
           {isEditing ? (
             <Button label="删除这道菜" variant="danger" size="md" fullWidth onPress={confirmDelete} />
-          ) : null}        </>
+          ) : null}
+        </>
       }
     >
       {/* 封面 */}
@@ -442,31 +442,6 @@ export default function DishEditScreen() {
               >
                 <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
                   {DISH_CATEGORY_LABELS[item]}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        <Text style={[typography.caption, styles.fieldLabel]}>状态</Text>
-        <View style={styles.chipRow}>
-          {(
-            [
-              { key: 'CAN_COOK' as DishStatus, label: '拿手菜（现在就能做）' },
-              { key: 'WANT_TO_TRY' as DishStatus, label: '心愿单（想试试）' },
-            ]
-          ).map((item) => {
-            const active = status === item.key;
-            return (
-              <Pressable
-                key={item.key}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                onPress={() => setStatus(item.key)}
-                style={[styles.chip, active ? styles.chipActive : null]}
-              >
-                <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
-                  {item.label}
                 </Text>
               </Pressable>
             );

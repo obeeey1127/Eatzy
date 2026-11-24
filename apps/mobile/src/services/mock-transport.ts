@@ -39,6 +39,9 @@ import {
   createMockShoppingList,
   createMockTokens,
   createMockUser,
+  isMealSlotEnded,
+  toOrderDishReview,
+  todayCalendarDate,
 } from './mock-data';
 import { buildShoppingList } from './shopping-list';
 
@@ -513,7 +516,60 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
     // ------------------------------------------------------------ 点单
     // 同菜品：list 与 create 同 URL，必须靠方法区分。
     if (method === 'GET' && matches(route, API_ROUTES.orders.list(':fid'))) {
-      return ok({ orders });
+      // O1：默认只回「当天 + 进行中」的餐次；带 date / fromDate / toDate 时按区间过滤。
+      const dateParam = typeof request.query.date === 'string' ? request.query.date : null;
+      const fromDate = typeof request.query.fromDate === 'string' ? request.query.fromDate : null;
+      const toDate = typeof request.query.toDate === 'string' ? request.query.toDate : null;
+      const mealTypeParam =
+        typeof request.query.mealType === 'string' ? request.query.mealType : null;
+      const statusParam = typeof request.query.status === 'string' ? request.query.status : null;
+      const includeActive = request.query.includeActive === true || request.query.includeActive === 'true';
+      const today = todayCalendarDate();
+      const inRange = (mealDate: string): boolean => {
+        if (dateParam) {
+          return mealDate === dateParam;
+        }
+        if (fromDate && toDate) {
+          return mealDate >= fromDate && mealDate <= toDate;
+        }
+        if (fromDate) {
+          return mealDate >= fromDate;
+        }
+        if (toDate) {
+          return mealDate <= toDate;
+        }
+        // 无任何日期参数：默认只当天
+        return mealDate === today;
+      };
+      const filteredOrders = orders.filter((order) => {
+        if (!inRange(order.mealDate)) {
+          return false;
+        }
+        if (mealTypeParam && order.mealType !== mealTypeParam) {
+          return false;
+        }
+        if (statusParam && order.status !== statusParam) {
+          return false;
+        }
+        return true;
+      });
+      const activeOrders = includeActive
+        ? orders.filter((order) =>
+            order.status === 'OPEN' || order.status === 'LOCKED' || order.status === 'APPROVED'
+              ? !filteredOrders.some((picked) => picked.id === order.id)
+              : false,
+          )
+        : [];
+      const sorted = [...filteredOrders, ...activeOrders].sort((a, b) =>
+        a.mealDate === b.mealDate
+          ? a.createdAt < b.createdAt
+            ? 1
+            : -1
+          : a.mealDate < b.mealDate
+            ? 1
+            : -1,
+      );
+      return ok({ orders: sorted });
     }
     if (matches(route, API_ROUTES.orders.detail(':fid', ':orderId'))) {
       const orderId = route.split('/').pop();
@@ -575,6 +631,18 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
       const mealType = payload.mealType === 'BREAKFAST' || payload.mealType === 'LUNCH' || payload.mealType === 'DINNER'
         ? payload.mealType
         : 'DINNER';
+      // v1.5 O2：餐次结束后谁都不能再下单/加菜（已完成 / 日期已过 / 今天已过截止时刻）。
+      // 这一条必须在「找现有单」之前拦，否则会给已完结的餐次追加明细。
+      const slotState = isMealSlotEnded(mealDate, mealType, w.orders);
+      if (slotState.ended) {
+        fail(
+          'E4001',
+          slotState.reason === 'COMPLETED'
+            ? '这一餐已经做完了，换下一顿吧'
+            : '该餐次已结束，不可再创建或加菜',
+        );
+      }
+
       const existing = w.orders.find(
         (order) => order.mealDate === mealDate && order.mealType === mealType && order.status !== 'CANCELLED' && order.status !== 'COMPLETED',
       );
@@ -689,6 +757,7 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         cancelReason: null,
         version: 1,
         items: newItems,
+        reviews: [],
         createdAt: stamp,
         updatedAt: stamp,
       };
@@ -933,7 +1002,7 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         order: updated,
       });
     }
-    // O14 食客夸菜 / 口味反馈：v1.3 起放宽到全家庭成员（不只大厨），只拦已取消的单
+    // O14 食客餐品三档评价 / 口味反馈：v1.5 起支持 rating，且同一人同单同菜只能评一次（E4010）
     if (method === 'POST' && matches(route, API_ROUTES.orders.reviews(':fid', ':orderId'))) {
       const orderId = route.split('/').slice(-2)[0] ?? '';
       const order = w.orders.find((item) => item.id === orderId);
@@ -948,7 +1017,32 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
       if (!detail) {
         fail('E3001', '菜品不存在或已被删除');
       }
-      const reaction = payload.reaction === 'LIKE' ? ('LIKE' as const) : ('NOTE' as const);
+      const rating =
+        payload.rating === 'EXCELLENT' || payload.rating === 'GOOD' || payload.rating === 'AVERAGE'
+          ? payload.rating
+          : null;
+      // 防重：同一个人对同一单的同一道菜只能评一次（重复提交直接 E4010）
+      const duplicate =
+        w.reviews.some(
+          (review) =>
+            review.orderId === orderId &&
+            review.dishId === dishId &&
+            review.authorId === user.id,
+        ) ||
+        (order.reviews ?? []).some(
+          (review) => review.dishId === dishId && review.authorId === user.id,
+        );
+      if (duplicate) {
+        fail('E4010', '这道菜你已经评价过了');
+      }
+      const reaction =
+        rating === 'EXCELLENT' || rating === 'GOOD'
+          ? ('LIKE' as const)
+          : rating === 'AVERAGE'
+            ? ('NOTE' as const)
+            : payload.reaction === 'LIKE'
+              ? ('LIKE' as const)
+              : ('NOTE' as const);
       const quickTags = Array.isArray(payload.quickTags)
         ? (payload.quickTags as unknown[])
             .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
@@ -959,7 +1053,8 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         typeof payload.content === 'string' && payload.content.trim().length > 0
           ? payload.content.trim().slice(0, 2000)
           : '';
-      if (reaction === 'NOTE' && content.length === 0 && quickTags.length === 0) {
+      // 带了三档评价就可以一键提交；只有纯反馈（NOTE）才要求文字或标签
+      if (rating === null && reaction === 'NOTE' && content.length === 0 && quickTags.length === 0) {
         fail('E1001', '请输入评价或复盘内容');
       }
       const now = stamp();
@@ -971,6 +1066,7 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         authorName: user.nickname,
         authorRole: members.find((member) => member.userId === user.id)?.role ?? 'DINER',
         reaction,
+        rating,
         quickTags,
         // LIKE 可以不带文字，NOTE 若只选了快捷标签则用标签串联，确保 CookingReviewItemSchema content 非空
         content:
@@ -978,10 +1074,18 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
             ? content
             : quickTags.length > 0
               ? quickTags.join(' · ')
-              : '👍 好吃再做',
+              : rating === 'AVERAGE'
+                ? '一般般，下次换个做法试试'
+                : '👍 好吃再做',
         createdAt: now,
       };
       w.reviews = [review, ...w.reviews];
+      // 订单内嵌 reviews 同步追加：前端「已评 / 待评」直接读订单，不必再拉一次
+      w.orders = w.orders.map((item) =>
+        item.id === orderId
+          ? { ...item, reviews: [...(item.reviews ?? []), toOrderDishReview(review)], updatedAt: now }
+          : item,
+      );
       // 口碑计数与复盘时间线同步写回菜品详情（D3 再读时就是最新的）
       w.details = w.details.map((item) => {
         if (item.id !== dishId) {
@@ -989,9 +1093,11 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         }
         const nextLikeCount =
           reaction === 'LIKE' ? (item.likeCount ?? 0) + 1 : item.likeCount ?? 0;
+        const summary = item.ratingSummary ?? { EXCELLENT: 0, GOOD: 0, AVERAGE: 0 };
         return {
           ...item,
           likeCount: nextLikeCount,
+          ratingSummary: rating ? { ...summary, [rating]: summary[rating] + 1 } : summary,
           successCookCount:
             reaction === 'NOTE' && item.createdBy === user.id
               ? item.successCookCount + 1

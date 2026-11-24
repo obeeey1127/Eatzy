@@ -10,6 +10,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
+  AUTO_REVIEW_DAYS,
   MEAL_TYPE_LABELS,
   type OrderItem,
   type OrderStatus,
@@ -243,14 +244,6 @@ export default function OrderDetailScreen() {
             fullWidth
             onPress={() => router.replace('/(tabs)/diner')}
           />
-        ) : order.status === 'COMPLETED' ? (
-          <Button
-            label="去菜库留一句复盘"
-            variant="secondary"
-            size="lg"
-            fullWidth
-            onPress={() => router.replace('/(tabs)/dishes')}
-          />
         ) : undefined
       }
     >
@@ -309,6 +302,16 @@ export default function OrderDetailScreen() {
           </Text>
         ) : null}
       </Card>
+
+      {/* v1.5 需求 #7：已完结餐次直接提示食客三档打分，不再跳菜库写复盘 */}
+      {myRole !== 'CHEF' && order.status === 'COMPLETED' ? (
+        <Card tone="wash" padding={space.sm} style={styles.metaCard}>
+          <Text style={styles.metaTitle}>🌟 本餐餐品评价</Text>
+          <Text style={[typography.caption, styles.metaHint]}>
+            请为下面你点过的菜选择「优 / 良 / 中」打分；超过 {AUTO_REVIEW_DAYS} 天未评价将自动默认好评。
+          </Text>
+        </Card>
+      ) : null}
 
       {/* v1.2 家人心愿菜：谁许了什么、大厨怎么回的 */}
       <OrderWishes wishes={order.wishRequests ?? []} />
@@ -382,7 +385,7 @@ export default function OrderDetailScreen() {
 
                 {myRole !== 'CHEF' &&
                 isMe &&
-                (order.status === 'APPROVED' || order.status === 'COMPLETED') &&
+                order.status === 'COMPLETED' &&
                 (item.status === 'CONFIRMED' || item.status === 'ADJUSTED') ? (
                   <DishFeedbackBar
                     orderId={order.id}

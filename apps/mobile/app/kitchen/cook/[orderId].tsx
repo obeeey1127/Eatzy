@@ -38,10 +38,9 @@ import {
   Card,
   DiningMetaBar,
   EmptyState,
-  TagBadge,
 } from '../../../src/components';
 import { mealSlotLabel } from '../../../src/services/mock-data';
-import { selectOrderById, useAppStore } from '../../../src/store/useAppStore';
+import { selectMyDishes, selectOrderById, useAppStore } from '../../../src/store/useAppStore';
 import {
   colors,
   fonts,
@@ -93,6 +92,7 @@ export default function KitchenCookScreen() {
   const orderId = params.orderId ?? '';
 
   const order = useAppStore((state) => selectOrderById(state, orderId));
+  const myDishes = useAppStore(selectMyDishes);
   const dishDetails = useAppStore((state) => state.dishDetails);
   const loadDishDetail = useAppStore((state) => state.loadDishDetail);
   const loadOrderDetail = useAppStore((state) => state.loadOrderDetail);
@@ -101,11 +101,11 @@ export default function KitchenCookScreen() {
   const showToast = useAppStore((state) => state.showToast);
 
   const [index, setIndex] = useState(0);
-  const [checked, setChecked] = useState<Record<string, string[]>>({});
   const [doneItemIds, setDoneItemIds] = useState<string[]>([]);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewText, setReviewText] = useState('');
   const [saving, setSaving] = useState(false);
+  const [wishPromptNames, setWishPromptNames] = useState<string[]>([]);
   const [elapsed, setElapsed] = useState(0);
   const [running, setRunning] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -237,7 +237,7 @@ export default function KitchenCookScreen() {
   };
 
   const confirmLeave = () => {
-    Alert.alert('离开厨房模式？', '已开的倒计时会全部停掉，已勾选的配料也会回到未勾状态。', [
+    Alert.alert('离开厨房模式？', '已开的倒计时会全部停掉，确定先离开厨房模式吗？', [
       { text: '继续做菜', style: 'cancel' },
       {
         text: '先离开',
@@ -258,23 +258,6 @@ export default function KitchenCookScreen() {
     });
     return () => subscription.remove();
   });
-
-  const currentChecked = current ? checked[current.id] ?? [] : [];
-
-  const toggleIngredient = (ingredientId: string) => {
-    if (!current) {
-      return;
-    }
-    setChecked((state) => {
-      const list = state[current.id] ?? [];
-      return {
-        ...state,
-        [current.id]: list.includes(ingredientId)
-          ? list.filter((id) => id !== ingredientId)
-          : [...list, ingredientId],
-      };
-    });
-  };
 
   /**
    * 「✓ 标为已出锅」：1 键标绿 + 自动跳到下一道还没出锅的菜。
@@ -344,6 +327,16 @@ export default function KitchenCookScreen() {
       showToast(result.message, 'warn');
       return;
     }
+    // v1.5 需求 #13：本餐包含已答应的心愿菜且不在大厨菜库时，弹窗邀请一键收入大厨菜库
+    const existingNames = new Set(myDishes.map((dish) => dish.name.trim().toLowerCase()));
+    const uncollected = acceptedWishes
+      .map((wish) => wish.dishName.trim())
+      .filter((name, idx, arr) => name.length > 0 && arr.indexOf(name) === idx)
+      .filter((name) => !existingNames.has(name.toLowerCase()));
+    if (uncollected.length > 0) {
+      setWishPromptNames(uncollected);
+      return;
+    }
     router.replace('/(tabs)/kitchen');
   };
 
@@ -371,12 +364,13 @@ export default function KitchenCookScreen() {
   const pinnedTip = pinnedReview?.content ?? currentDetail?.myNotes ?? null;
   const teachingLink = currentDetail?.externalLinks[0] ?? null;
   const reviewHistory = currentDetail?.recentReviews ?? [];
-  // 时间线只放「烹饪心得」：食客的夸菜在下面单独的口碑卡里，混在一起会淹没踩坑提醒
+  // 时间线只放「烹饪心得」（v1.5 需求 #5：做菜页不再展示食客评价口碑卡）
   const noteHistory = reviewHistory.filter(
-    (review) => review.reaction !== 'LIKE' && review.id !== pinnedReview?.id,
+    (review) =>
+      review.authorRole !== 'DINER' &&
+      review.reaction !== 'LIKE' &&
+      review.id !== pinnedReview?.id,
   );
-  const dinerFeedbacks = reviewHistory.filter((review) => review.authorRole === 'DINER');
-  const likeCount = currentDetail?.likeCount ?? 0;
   const finishedTimers = timers.filter((timer) => timer.finished);
 
   return (
@@ -614,7 +608,11 @@ export default function KitchenCookScreen() {
           </ScrollView>
         ) : null}
 
-        <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <ScrollView
+          style={styles.bodyScroll}
+          contentContainerStyle={styles.content}
+          showsVerticalScrollIndicator={false}
+        >
           <DiningMetaBar
             dinersCount={order.dinersCount}
             expectedServeTime={order.expectedServeTime}
@@ -643,74 +641,22 @@ export default function KitchenCookScreen() {
                 </View>
               ) : null}
 
-              {/* v1.3：家人口碑 & 口味反馈：砂锅前先看一眼家里人夸过什么、提醒少放什么 */}
-              {likeCount > 0 || dinerFeedbacks.length > 0 ? (
+              {/* v1.5 需求 #5：做菜页无需配料打勾，只读展示清爽配料表 */}
+              {ingredients.length > 0 ? (
                 <Card padding={space.md} style={styles.section}>
-                  <View style={styles.praiseHeader}>
-                    <Text style={styles.sectionTitle}>
-                      {likeCount > 0 ? `👍 家人夸过 ${likeCount} 次` : '💬 家人反馈'}
-                    </Text>
-                    {dinerFeedbacks.length > 0 ? (
-                      <TagBadge label={`近期口碑 ${dinerFeedbacks.length} 条`} tone="amber" />
-                    ) : null}
-                  </View>
-                  {dinerFeedbacks.slice(0, 3).map((review) => (
-                    <View key={review.id} style={styles.reviewRow}>
-                      <Text style={kitchenTypography.caption}>
-                        {review.authorName} ·{' '}
-                        {review.quickTags.length > 0 ? review.quickTags.join('、') : '点了个赞'}
+                  <Text style={styles.sectionTitle}>🥩 配料表</Text>
+                  {ingredients.map((ingredient) => (
+                    <View key={ingredient.id} style={styles.ingredientRow}>
+                      <Text style={[kitchenTypography.body, styles.ingredientName]}>
+                        {ingredient.displayName}
                       </Text>
-                      <Text style={kitchenTypography.body}>{review.content}</Text>
+                      <Text style={[kitchenTypography.body, styles.ingredientAmount]}>
+                        {formatAmount(ingredient.amount, ingredient.unit)}
+                      </Text>
                     </View>
                   ))}
                 </Card>
               ) : null}
-
-          {ingredients.length > 0 ? (
-            <Card padding={space.md} style={styles.section}>
-              <Text style={styles.sectionTitle}>🥩 配料（点一下打钩）</Text>
-              {ingredients.map((ingredient) => {
-                const isChecked = currentChecked.includes(ingredient.id);
-                return (
-                  <Pressable
-                    key={ingredient.id}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: isChecked }}
-                    accessibilityLabel={`${ingredient.displayName} ${formatAmount(
-                      ingredient.amount,
-                      ingredient.unit,
-                    )}`}
-                    onPress={() => toggleIngredient(ingredient.id)}
-                    style={styles.ingredientRow}
-                  >
-                    <View
-                      style={[styles.checkBox, isChecked ? styles.checkBoxDone : null]}
-                    >
-                      {isChecked ? <Text style={styles.checkMark}>✓</Text> : null}
-                    </View>
-                    <Text
-                      style={[
-                        kitchenTypography.body,
-                        styles.ingredientName,
-                        isChecked ? styles.ingredientDone : null,
-                      ]}
-                    >
-                      {ingredient.displayName}
-                    </Text>
-                    <Text
-                      style={[
-                        kitchenTypography.body,
-                        styles.ingredientAmount,
-                        isChecked ? styles.ingredientDone : null,
-                      ]}
-                    >
-                      {formatAmount(ingredient.amount, ingredient.unit)}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </Card>
-          ) : null}
 
           {current ? (
             <Card padding={space.md} style={styles.section}>
@@ -795,11 +741,21 @@ export default function KitchenCookScreen() {
               <Button
                 label="← 上一道"
                 variant="secondary"
-                size="lg"
+                size="md"
                 disabled={safeIndex === 0}
                 onPress={() => setIndex((value) => Math.max(0, value - 1))}
                 style={styles.actionSide}
               />
+              <Button
+                label="下一道 →"
+                variant="secondary"
+                size="md"
+                disabled={safeIndex >= cookItems.length - 1}
+                onPress={() => setIndex((value) => Math.min(cookItems.length - 1, value + 1))}
+                style={styles.actionSide}
+              />
+            </View>
+            <View style={styles.actionRow}>
               <Button
                 label="📝 记心得"
                 variant="secondary"
@@ -808,25 +764,17 @@ export default function KitchenCookScreen() {
                 style={styles.actionSide}
               />
               <Button
-                label="下一道 →"
-                variant="secondary"
+                label={
+                  doneItemIds.includes(current.id)
+                    ? '✓ 已出锅（撤回）'
+                    : '✓ 标为已出锅'
+                }
+                variant={doneItemIds.includes(current.id) ? 'secondary' : 'primary'}
                 size="lg"
-                disabled={safeIndex >= cookItems.length - 1}
-                onPress={() => setIndex((value) => Math.min(cookItems.length - 1, value + 1))}
-                style={styles.actionSide}
+                onPress={toggleDoneCurrent}
+                style={styles.actionPrimary}
               />
             </View>
-            <Button
-              label={
-                doneItemIds.includes(current.id)
-                  ? '✓ 已出锅（点此撤回）'
-                  : '✓ 标为已出锅'
-              }
-              variant={doneItemIds.includes(current.id) ? 'secondary' : 'primary'}
-              size="lg"
-              fullWidth
-              onPress={toggleDoneCurrent}
-            />
           </View>
         ) : null}
 
@@ -916,6 +864,45 @@ export default function KitchenCookScreen() {
             复盘会追加进这道菜的时间线，不会覆盖以前的记录。
           </Text>
         </BottomSheet>
+
+        {/* v1.5 需求 #13：心愿菜做完后弹窗邀请大厨一键收入自己的菜库 */}
+        <BottomSheet
+          visible={wishPromptNames.length > 0}
+          onClose={() => {
+            setWishPromptNames([]);
+            router.replace('/(tabs)/kitchen');
+          }}
+          title="把刚做完的心愿菜收入菜库？"
+          subtitle="心愿菜做成功了，收进你的菜库后，家人以后就能直接点到它"
+          footer={
+            <Button
+              label="先不加，回厨房"
+              variant="ghost"
+              size="md"
+              fullWidth
+              onPress={() => {
+                setWishPromptNames([]);
+                router.replace('/(tabs)/kitchen');
+              }}
+            />
+          }
+        >
+          {wishPromptNames.map((dishName) => (
+            <View key={dishName} style={styles.wishCollectRow}>
+              <Text style={styles.wishCollectName} numberOfLines={1}>
+                ✨ {dishName}
+              </Text>
+              <Button
+                label="＋ 收入我的菜库"
+                size="sm"
+                onPress={() => {
+                  setWishPromptNames([]);
+                  router.replace({ pathname: '/dish/edit', params: { prefillName: dishName } });
+                }}
+              />
+            </View>
+          ))}
+        </BottomSheet>
       </SafeAreaView>
     </>
   );
@@ -927,6 +914,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg,
   },
   header: {
+    flexShrink: 0,
+    flexGrow: 0,
+    zIndex: 2,
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.sm,
@@ -996,6 +986,8 @@ const styles = StyleSheet.create({
     color: colors.inkSoft,
   },
   awakeBar: {
+    flexShrink: 0,
+    flexGrow: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.xs,
@@ -1015,10 +1007,18 @@ const styles = StyleSheet.create({
   },
   switcher: {
     flexGrow: 0,
+    flexShrink: 0,
+    zIndex: 2,
+    elevation: 2,
     borderTopWidth: hairline,
     borderBottomWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgCard,
+  },
+  bodyScroll: {
+    flex: 1,
+    minHeight: 0,
+    zIndex: 1,
   },
   switcherContent: {
     gap: space.xs,
@@ -1089,6 +1089,9 @@ const styles = StyleSheet.create({
     color: colors.cinnabar,
   },
   countdownSection: {
+    flexShrink: 0,
+    flexGrow: 0,
+    zIndex: 2,
     gap: space.xs,
     paddingBottom: space.xs,
   },
@@ -1296,6 +1299,9 @@ const styles = StyleSheet.create({
     color: colors.ink,
   },
   actionBar: {
+    flexShrink: 0,
+    flexGrow: 0,
+    zIndex: 2,
     paddingHorizontal: space.md,
     paddingTop: space.xs,
     paddingBottom: space.xs,
@@ -1311,6 +1317,25 @@ const styles = StyleSheet.create({
   },
   actionSide: {
     flex: 1,
+  },
+  actionPrimary: {
+    flex: 1.4,
+  },
+  wishCollectRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+    paddingVertical: space.xs,
+    borderBottomWidth: hairline,
+    borderBottomColor: colors.line,
+  },
+  wishCollectName: {
+    flex: 1,
+    fontFamily: fonts.body,
+    fontSize: 16,
+    fontWeight: '600',
+    color: colors.ink,
   },
   reviewInput: {
     fontFamily: fonts.body,

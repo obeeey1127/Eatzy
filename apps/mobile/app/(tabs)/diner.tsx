@@ -27,8 +27,10 @@ import {
   View,
 } from 'react-native';
 import {
+  AUTO_REVIEW_DAYS,
   DISH_CATEGORIES,
   DISH_CATEGORY_LABELS,
+  MEAL_CUTOFF_TIMES,
   MEAL_TYPES,
   MEAL_TYPE_LABELS,
   QUICK_SERVE_TIMES_BY_MEAL,
@@ -38,7 +40,6 @@ import {
   type DishSummary,
   type MealOrder,
   type MealType,
-  type OrderItem,
 } from '@eatzy/shared';
 
 import {
@@ -55,6 +56,7 @@ import {
 } from '../../src/components';
 import {
   addDaysToCalendarDate,
+  isMealSlotEnded,
   mealHeadline,
   mealSlotLabel,
   todayCalendarDate,
@@ -65,6 +67,7 @@ import {
   selectCartCount,
   selectCartTotalCount,
   selectMyRole,
+  selectPendingReviews,
   useAppStore,
 } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
@@ -95,6 +98,7 @@ export default function DinerScreen() {
   const cartWishes = useAppStore((state) => state.cartWishes);
   const activeFamilyId = useAppStore((state) => state.activeFamilyId);
   const ordersByFamily = useAppStore((state) => state.ordersByFamily);
+  const userId = useAppStore((state) => state.user?.id ?? null);
 
   const setMealSlot = useAppStore((state) => state.setMealSlot);
   const addToCart = useAppStore((state) => state.addToCart);
@@ -238,11 +242,38 @@ export default function DinerScreen() {
     return counts;
   }, [existingDishes]);
 
+  // v1.5 需求 #10：当前餐次已完结或已过当天截单时间，不可再创建或加菜
+  const familyOrders = useMemo(
+    () => (activeFamilyId ? (ordersByFamily[activeFamilyId] ?? []) : []),
+    [activeFamilyId, ordersByFamily],
+  );
+  const slotState = isMealSlotEnded(cartMealDate, cartMealType, familyOrders);
+  const slotEnded = slotState.ended;
+
+  const nextOpenSlot = useMemo(() => {
+    for (const date of [today, tomorrow]) {
+      for (const mealType of MEAL_TYPES) {
+        if (!isMealSlotEnded(date, mealType, familyOrders).ended) {
+          return { date, mealType };
+        }
+      }
+    }
+    return { date: tomorrow, mealType: 'BREAKFAST' as MealType };
+  }, [familyOrders, today, tomorrow]);
+
+  // v1.5 需求 #7：待评价的已完结餐次提醒（15 天未评默认好评）
+  const pendingReviews = useMemo(() => {
+    void activeFamilyId;
+    void ordersByFamily;
+    void userId;
+    return selectPendingReviews(useAppStore.getState());
+  }, [activeFamilyId, ordersByFamily, userId]);
+
   const categorySummary = summarizeCategories(categoryCounts);
-  const wishes = existingOrder?.wishRequests ?? [];
   const canSubmit = cart.length > 0 || cartWishes.length > 0;
   const lockedOrApproved =
     existingOrder != null && existingOrder.status !== 'OPEN';
+  const cannotOrderNow = slotEnded || lockedOrApproved;
 
   // 深链守卫：厨师直接打开 /(tabs)/diner 时回厨房（Tab 隐藏不阻止深链，§5 风险 14）
   if (myRole === 'CHEF') {
@@ -250,6 +281,10 @@ export default function DinerScreen() {
   }
 
   function handleRollBlindbox() {
+    if (slotEnded) {
+      showToast('该餐次已结束，切到下一餐再摇盲盒吧', 'warn');
+      return;
+    }
     if (cookableCount < 2) {
       showToast('拿手菜太少了，盲盒不够摇 🎲 先去菜库添两道', 'warn');
       return;
@@ -309,16 +344,26 @@ export default function DinerScreen() {
       headerRight={
         <View style={styles.headerActions}>
           <Button
-            label="✨ 许愿菜"
+            label="✨ 许愿"
             variant="ghost"
             size="sm"
-            onPress={() => setWishOpen(true)}
+            compact
+            disabled={slotEnded}
+            onPress={() => {
+              if (slotEnded) {
+                showToast('该餐次已结束，切到下一餐再许愿吧', 'warn');
+                return;
+              }
+              setWishOpen(true);
+            }}
             textStyle={styles.headerGhostLabel}
           />
           <Button
             label="摇盲盒"
             variant="ghost"
             size="sm"
+            compact
+            disabled={slotEnded}
             onPress={handleRollBlindbox}
             textStyle={styles.headerGhostLabel}
           />
@@ -367,6 +412,36 @@ export default function DinerScreen() {
         />
       )}
 
+      {/* ①-b 待评价提醒横幅（v1.5 需求 #7：电商式必评 + 15 天默认好评） */}
+      {pendingReviews.length > 0 ? (
+        <Card tone="wash" padding={space.sm} style={styles.pendingReviewCard}>
+          <View style={styles.pendingReviewRow}>
+            <View style={styles.pendingReviewText}>
+              <Text style={styles.pendingReviewTitle}>
+                🌟 你有 {pendingReviews.length} 道吃过的菜待评价
+              </Text>
+              <Text style={[typography.caption, styles.pendingReviewSub]}>
+                超过 {AUTO_REVIEW_DAYS} 天未评价将自动默认好评
+              </Text>
+            </View>
+            <Button
+              label="去评价"
+              size="sm"
+              onPress={() => {
+                const first = pendingReviews[0];
+                if (!first) {
+                  return;
+                }
+                router.push({
+                  pathname: '/order/[orderId]',
+                  params: { orderId: first.order.id },
+                });
+              }}
+            />
+          </View>
+        </Card>
+      ) : null}
+
       {/* ② 餐次选择：压紧成两短行（日期一行、餐次一行），给菜品卡片腾出首屏空间 */}
       <View style={styles.slotBlock}>
         <View style={styles.slotRow}>
@@ -405,6 +480,30 @@ export default function DinerScreen() {
           })}
         </View>
       </View>
+
+      {/* ②-b 餐次已结束拦截提示（v1.5 需求 #10） */}
+      {slotEnded ? (
+        <Card tone="wash" padding={space.sm} style={styles.endedBanner}>
+          <View style={styles.endedRow}>
+            <View style={styles.endedText}>
+              <Text style={styles.endedTitle}>
+                {mealSlotLabel(cartMealDate, cartMealType)}已结束
+              </Text>
+              <Text style={[typography.caption, styles.endedSub]}>
+                {slotState.reason === 'COMPLETED'
+                  ? '本餐已经做好收尾，不可再创建或加菜。'
+                  : `已过 ${MEAL_TYPE_LABELS[cartMealType]}截单时间（${MEAL_CUTOFF_TIMES[cartMealType]}），不可再点餐。`}
+              </Text>
+            </View>
+            <Button
+              label="点下一餐"
+              variant="secondary"
+              size="sm"
+              onPress={() => setMealSlot(nextOpenSlot.date, nextOpenSlot.mealType)}
+            />
+          </View>
+        </Card>
+      ) : null}
 
       {/* ③ 本餐家人已点：顶行统计 + 用餐信息 + 每人点了什么 + 心愿菜 */}
       {existingOrder ? (
@@ -479,8 +578,15 @@ export default function DinerScreen() {
               dish={dish}
               ordered={orderedByFamily.get(dish.id) ?? null}
               inCart={cartDishIds.has(dish.id)}
+              disabled={slotEnded}
               onPress={() => router.push({ pathname: '/dish/[dishId]', params: { dishId: dish.id } })}
-              onAdd={() => addToCart(dish)}
+              onAdd={() => {
+                if (slotEnded) {
+                  showToast('该餐次已结束，不可再创建或加菜', 'warn');
+                  return;
+                }
+                addToCart(dish);
+              }}
               onRemove={() => removeFromCart(dish.id)}
               onBlocked={(taker) =>
                 showToast(`「${dish.name}」这顿已经被${taker}点过了，换一道吧`, 'warn')
@@ -682,18 +788,20 @@ export default function DinerScreen() {
 
             <Button
               label={
-                lockedOrApproved
-                  ? '这餐已经锁单 / 开火了'
-                  : existingOrder?.status === 'OPEN'
-                    ? '追加进这一单'
-                    : cart.length === 0
-                      ? '把心愿菜发给大厨'
-                      : '提交点单'
+                slotEnded
+                  ? '该餐次已结束，不可点餐'
+                  : lockedOrApproved
+                    ? '这餐已经锁单 / 开火了'
+                    : existingOrder?.status === 'OPEN'
+                      ? '追加进这一单'
+                      : cart.length === 0
+                        ? '把心愿菜发给大厨'
+                        : '提交点单'
               }
               size="lg"
               fullWidth
               loading={submitting}
-              disabled={!canSubmit || lockedOrApproved}
+              disabled={!canSubmit || cannotOrderNow}
               onPress={() => {
                 void handleSubmit();
               }}
@@ -745,15 +853,17 @@ export default function DinerScreen() {
             />
             <Button
               label={
-                cart.length > 0
-                  ? `连购物车 ${cartCount} 道一起发给大厨`
-                  : '直接发给大厨'
+                slotEnded
+                  ? '该餐次已结束'
+                  : cart.length > 0
+                    ? `连购物车 ${cartCount} 道一起发给大厨`
+                    : '直接发给大厨'
               }
               variant="secondary"
               size="md"
               fullWidth
               loading={submitting}
-              disabled={wishName.trim().length === 0 || lockedOrApproved}
+              disabled={wishName.trim().length === 0 || cannotOrderNow}
               onPress={() => {
                 void handleWishSubmit('send');
               }}
@@ -869,6 +979,7 @@ function DishCard({
   dish,
   ordered,
   inCart,
+  disabled = false,
   onPress,
   onAdd,
   onRemove,
@@ -879,6 +990,8 @@ function DishCard({
   ordered: { quantity: number; requesters: string[] } | null;
   /** 是否已在本人待选购物车里 */
   inCart: boolean;
+  /** 餐次已结束时禁止加入 */
+  disabled?: boolean;
   onPress: () => void;
   onAdd: () => void;
   onRemove: () => void;
@@ -945,9 +1058,11 @@ function DishCard({
               accessibilityLabel={`把 ${dish.name} 加进本餐待选`}
               onPress={onAdd}
               hitSlop={6}
-              style={styles.addButton}
+              style={[styles.addButton, disabled ? styles.addButtonDone : null]}
             >
-              <Text style={styles.addButtonText}>＋</Text>
+              <Text style={[styles.addButtonText, disabled ? styles.addButtonTextDone : null]}>
+                {disabled ? '止' : '＋'}
+              </Text>
             </Pressable>
           )}
         </View>
@@ -960,11 +1075,55 @@ const styles = StyleSheet.create({
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
+    gap: 6,
   },
   headerGhostLabel: {
     fontSize: 13,
     fontWeight: '700',
+  },
+  pendingReviewCard: {
+    gap: space.xs,
+  },
+  pendingReviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+  },
+  pendingReviewText: {
+    flex: 1,
+    gap: 2,
+  },
+  pendingReviewTitle: {
+    fontFamily: fonts.body,
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  pendingReviewSub: {
+    color: colors.inkSoft,
+  },
+  endedBanner: {
+    gap: space.xs,
+  },
+  endedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+  },
+  endedText: {
+    flex: 1,
+    gap: 2,
+  },
+  endedTitle: {
+    fontFamily: fonts.body,
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.cinnabar,
+  },
+  endedSub: {
+    color: colors.inkSoft,
   },
 
   // 今日掌勺轻胶囊

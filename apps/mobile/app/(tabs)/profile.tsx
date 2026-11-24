@@ -151,6 +151,12 @@ export default function ProfileScreen() {
         <Divider />
         <Row label="邀请家人" hint="8 位邀请码" onPress={() => router.push('/family/invite')} />
         <Divider />
+        <Row
+          label="家庭做菜记录"
+          hint="按日期回看餐次"
+          onPress={() => router.push('/orders/history')}
+        />
+        <Divider />
         <Row label="再建一个家庭" hint="当大厨" onPress={() => router.push('/family/setup')} />
       </Card>
 
