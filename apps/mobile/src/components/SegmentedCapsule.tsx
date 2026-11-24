@@ -199,7 +199,14 @@ export function SegmentedCapsule<T extends string = string>({
             key={option.key}
             accessibilityRole="tab"
             accessibilityState={{ selected: active }}
-            onPress={() => onChange(option.key)}
+            onPress={() => {
+              // 点已在选中的胶囊不该再跑一次 onChange：重复触发会把父页的
+              // setState（如餐次）重跑一遍，在 Web 上还会白澀一个滚动帧（v1.7 review P1-1）
+              if (active) {
+                return;
+              }
+              onChange(option.key);
+            }}
             style={styles.segment}
           >
             <View style={styles.segmentContent}>
@@ -262,26 +269,41 @@ export function SegmentedSwipePager<T extends string = string>({
   const [pageWidth, setPageWidth] = useState(0);
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const scrollProgress = useRef(new Animated.Value(activeIndex)).current;
-  const isDraggingRef = useRef(false);
-  const lastProgrammaticIndexRef = useRef(activeIndex);
+  /** 防抖提交定时器（Web 端滑动全靠它落页） */
+  const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 父组件传进来的 value 随时变，防抖回调必须读最新值，不然会反复提交同一个页码 */
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  /** 这一页是组件自己滚过去的（胶囊点击 / 滑动提交），对齐 effect 不要插手 */
+  const selfDrivenIndexRef = useRef<number | null>(null);
 
-  // 外部 value 变化或容器首次测量宽度后，滚动到对应页
+  // 只在「宽度变了」（首次测量 0 → >0 / 旋屏 / 分屏）时做一次无动画对齐。
+  // activeIndex 变化故意不放在依赖里：那一路由 handleCapsuleChange 的
+  // scrollTo({ animated: true }) 驱动，让 onScroll 自然带着胶囊滑块跟手滑动。
+  // v1.7 review P1-2：以前每次 activeIndex 变化都会再 scrollTo(animated: false)，
+  // 把刚启动的顺滑动画当场打断。
   useEffect(() => {
     if (pageWidth <= 0) {
       return;
     }
-    const changed = lastProgrammaticIndexRef.current !== activeIndex;
-    lastProgrammaticIndexRef.current = activeIndex;
-    if (!isDraggingRef.current) {
-      scrollRef.current?.scrollTo({
-        x: activeIndex * pageWidth,
-        y: 0,
-        animated: changed,
-      });
-      if (!changed) {
-        scrollProgress.setValue(activeIndex);
-      }
+    scrollRef.current?.scrollTo({ x: activeIndex * pageWidth, y: 0, animated: false });
+    scrollProgress.setValue(activeIndex);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageWidth, scrollProgress]);
+
+  // 外部（父页自动对焦、日期 / 餐次重定位）改变 value 时，滚动容器必须跟过去；
+  // 但胶囊点击与滑动提交这两条「自己驱动」的路径已经滚过了，绝不能再用
+  // 无动画 scrollTo 把它们打断，否则就是 P1-2 那个动画被吃掉的老毛病。
+  useEffect(() => {
+    if (pageWidth <= 0) {
+      return;
     }
+    if (selfDrivenIndexRef.current === activeIndex) {
+      selfDrivenIndexRef.current = null;
+      return;
+    }
+    scrollRef.current?.scrollTo({ x: activeIndex * pageWidth, y: 0, animated: false });
+    scrollProgress.setValue(activeIndex);
   }, [activeIndex, pageWidth, scrollProgress]);
 
   const handleCapsuleChange = (nextKey: T) => {
@@ -289,8 +311,8 @@ export function SegmentedSwipePager<T extends string = string>({
     if (nextIndex < 0) {
       return;
     }
-    lastProgrammaticIndexRef.current = nextIndex;
     onChange(nextKey);
+    selfDrivenIndexRef.current = nextIndex;
     if (pageWidth > 0) {
       scrollRef.current?.scrollTo({ x: nextIndex * pageWidth, y: 0, animated: true });
     } else {
@@ -303,15 +325,6 @@ export function SegmentedSwipePager<T extends string = string>({
     }
   };
 
-  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (pageWidth <= 0) {
-      return;
-    }
-    const offsetX = event.nativeEvent.contentOffset.x;
-    const clamped = Math.max(0, Math.min(options.length - 1, offsetX / pageWidth));
-    scrollProgress.setValue(clamped);
-  };
-
   const commitPageFromOffset = (offsetX: number) => {
     if (pageWidth <= 0) {
       return;
@@ -321,10 +334,44 @@ export function SegmentedSwipePager<T extends string = string>({
       Math.min(options.length - 1, Math.round(offsetX / pageWidth)),
     );
     const nextOption = options[nextIndex];
-    if (nextOption && nextOption.key !== value) {
-      lastProgrammaticIndexRef.current = nextIndex;
+    if (nextOption && nextOption.key !== valueRef.current) {
+      selfDrivenIndexRef.current = nextIndex;
       onChange(nextOption.key);
     }
+  };
+
+  // react-native-web 不派发 onScrollEndDrag / onMomentumScrollEnd，
+  // 所以用 120ms 防抖在「滚动停住」后自己提交页码，否则 Web 上左右滑动永远切不了餐次；
+  // 原生端同样受益：手指一停就落页，不必等 momentum 减速结束。
+  const scheduleCommit = (offsetX: number) => {
+    if (commitTimerRef.current) {
+      clearTimeout(commitTimerRef.current);
+    }
+    commitTimerRef.current = setTimeout(() => {
+      commitTimerRef.current = null;
+      commitPageFromOffset(offsetX);
+    }, 120);
+  };
+
+  // 卸载时清掉待触发的定时器，避免 setState on unmounted component
+  useEffect(
+    () => () => {
+      if (commitTimerRef.current) {
+        clearTimeout(commitTimerRef.current);
+        commitTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (pageWidth <= 0) {
+      return;
+    }
+    const offsetX = event.nativeEvent.contentOffset.x;
+    const clamped = Math.max(0, Math.min(options.length - 1, offsetX / pageWidth));
+    scrollProgress.setValue(clamped);
+    scheduleCommit(offsetX);
   };
 
   return (
@@ -359,26 +406,26 @@ export function SegmentedSwipePager<T extends string = string>({
             showsHorizontalScrollIndicator={false}
             decelerationRate="fast"
             scrollEventThrottle={16}
-            onScrollBeginDrag={() => {
-              isDraggingRef.current = true;
-            }}
             onScroll={handleScroll}
             onMomentumScrollEnd={(event) => {
-              isDraggingRef.current = false;
+              // 幂等兜底：松手后惯性滚动停住的终点也提交一次（与防抖提交同价）
               commitPageFromOffset(event.nativeEvent.contentOffset.x);
             }}
             onScrollEndDrag={(event) => {
-              // Web 端某些情况下没有 momentum 事件，松手时兜底同步一次
-              const vx = event.nativeEvent.velocity?.x ?? 0;
-              if (Math.abs(vx) < 0.05) {
-                isDraggingRef.current = false;
-                commitPageFromOffset(event.nativeEvent.contentOffset.x);
-              }
+              // 原生端手指一松就提交，不再按 velocity 卡条件：
+              // 以前 vx ≥ 0.05 时不提交，如果后续没有 momentum 事件（快速短拖常见），
+              // 页码就永远停在旧值上（v1.7 review P0-1 的另一半）。
+              commitPageFromOffset(event.nativeEvent.contentOffset.x);
             }}
             contentOffset={{ x: activeIndex * pageWidth, y: 0 }}
           >
             {options.map((option, index) => (
-              <View key={option.key} style={[styles.page, { width: pageWidth }]}>
+              <View
+                key={option.key}
+                style={[styles.page, { width: pageWidth }]}
+                // 非激活页整页隔离开：不可见页上的按钮不能被误触到
+                pointerEvents={index === activeIndex ? 'auto' : 'none'}
+              >
                 {renderPage(option, index, index === activeIndex)}
               </View>
             ))}

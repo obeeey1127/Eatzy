@@ -42,6 +42,7 @@ import {
   defaultMealSlot,
   mealSlotLabel,
   getOrderAnchorTimestamp,
+  isMealSlotEnded,
   todayCalendarDate,
 } from '../../src/services/mock-data';
 import {
@@ -49,8 +50,9 @@ import {
   selectMyRole,
   selectUnfinishedOrderCount,
   useAppStore,
+  type AuthResult,
 } from '../../src/store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../../src/theme/tokens';
 
 interface DecisionDraft {
   orderId: string;
@@ -87,6 +89,8 @@ export default function KitchenScreen() {
 
   const [draft, setDraft] = useState<DecisionDraft | null>(null);
   const [addDishOpen, setAddDishOpen] = useState(false);
+  /** 「更多 ⋯」：把餐次记录 / 厨师交接这类次级管理入口收进浮层，首屏让给今日餐次 */
+  const [moreOpen, setMoreOpen] = useState(false);
   const [addBusy, setAddBusy] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<MealOrder | null>(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -172,8 +176,23 @@ export default function KitchenScreen() {
 
   const focusedOrder = orderByMeal.get(selectedMeal) ?? null;
 
-  /** 「大厨加菜」只能往聚焦这一单的 OPEN 状态里加：LOCKED/APPROVED 要先解锁（§5 风险 13） */
-  const addTargetOrder = focusedOrder && focusedOrder.status === 'OPEN' ? focusedOrder : null;
+  /**
+   * v1.7：当前选中的这一餐是否已结束（已过当天截单时刻，或这一餐已经收尾）。
+   * 结束后既不能新建订单也不能加菜，所以「＋ 加菜」与空餐次卡片都要先看它。
+   */
+  const slotState = isMealSlotEnded(selectedDate, selectedMeal, sortedOrders);
+  const slotEnded = slotState.ended;
+
+  /**
+   * 大厨能不能给「当前选中的这一餐」添菜：
+   *  - 餐次没结束；
+   *  - 且这一餐要么还没有订单（大厨主动安排这顿饭 → 新建 OPEN 单），
+   *    要么订单还在拼单中（OPEN → 追加）。
+   * 后端 O2 createOrAppend 与 Mock submitOrder 都天然支持这两条路径，
+   * 所以 v1.7 起不再要求「必须先有一张 OPEN 单」才能加菜。
+   */
+  const canChefAddToSlot =
+    !slotEnded && (focusedOrder === null || focusedOrder.status === 'OPEN');
 
   const mealOptions = useMemo(
     () =>
@@ -257,15 +276,27 @@ export default function KitchenScreen() {
     />
   );
 
-  /** 大厨加菜：选好菜 → 走 O2（requesterId = 大厨本人）追加进聚焦的 OPEN 单 */
+  /**
+   * 大厨加菜（v1.7 重构）：直接针对「当前选中的日期 + 餐次」走 O2 createOrAppend。
+   * 空餐次会自动新建一张 OPEN 单，已有 OPEN 单则往里追加，两条路径一次提交都能成功。
+   *
+   * v1.7 review P1-3：提交读的是购物车草稿，所以先整份快照、提交后原样还回去——
+   * 大厨加菜不该顺手清空用户正在填的点单草稿（人数 / 开饭时间 / 口味 / 心愿菜）。
+   */
   const handleAddDish = async (dish: DishSummary) => {
-    const target = addTargetOrder;
-    if (!target) {
-      showToast('当前这一餐不是拼单中（OPEN）状态，先解锁订单再加菜', 'warn');
+    if (slotEnded) {
+      showToast('该餐次已结束，切到下一餐再安排吧', 'warn');
+      return;
+    }
+    if (focusedOrder && focusedOrder.status !== 'OPEN') {
+      showToast('这一餐已锁单或开火，先处理当前进度', 'warn');
       return;
     }
     // 一菜一餐只能选一次：本单已有（非驳回）这道菜就直接拦住
-    if (target.items.some((item) => item.dishId === dish.id && item.status !== 'REJECTED')) {
+    if (
+      focusedOrder &&
+      focusedOrder.items.some((item) => item.dishId === dish.id && item.status !== 'REJECTED')
+    ) {
       showToast(`「${dish.name}」本餐已经点过了，换一道吧`, 'warn');
       return;
     }
@@ -273,21 +304,36 @@ export default function KitchenScreen() {
       return;
     }
     setAddBusy(true);
-    // 提交动作读的是购物车餐次，先把购物车对到聚焦的这一餐
-    clearCart();
-    setMealSlot(target.mealDate, target.mealType);
-    addToCart(dish);
-    const result = await submitOrder();
-    setAddBusy(false);
-    if (!result.ok) {
-      showToast(result.message, 'warn');
+    const store = useAppStore.getState();
+    const draftSnapshot = {
+      cart: store.cart,
+      cartNote: store.cartNote,
+      cartDinersCount: store.cartDinersCount,
+      cartExpectedServeTime: store.cartExpectedServeTime,
+      cartTasteTags: store.cartTasteTags,
+      cartWishes: store.cartWishes,
+      cartMealDate: store.cartMealDate,
+      cartMealType: store.cartMealType,
+    };
+    let result: AuthResult | null = null;
+    try {
+      // 提交动作读的是购物车餐次，先把购物车对到当前选中的这一餐
+      clearCart();
+      setMealSlot(selectedDate, selectedMeal);
+      addToCart(dish);
+      // silent：成功 toast 由这里自己弹，带菜名才说得清，store 不再重复弹
+      result = await submitOrder({ silent: true });
+    } finally {
+      // 无论成败都把草稿整份放回去：失败时更不能把别人的购物车留在半路
+      useAppStore.setState(draftSnapshot);
+      setAddBusy(false);
+    }
+    if (!result || !result.ok) {
+      showToast(result?.message ?? '加菜没成功，稍后再试', 'warn');
       return;
     }
     setAddDishOpen(false);
-    showToast(
-      `「${dish.name}」已经加进${mealSlotLabel(target.mealDate, target.mealType)}了`,
-      'success',
-    );
+    showToast(`「${dish.name}」已经加进${mealSlotLabel(selectedDate, selectedMeal)}了`, 'success');
   };
 
   const confirmCancelOrder = (order: MealOrder) => {
@@ -320,47 +366,32 @@ export default function KitchenScreen() {
       headerRight={
         <View style={styles.headerActions}>
           <Button
-            label="记录"
-            variant="ghost"
-            size="sm"
-            compact
-            onPress={() => router.push('/orders/history')}
-          />
-          <Button
             label="＋ 加菜"
-            variant="ghost"
+            variant="secondary"
             size="sm"
             compact
             onPress={() => {
-              if (!focusedOrder) {
-                showToast('现在没有未完结的餐次可以加菜', 'warn');
+              if (slotEnded) {
+                showToast('该餐次已结束，切到下一餐再安排吧', 'warn');
                 return;
               }
-              if (focusedOrder.status !== 'OPEN') {
-                showToast('这一餐已经锁单或开火了，先解锁订单再加菜', 'warn');
+              if (!canChefAddToSlot) {
+                showToast('这一餐已锁单或开火，先处理当前进度', 'warn');
                 return;
               }
               setAddDishOpen(true);
             }}
           />
+          <Button
+            label="更多 ⋯"
+            variant="ghost"
+            size="sm"
+            compact
+            onPress={() => setMoreOpen(true)}
+          />
         </View>
       }
     >
-      {/* 交接入口：有未完结订单时置灰并说明原因（§5 风险 2 / D-2） */}
-      <Card tone="wash" padding={space.sm}>
-        <Text style={[typography.caption, styles.handoverHint]}>
-          {unfinishedCount > 0
-            ? `还有 ${unfinishedCount} 个未完结餐次，先把它们做完或取消，才能交接大厨。`
-            : '想换个人掌勺？去家庭成员页发起厨师交接，需双方同意。'}
-        </Text>
-        <Button
-          label="厨师交接 →"
-          variant="ghost"
-          size="sm"
-          onPress={() => router.push('/family/members')}
-        />
-      </Card>
-
       {/* 日期切换大胶囊（存在跨天未完结订单时展示） */}
       {availableDates.length >= 2 ? (
         <SegmentedCapsule
@@ -395,30 +426,54 @@ export default function KitchenScreen() {
           if (mealOrder) {
             return renderOrder(mealOrder);
           }
+          // 空餐次：先看这一餐是不是已经结束（过截单时刻 / 已收尾）
+          const optionSlot = isMealSlotEnded(selectedDate, option.key, sortedOrders);
           return (
-            <EmptyState
-              illustration="empty-orders"
-              title={`${mealSlotLabel(selectedDate, option.key)}暂时没人点单`}
-              description="左右滑看看其他餐次，或者先去菜库添两道拿手菜，下一顿就有得点。"
-              actionLabel="去菜库添菜"
-              onAction={() => router.push('/(tabs)/dishes')}
+            <EmptyMealSlotCard
+              mealLabel={mealSlotLabel(selectedDate, option.key)}
+              ended={optionSlot.ended}
+              endedReason={optionSlot.reason}
+              hasDishes={myDishes.length > 0}
+              onChefDecide={() => {
+                // 先把这个餐次定下来再开选菜浮层，避免在跨天 / 滑动中加到错餐次
+                setSelectedMeal(option.key);
+                hasAutoAlignedRef.done = true;
+                setAddDishOpen(true);
+              }}
+              onGoCreateDish={() => router.push('/dish/edit')}
             />
           );
         }}
       />
 
-      {/* 大厨加菜：只列自己的菜（加菜必须通过归属校验），绑定当前聚焦的这一单 */}
+      {/* 大厨加菜：只列自己的菜（加菜必须通过归属校验），绑定当前选中的这一餐 */}
       <BottomSheet
         visible={addDishOpen}
         onClose={() => setAddDishOpen(false)}
         title="大厨加菜"
-        subtitle={
-          focusedOrder
-            ? `加进${mealSlotLabel(focusedOrder.mealDate, focusedOrder.mealType)}这一单`
-            : '现在没有未完结的餐次'
-        }
+        subtitle={`加进${mealSlotLabel(selectedDate, selectedMeal)}${
+          focusedOrder ? '这一单' : '（这一餐还没人点，会自动新建）'
+        }`}
         footer={
-          <Button label="收起" variant="ghost" size="md" fullWidth onPress={() => setAddDishOpen(false)} />
+          <>
+            <Button
+              label="没有想做的菜？去新建一道 →"
+              variant="ghost"
+              size="md"
+              fullWidth
+              onPress={() => {
+                setAddDishOpen(false);
+                router.push('/dish/edit');
+              }}
+            />
+            <Button
+              label="收起"
+              variant="ghost"
+              size="md"
+              fullWidth
+              onPress={() => setAddDishOpen(false)}
+            />
+          </>
         }
       >
         {myDishes.length === 0 ? (
@@ -438,7 +493,7 @@ export default function KitchenScreen() {
             <AddDishRow
               key={dish.id}
               dish={dish}
-              disabled={!addTargetOrder || addBusy}
+              disabled={!canChefAddToSlot || addBusy}
               added={
                 focusedOrder != null &&
                 focusedOrder.items.some(
@@ -451,6 +506,57 @@ export default function KitchenScreen() {
             />
           ))
         )}
+      </BottomSheet>
+
+      {/* 更多 ⋯：餐次记录 / 厨师交接这些次级管理入口收进浮层，不再占首屏 */}
+      <BottomSheet
+        visible={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        title="更多"
+        subtitle="查看记录，或者把锅铲交给家人"
+        scrollable={false}
+        footer={
+          <Button
+            label="收起"
+            variant="ghost"
+            size="md"
+            fullWidth
+            onPress={() => setMoreOpen(false)}
+          />
+        }
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="查看餐次记录"
+          onPress={() => {
+            setMoreOpen(false);
+            router.push('/orders/history');
+          }}
+          style={styles.moreRow}
+        >
+          <Text style={styles.moreRowTitle}>📋 查看餐次记录</Text>
+          <Text style={styles.moreRowChevron}>›</Text>
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="厨师交接"
+          onPress={() => {
+            setMoreOpen(false);
+            router.push('/family/members');
+          }}
+          style={styles.moreRow}
+        >
+          <View style={styles.moreRowText}>
+            <Text style={styles.moreRowTitle}>🔄 厨师交接</Text>
+            <Text style={[typography.caption, styles.moreRowSub]}>
+              {unfinishedCount > 0
+                ? `还有 ${unfinishedCount} 个未完结餐次，处理完后可交接`
+                : '邀请家人接班掌勺，需双方同意'}
+            </Text>
+          </View>
+          <Text style={styles.moreRowChevron}>›</Text>
+        </Pressable>
       </BottomSheet>
 
       {/* 取消未完结订单（O15）：二次确认 + 可选原因，方便交接前清场 */}
@@ -1047,6 +1153,77 @@ function KitchenOrderCard({
   );
 }
 
+interface EmptyMealSlotCardProps {
+  /** 「今天午餐」这类人类可读标签 */
+  mealLabel: string;
+  ended: boolean;
+  endedReason: 'COMPLETED' | 'PAST_TIME' | null;
+  /** 大厨菜库里是否已经有菜 */
+  hasDishes: boolean;
+  /** 大厨自己定这一餐：打开本页选菜浮层 */
+  onChefDecide: () => void;
+  onGoCreateDish: () => void;
+}
+
+/**
+ * 空餐次卡片（v1.7）：大厨想主动安排这一顿饭时的入口。
+ *
+ * 三种状态分开写，是因为「已结束」「菜库为空」「还没人点」对应三种完全不同的下一步：
+ * 前两种都不该给一个点了没用的「添菜」按钮（v1.6 的「去菜库添菜」正是这个坑：
+ * 菜库页只管菜谱，加不进任何订单）。
+ */
+function EmptyMealSlotCard({
+  mealLabel,
+  ended,
+  endedReason,
+  hasDishes,
+  onChefDecide,
+  onGoCreateDish,
+}: EmptyMealSlotCardProps) {
+  if (ended) {
+    return (
+      <Card padding={space.md} style={styles.emptyCard}>
+        <Text style={styles.emptyTitle}>{mealLabel}已结束</Text>
+        <Text style={[typography.caption, styles.emptyDesc]}>
+          {endedReason === 'COMPLETED'
+            ? '这一餐已经收尾了，左右滑看看其他餐次吧。'
+            : '已过截单时间或已完成，左右滑看看其他餐次吧。'}
+        </Text>
+      </Card>
+    );
+  }
+
+  if (!hasDishes) {
+    return (
+      <Card padding={space.md} style={styles.emptyCard}>
+        <Text style={styles.emptyTitle}>你的菜库还是空的</Text>
+        <Text style={[typography.caption, styles.emptyDesc]}>
+          先录一道拿手菜，之后就能直接给{mealLabel}定菜，家人也才能点到它。
+        </Text>
+        <Button label="去新建第一道菜" size="md" onPress={onGoCreateDish} />
+      </Card>
+    );
+  }
+
+  return (
+    <Card padding={space.md} style={styles.emptyCard}>
+      <Text style={styles.emptyTitle}>{mealLabel}暂时没人点单</Text>
+      <Text style={[typography.caption, styles.emptyDesc]}>
+        大厨也可以先定好这顿做什么，家人点餐页会实时看到。
+      </Text>
+      <View style={styles.emptyActions}>
+        <Button
+          label="＋ 大厨自己定菜"
+          size="md"
+          style={styles.emptyPrimary}
+          onPress={onChefDecide}
+        />
+        <Button label="去新建一道菜" variant="ghost" size="md" onPress={onGoCreateDish} />
+      </View>
+    </Card>
+  );
+}
+
 interface AddDishRowProps {
   dish: DishSummary;
   disabled: boolean;
@@ -1128,8 +1305,58 @@ const styles = StyleSheet.create({
   orderWrap: {
     gap: space.xxs,
   },
-  handoverHint: {
-    color: colors.inkSoft,
+  // 更多 ⋯ 浮层里的二级入口行
+  moreRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    minHeight: touch.min,
+    paddingVertical: space.xs,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+  },
+  moreRowText: {
+    flex: 1,
+    gap: 2,
+  },
+  moreRowTitle: {
+    flexShrink: 1,
+    fontFamily: fonts.body,
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  moreRowSub: {
+    color: colors.inkMuted,
+  },
+  moreRowChevron: {
+    fontFamily: fonts.num,
+    fontSize: 18,
+    color: colors.inkMuted,
+  },
+  // 空餐次卡片：大厨主动安排这一顿饭的入口
+  emptyCard: {
+    gap: space.xs,
+  },
+  emptyTitle: {
+    fontFamily: fonts.brand,
+    fontSize: 17,
+    lineHeight: 24,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  emptyDesc: {
+    color: colors.inkMuted,
+  },
+  emptyActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: space.xs,
+    marginTop: space.xxs,
+  },
+  emptyPrimary: {
+    flexGrow: 1,
   },
   // 主操作下方的灰字说明：把「生成买菜清单」这种括注从按钮文案里拿出去
   actionHint: {

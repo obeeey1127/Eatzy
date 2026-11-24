@@ -16,14 +16,13 @@
  * 购物车会被裁到当前厨师菜单内——后端 O2 强校验归属，前端不能让人选了又报 E3004。
  */
 import { Redirect, useRouter } from 'expo-router';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Dimensions,
   Easing,
   Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -37,8 +36,6 @@ import {
   MEAL_CUTOFF_TIMES,
   MEAL_TYPES,
   MEAL_TYPE_LABELS,
-  QUICK_SERVE_TIMES_BY_MEAL,
-  QUICK_TASTE_TAGS,
   WISH_STATUS_LABELS,
   type DishCategory,
   type DishSummary,
@@ -54,6 +51,7 @@ import {
   DishStatusTag,
   EmptyState,
   FloatingCartBar,
+  OrderCheckoutWizard,
   SegmentedCapsule,
   TabScaffold,
   TagBadge,
@@ -102,7 +100,6 @@ export default function DinerScreen() {
   const chef = useAppStore(selectCurrentChef);
   const dishes = useAppStore(selectChefMenu);
   const cart = useAppStore((state) => state.cart);
-  const cartNote = useAppStore((state) => state.cartNote);
   const cartMealDate = useAppStore((state) => state.cartMealDate);
   const cartMealType = useAppStore((state) => state.cartMealType);
   const cartCount = useAppStore(selectCartCount);
@@ -118,15 +115,8 @@ export default function DinerScreen() {
   const setMealSlot = useAppStore((state) => state.setMealSlot);
   const addToCart = useAppStore((state) => state.addToCart);
   const removeFromCart = useAppStore((state) => state.removeFromCart);
-  const setCartRemark = useAppStore((state) => state.setCartRemark);
-  const setCartNote = useAppStore((state) => state.setCartNote);
-  const setCartDinersCount = useAppStore((state) => state.setCartDinersCount);
-  const setCartExpectedServeTime = useAppStore((state) => state.setCartExpectedServeTime);
-  const toggleCartTasteTag = useAppStore((state) => state.toggleCartTasteTag);
   const addCartWish = useAppStore((state) => state.addCartWish);
-  const removeCartWish = useAppStore((state) => state.removeCartWish);
   const applyBlindbox = useAppStore((state) => state.applyBlindbox);
-  const submitOrder = useAppStore((state) => state.submitOrder);
   const showToast = useAppStore((state) => state.showToast);
 
   const [category, setCategory] = useState<DishCategory | 'ALL'>('ALL');
@@ -135,7 +125,8 @@ export default function DinerScreen() {
   const [wishOpen, setWishOpen] = useState(false);
   const [wishName, setWishName] = useState('');
   const [wishRemark, setWishRemark] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  /** 心愿菜「直接发给大厨」的提交中状态（向导自己有独立的 submitting） */
+  const [wishSending, setWishSending] = useState(false);
   const [flyingDots, setFlyingDots] = useState<FlyingDot[]>([]);
   const [cartPulseNonce, setCartPulseNonce] = useState(0);
 
@@ -296,7 +287,6 @@ export default function DinerScreen() {
   }, [activeFamilyId, ordersByFamily, userId]);
 
   const categorySummary = summarizeCategories(categoryCounts);
-  const canSubmit = cart.length > 0 || cartWishes.length > 0;
   const lockedOrApproved =
     existingOrder != null && existingOrder.status !== 'OPEN';
   const cannotOrderNow = slotEnded || lockedOrApproved;
@@ -318,30 +308,37 @@ export default function DinerScreen() {
     setBlindboxOpen(true);
   }
 
-  async function handleSubmit() {
-    if (submitting) {
-      return;
-    }
-    setSubmitting(true);
-    const result = await submitOrder();
-    setSubmitting(false);
-    if (!result.ok) {
-      showToast(result.message, 'warn');
-      return;
-    }
+  /** 向导提交成功：关面板 → 去结果页（提交动作本身已经搬进 OrderCheckoutWizard） */
+  function handleOrderSubmitted(orderId: string) {
     setCartOpen(false);
-    const orderId = result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '';
     router.push({ pathname: '/order/result', params: { orderId } });
   }
 
   /** 心愿菜弹窗提交：mode = 'cart' 加进本单（留在购物车），'send' 立刻发给大厨 */
   async function handleWishSubmit(mode: 'cart' | 'send') {
+    // 竞态守卫提到最前面：连点按钮不能让心愿菜被加两次、更不能并发提交两次（v1.7 review P1-8）
+    if (wishSending) {
+      return;
+    }
     const name = wishName.trim();
     if (name.length === 0) {
       showToast('写个想吃的菜名吧，比如「玉米排骨汤」', 'warn');
       return;
     }
+    // 按菜名（忽略大小写）去重：同一道心愿菜重复添加只会让大厨反复回复
+    const normalized = name.toLowerCase();
+    if (
+      useAppStore
+        .getState()
+        .cartWishes.some((wish) => wish.dishName.trim().toLowerCase() === normalized)
+    ) {
+      showToast(`「${name}」已经在本单的心愿菜里了`, 'warn');
+      return;
+    }
     const remark = wishRemark.trim();
+    if (mode === 'send') {
+      setWishSending(true);
+    }
     addCartWish({ dishName: name, remark: remark.length > 0 ? remark : null });
     setWishName('');
     setWishRemark('');
@@ -355,6 +352,7 @@ export default function DinerScreen() {
 
     // 「直接发给大厨」：只提交这一条心愿，不动购物车里的其他草稿
     const result = await useAppStore.getState().submitOrder();
+    setWishSending(false);
     if (!result.ok) {
       showToast(result.message, 'warn');
       return;
@@ -614,219 +612,14 @@ export default function DinerScreen() {
         </View>
       )}
 
-      {/* 购物车 + 用餐信息 + 心愿菜 */}
-      <Modal
+      {/* v1.7：三步引导式点单向导（选菜 → 人数时间 → 口味确认） */}
+      <OrderCheckoutWizard
         visible={cartOpen}
-        transparent
-        animationType="fade"
-        statusBarTranslucent
-        onRequestClose={() => setCartOpen(false)}
-      >
-        <Pressable style={styles.scrim} onPress={() => setCartOpen(false)}>
-          <Pressable style={styles.sheet} onPress={() => undefined}>
-            <View style={styles.sheetHandle} />
-            <View style={styles.sheetHeader}>
-              <Text style={[typography.h2, styles.sheetTitle]}>
-                {mealSlotLabel(cartMealDate, cartMealType)} · 共 {cartTotalCount} 道
-              </Text>
-              <Pressable onPress={() => setCartOpen(false)} hitSlop={8}>
-                <Text style={[typography.caption, styles.sheetClose]}>收起 ▾</Text>
-              </Pressable>
-            </View>
-
-            <ScrollArea>
-              {cart.length === 0 && cartWishes.length === 0 ? (
-                <Text style={[typography.body, styles.emptyCart]}>
-                  购物车还是空的，挑两道菜，或者留个心愿菜。
-                </Text>
-              ) : (
-                cart.map((line) => (
-                  <View key={line.dishId} style={styles.cartLine}>
-                    <View style={styles.cartLineTop}>
-                      <Text style={styles.cartLineName} numberOfLines={1}>
-                        {line.dishName}
-                      </Text>
-                      {/* v1.4：一顿里每样菜只能选一次，份数步进器彻底去掉，只留「移除」 */}
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`将 ${line.dishName} 移出待选`}
-                        onPress={() => removeFromCart(line.dishId)}
-                        hitSlop={6}
-                        style={styles.cartRemove}
-                      >
-                        <Text style={styles.cartRemoveText}>移除</Text>
-                      </Pressable>
-                    </View>
-                    <TextInput
-                      value={line.remark}
-                      onChangeText={(text) => setCartRemark(line.dishId, text)}
-                      placeholder="口味备注：少辣 / 不要香菜"
-                      placeholderTextColor={colors.inkMuted}
-                      maxLength={200}
-                      style={styles.remarkInput}
-                    />
-                  </View>
-                ))
-              )}
-
-              {/* 临时心愿菜 */}
-              <View style={styles.wishBlock}>
-                <View style={styles.blockHeader}>
-                  <Text style={styles.blockTitle}>✨ 心愿菜</Text>
-                  <Pressable
-                    onPress={() => setWishOpen(true)}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel="再加一道心愿菜"
-                  >
-                    <Text style={styles.blockAction}>＋ 加一道心愿菜</Text>
-                  </Pressable>
-                </View>
-                {cartWishes.length === 0 ? (
-                  <Text style={[typography.caption, styles.blockHint]}>
-                    想吃的菜不在菜库里？留一句给大厨，说不定今晚就有了。
-                  </Text>
-                ) : (
-                  cartWishes.map((wish, index) => (
-                    <View key={`${wish.dishName}-${index}`} style={styles.wishRow}>
-                      <View style={styles.wishText}>
-                        <Text style={styles.wishName} numberOfLines={1}>
-                          {wish.dishName}
-                        </Text>
-                        {wish.remark ? (
-                          <Text style={[typography.caption, styles.wishRemark]} numberOfLines={1}>
-                            {wish.remark}
-                          </Text>
-                        ) : null}
-                      </View>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`删除心愿菜 ${wish.dishName}`}
-                        onPress={() => removeCartWish(index)}
-                        hitSlop={8}
-                      >
-                        <Text style={styles.wishRemove}>删掉</Text>
-                      </Pressable>
-                    </View>
-                  ))
-                )}
-              </View>
-
-              {/* 用餐人数 */}
-              <View style={styles.metaRow}>
-                <Text style={styles.metaLabel}>用餐人数</Text>
-                <View style={styles.stepper}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="减少用餐人数"
-                    onPress={() =>
-                      setCartDinersCount(Math.max(1, (cartDinersCount ?? 1) - 1))
-                    }
-                    hitSlop={6}
-                    style={styles.stepButton}
-                  >
-                    <Text style={styles.stepText}>−</Text>
-                  </Pressable>
-                  <Text style={styles.stepValue}>{cartDinersCount ?? '—'}</Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="增加用餐人数"
-                    onPress={() =>
-                      setCartDinersCount(Math.min(12, (cartDinersCount ?? 0) + 1))
-                    }
-                    hitSlop={6}
-                    style={styles.stepButton}
-                  >
-                    <Text style={styles.stepText}>＋</Text>
-                  </Pressable>
-                  <Text style={[typography.caption, styles.metaUnit]}>人</Text>
-                </View>
-              </View>
-
-              {/* 预计开饭时间 */}
-              <View style={styles.metaBlock}>
-                <Text style={styles.metaLabel}>预计开饭</Text>
-                <View style={styles.chipRow}>
-                  {QUICK_SERVE_TIMES_BY_MEAL[cartMealType].map((time) => {
-                    const active = cartExpectedServeTime === time;
-                    return (
-                      <Pressable
-                        key={time}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: active }}
-                        onPress={() => setCartExpectedServeTime(time)}
-                        style={[styles.miniChip, active ? styles.miniChipActive : null]}
-                      >
-                        <Text
-                          style={[styles.miniChipText, active ? styles.miniChipTextActive : null]}
-                        >
-                          {time}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-
-              {/* 口味 / 忌口 */}
-              <View style={styles.metaBlock}>
-                <Text style={styles.metaLabel}>口味 / 忌口</Text>
-                <View style={styles.chipRow}>
-                  {QUICK_TASTE_TAGS.map((tag) => {
-                    const active = cartTasteTags.includes(tag);
-                    return (
-                      <Pressable
-                        key={tag}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: active }}
-                        onPress={() => toggleCartTasteTag(tag)}
-                        style={[styles.miniChip, active ? styles.miniChipActive : null]}
-                      >
-                        <Text
-                          style={[styles.miniChipText, active ? styles.miniChipTextActive : null]}
-                        >
-                          {tag}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-
-              <TextInput
-                value={cartNote}
-                onChangeText={setCartNote}
-                placeholder="给大厨捎句话：我 7 点到家，早点开火"
-                placeholderTextColor={colors.inkMuted}
-                maxLength={300}
-                style={styles.noteInput}
-                multiline
-              />
-            </ScrollArea>
-
-            <Button
-              label={
-                slotEnded
-                  ? '该餐次已结束，不可点餐'
-                  : lockedOrApproved
-                    ? '这餐已经锁单 / 开火了'
-                    : existingOrder?.status === 'OPEN'
-                      ? '追加进这一单'
-                      : cart.length === 0
-                        ? '把心愿菜发给大厨'
-                        : '提交点单'
-              }
-              size="lg"
-              fullWidth
-              loading={submitting}
-              disabled={!canSubmit || cannotOrderNow}
-              onPress={() => {
-                void handleSubmit();
-              }}
-            />
-          </Pressable>
-        </Pressable>
-      </Modal>
+        onClose={() => setCartOpen(false)}
+        slotEnded={slotEnded}
+        existingOrder={existingOrder}
+        onSubmitted={handleOrderSubmitted}
+      />
 
       {/* ✨ 留个心愿菜 */}
       <Modal
@@ -880,7 +673,7 @@ export default function DinerScreen() {
               variant="secondary"
               size="md"
               fullWidth
-              loading={submitting}
+              loading={wishSending}
               disabled={wishName.trim().length === 0 || cannotOrderNow}
               onPress={() => {
                 void handleWishSubmit('send');
@@ -977,20 +770,6 @@ function FlyToCartBall({ dot, onArrive }: { dot: FlyingDot; onArrive: () => void
     >
       <Text style={styles.flyBallText}>{dot.label}</Text>
     </Animated.View>
-  );
-}
-
-/** 购物车面板内容要能滚动：用餐信息 + 心愿菜 + 备注加起来比一屏高 */
-function ScrollArea({ children }: { children: ReactNode }) {
-  return (
-    <ScrollView
-      style={styles.scrollArea}
-      contentContainerStyle={styles.scrollAreaContent}
-      showsVerticalScrollIndicator={false}
-      keyboardShouldPersistTaps="handled"
-    >
-      {children}
-    </ScrollView>
   );
 }
 

@@ -11,7 +11,7 @@
  *  可见性，切换角色时容器不重建，体验才连贯。
  */
 import { Redirect, Tabs } from 'expo-router';
-import { Pressable, StyleSheet, Text } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { BowlIcon, BookIcon, FlameIcon, PersonIcon, ReceiptIcon } from '../../src/components/icons';
@@ -61,29 +61,34 @@ export default function TabsLayout() {
       screenOptions={{
         headerShown: false,
         animation: 'none',
-        // 底部 TabBar 不做任何点击涟漪/缩放/透明度动画，保持沉稳直切
-        tabBarButton: ({
-          children,
-          style,
-          onPress,
-          onLongPress,
-          accessibilityState,
-          accessibilityLabel,
-          testID,
-        }) => (
-          <Pressable
-            accessibilityRole="tab"
-            accessibilityState={accessibilityState}
-            accessibilityLabel={accessibilityLabel}
-            testID={testID}
-            onPress={onPress}
-            onLongPress={onLongPress}
-            android_ripple={undefined}
-            style={style}
-          >
-            {children}
-          </Pressable>
-        ),
+        // 底部 TabBar 不做任何点击涟漪/缩放/透明度动画，保持沉稳直切。
+        // 但 Web 端不覆盖：默认 tabBarButton 本体就是 <a href>，根治了「右键复制地址 /
+        // 新标签页打开 / 爬虫可抓」这三个链接语义，而 Web 本来就没有涟漪与原生按压动画。
+        tabBarButton:
+          Platform.OS === 'web'
+            ? undefined
+            : ({
+                children,
+                style,
+                onPress,
+                onLongPress,
+                accessibilityState,
+                accessibilityLabel,
+                testID,
+              }) => (
+                <Pressable
+                  accessibilityRole="tab"
+                  accessibilityState={accessibilityState}
+                  accessibilityLabel={accessibilityLabel}
+                  testID={testID}
+                  onPress={onPress}
+                  onLongPress={onLongPress}
+                  android_ripple={undefined}
+                  style={style}
+                >
+                  {children}
+                </Pressable>
+              ),
         tabBarActiveTintColor: colors.cinnabar,
         tabBarInactiveTintColor: colors.inkMuted,
         tabBarStyle: {
@@ -121,7 +126,8 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="orders"
         options={{
-          title: '订单',
+          // v1.7：食客端第二个 Tab 从「订单」改成「三餐」，与页面里的今日三餐看板对齐
+          title: '三餐',
           href: isChef ? null : undefined,
           tabBarIcon: ({ color, focused }) => <ReceiptIcon color={toStroke(color)} focused={focused} />,
         }}

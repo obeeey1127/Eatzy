@@ -24,6 +24,10 @@ export {
   type TagBadgeProps,
 } from './TagBadge';
 export { OrderWishes, type OrderWishesProps } from './OrderWishes';
+export {
+  OrderCheckoutWizard,
+  type OrderCheckoutWizardProps,
+} from './OrderCheckoutWizard';
 export { DishFeedbackBar, type DishFeedbackBarProps } from './DishFeedbackBar';
 export { EmptyState, type EmptyStateProps } from './EmptyState';
 export {

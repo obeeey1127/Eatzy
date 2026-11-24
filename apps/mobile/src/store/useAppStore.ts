@@ -213,6 +213,12 @@ export interface AuthResult {
   id?: string;
 }
 
+/** submitOrder 的可选参数（v1.7） */
+export interface SubmitOrderOptions {
+  /** 不自己弹成功 toast：调用方（如大厨加菜）会弹一句更具体的，避开双 Toast */
+  silent?: boolean;
+}
+
 export type OrderReviewInput =
   | string
   | {
@@ -451,7 +457,12 @@ export interface AppActions {
   removeCartWish: (index: number) => void;
 
   // ---------------------------------------------------------------- 点单
-  submitOrder: () => Promise<AuthResult>;
+  /**
+   * 提交点单（食客 O2 createOrAppend 的唯一入口）。
+   * v1.7：新增 `silent` —— 大厨加菜会自己弹一句带菜名的 toast，
+   * store 不再重复弹（review P1-3 的「去双 Toast」）。
+   */
+  submitOrder: (options?: SubmitOrderOptions) => Promise<AuthResult>;
   /** P11-1：食客改自己 PENDING 明细的份数 / 备注 */
   updateOrderItem: (
     orderId: string,
@@ -2204,6 +2215,11 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 
   setMealSlot(mealDate, mealType) {
     const state = get();
+    // 同一个餐次重复调用是幂等的：否则连点胶囊、或从三餐看板点「继续加菜」回到同一餐时，
+    // 会把用户刚填好的人数 / 开饭时间 / 口味草稿重新回填成订单里的旧值（v1.7 review P1-1）
+    if (state.cartMealDate === mealDate && state.cartMealType === mealType) {
+      return;
+    }
     const familyId = state.activeFamilyId;
     const order = familyId
       ? (state.ordersByFamily[familyId] ?? []).find(
@@ -2405,7 +2421,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 
   // ---------------------------------------------------------------- 点单
 
-  async submitOrder() {
+  async submitOrder(options) {
     const state = get();
     const familyId = state.activeFamilyId;
     const user = state.user;
@@ -2422,6 +2438,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     const tasteTags = state.cartTasteTags;
     const wishes = state.cartWishes;
     const submittedCount = state.cart.reduce((total, line) => total + line.quantity, 0);
+    // 大厨加菜等场景自己会弹一句更具体的 toast，这里保持安静，避开双 Toast
+    const silent = options?.silent === true;
 
     if (realMode()) {
       try {
@@ -2444,16 +2462,18 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         await persistSession(get());
         await get().loadOrderDetail(result.orderId);
         await get().refreshWorkspace();
-        get().showToast(
-          result.appendedToExisting
-            ? wishes.length > 0
-              ? `追加进这一单了，还留了 ${wishes.length} 道心愿菜`
-              : '追加进这一单了，大厨已经收到'
-            : wishes.length > 0 && submittedCount === 0
-              ? `${wishes.length} 道心愿菜已经发给大厨了`
-              : `${mealSlotLabel(state.cartMealDate, state.cartMealType)}点好了，等大厨点头`,
-          'success',
-        );
+        if (!silent) {
+          get().showToast(
+            result.appendedToExisting
+              ? wishes.length > 0
+                ? `追加进这一单了，还留了 ${wishes.length} 道心愿菜`
+                : '追加进这一单了，大厨已经收到'
+              : wishes.length > 0 && submittedCount === 0
+                ? `${wishes.length} 道心愿菜已经发给大厨了`
+                : `${mealSlotLabel(state.cartMealDate, state.cartMealType)}点好了，等大厨点头`,
+            'success',
+          );
+        }
         return { ok: true, message: '已提交', id: result.orderId };
       } catch (error) {
         return { ok: false, message: errorMessage(error, '提交没成功，稍后再试') };
@@ -2543,7 +2563,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           newWishes.length,
       }));
       void persistSession(get());
-      get().showToast(`追加到${orderMealLabel(updated)}，大厨已经收到`, 'success');
+      if (!silent) {
+        get().showToast(`追加到${orderMealLabel(updated)}，大厨已经收到`, 'success');
+      }
       return { ok: true, message: '已追加', id: updated.id };
     }
 
@@ -2588,12 +2610,14 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         current.unreadNotifications + items.length + createdWishes.length,
     }));
     void persistSession(get());
-    get().showToast(
-      items.length === 0
-        ? `${createdWishes.length} 道心愿菜已经发给大厨了`
-        : `${orderMealLabel(created)}点好了，等大厨点头`,
-      'success',
-    );
+    if (!silent) {
+      get().showToast(
+        items.length === 0
+          ? `${createdWishes.length} 道心愿菜已经发给大厨了`
+          : `${orderMealLabel(created)}点好了，等大厨点头`,
+        'success',
+      );
+    }
     return { ok: true, message: '已提交', id: orderId };
   },
 

@@ -5,7 +5,7 @@
 
 ## 1. 当前阶段
 
-- **当前状态**：`✅ v1.6 移动端交互与动效精修（早中晚大胶囊跟手滑动切换卡片 / 单日与起止日期区间日历查询 / 菜库纯详情防混淆 / 加购抛物线飞入购物车与浮层过渡动效 / TabBar 零点击动画）全部验收放行`
+- **当前状态**：`✅ v1.7 移动端交互与角色体验闭环（厨房交接移至更多 / 大厨空餐直接定菜 / 3步引导式点单向导 / 食客专属今日三餐滑动看板 + Claude 终审 1 P0 & 7 P1 全量闭环）全部验收放行`
 - **交付成果总览**：
   - **架构与设计文档**：`docs/requirements.md`、`docs/01-architecture.md` ~ `docs/05-single-chef-handover-spec.md`、`docs/phase3-review.md`、`docs/retrospective-mvp.md` ✅
   - **共享契约（`@eatzy/shared`）**：20+ 组枚举、38 错误码（新增 `E4010` 同餐同菜重复评价拦截）、三档评价 `ReviewRating`（优/良/中）+ `AUTO_REVIEW_DAYS=15` + `MEAL_CUTOFF_TIMES`（10:30/14:30/21:30）+ 订单按日/区间查询契约 + 完结推送事件字段（**10/10 单测通过**）✅
@@ -30,7 +30,8 @@
 | v1.3-厨房与反馈升级 | 模块 3：一键同意开火（O17）+ 买菜清单复制发微信与常备调料切换 + 常亮厨房多路倒计时与出锅进度 + 食客夸菜反馈 | Antigravity + Claude + Pi | ✅ **已验收放行** | `@eatzy/shared`（`8e05a85`，8/8）+ `@eatzy/server`（`ca7d272`，301/301）+ `@eatzy/mobile`（`fa2329e`，三端打包全绿） |
 | v1.4-防重与厨房聚焦 | 点餐同餐每菜限选一次（E4009）+ 早中晚餐全链路适配 + 厨房聚焦最近一餐去冗余 + 取消按钮入卡 | Antigravity + Claude + Pi | ✅ **已验收放行** | `@eatzy/shared`（`5478806`，9/9）+ `@eatzy/server`（0004 迁移 + 313/313）+ `@eatzy/mobile`（`expo-doctor` 20/20 + Android / iOS / Web 三端打包全绿） |
 | v1.5-13项实测修复与体验升级 | 修复新建菜品崩溃 + 常备调料不计未买 + 买菜分享去重 + 按钮全显 + 做菜页防遮挡/去打勾/去口碑 + 餐次记录 + 三档必评与15天默认好评 + 完结推送 + 按日查单 + 餐次截止拦截 + 我的/家人菜库分离 + 心愿菜做完转大厨菜库 | Antigravity + Claude + Pi（后半段指挥官接棒闭环） | ✅ **已验收放行** | `@eatzy/shared`（`5a12e88`，10/10）+ `@eatzy/server`（`e65684d`，0005 迁移 + 318/318）+ `@eatzy/mobile`（`5794695`，`expo-doctor` 20/20 + 三端打包全绿） |
-| v1.6-交互滑动与动效精修 | 大胶囊跟手滑块 + 左右滑动切换卡片（厨房早中晚 / 菜库我的与家人 / 烹饪模式切菜）+ 日历单日/区间查询（去昨天）+ 菜库纯详情页去待选 + 点「+」抛物线飞入购物车与弹窗过渡动效 + 底部 TabBar 零点击动画 | Antigravity | ✅ **已验收放行** | `@eatzy/mobile`（`SegmentedCapsule` + `DateRangeFilterBar` + 三端门禁 `tsc` / `expo-doctor` 20/20 / Web·iOS·Android 打包全绿） |
+| v1.6-交互滑动与动效精修 | 大胶囊跟手滑块 + 左右滑动切换卡片（厨房早中晚 / 菜库我的与家人 / 烹饪模式切菜）+ 日历单日/区间查询（去昨天）+ 菜库纯详情页去待选 + 点「+」抛物线飞入购物车与弹窗过渡动效 + 底部 TabBar 零点击动画 | Antigravity | ✅ **已验收放行** | `@eatzy/mobile`（`032af34`，`SegmentedCapsule` + `DateRangeFilterBar` + 三端门禁全绿） |
+| v1.7-厨房/点单/三餐看板升级 | 厨房交接移至「更多 ⋯」释放首屏 + 大厨空餐次直接定菜建单 + 食客 3 步引导式提交点单向导 + 食客专属「今日三餐」左右滑动看板 + Claude 审查 1 P0 & 7 P1 全量闭环 | Antigravity + Pi + Claude | ✅ **已验收放行** | `@eatzy/mobile`（`OrderCheckoutWizard` + `kitchen.tsx` / `diner.tsx` / `orders.tsx` + `SegmentedCapsule` Web/原生防抖同步，三端门禁 `tsc` / `expo-doctor` 20/20 / Web·iOS·Android 打包全绿） |
 | Phase 5 | 腾讯云 4G 实机部署、真机联调与 APK 分发 | 用户 + Antigravity | ⏳ 待启动 | 尚未部署至服务器，待本轮体验优化完成后部署 |
 
 ---
@@ -72,3 +73,5 @@
 | T-018 | Pi（移动端主力 · DeepSeek V4.1 Flash） | v1.4 移动端实现（同餐每菜限选一次/早中晚餐适配/厨房聚焦最近一餐去冗余/取消按钮入卡） | ✅ 已验收 | 已完成全部 9 处改动及三端门禁（末尾上游队列超时未影响产出）；指挥官交叉复核统一详情页开火按钮文案与 `setCartQuantity` 封顶 1；见 [T-018 Pi: v1.4 移动端实现 (同餐每菜限选一次/早中晚餐适配/厨房聚焦最近一餐去冗余/取消按钮入卡)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A1b740151-b1d1-4676-ac11-0dbc826f8700%3Adelegate-task%3Aeatzy-v14-pi-mobile-meal-ux-and-kitchen-focus) |
 | T-019 | Claude（核心攻坚 · 上游额度耗尽由指挥官接棒） | v1.5 后端实现（0005 三档评价与 15 天默认好评/完结推送/按日查询/餐次截止拦截+单测） | ✅ 已验收 | 上游 Provider 429 额度耗尽后由指挥官补全 `dishes.service.ts`/`orders.service.ts` 收尾与 5 组新单测，**17 文件 318 单测全绿**；见 [T-019 Claude: v1.5 后端实现 (0005三档评价与15天默认好评/完结推送/按日查询/餐次截止拦截+单测)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A1b740151-b1d1-4676-ac11-0dbc826f8700%3Adelegate-task%3Aeatzy-v15-claude-backend-ratings-cutoff-query-push) |
 | T-020 | Pi（移动端主力 · 上游额度耗尽由指挥官接棒） | v1.5 移动端实现（13 项实测反馈与新建菜品崩溃全量修复+三端门禁） | ✅ 已验收 | Pi 完成数据与状态层后遇 429 额度耗尽，指挥官接棒补齐 `loadOrdersByDateRange` 及全部 13 项 UI/路由改造并跑通全栈与三端门禁；见 [T-020 Pi: v1.5 移动端实现 (13项实测反馈与新建菜品崩溃全量修复+三端门禁)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A1b740151-b1d1-4676-ac11-0dbc826f8700%3Adelegate-task%3Aeatzy-v15-pi-mobile-13-ux-and-bugfixes) |
+| T-021 | Pi（移动端主力 · DeepSeek V4.1 Flash） | v1.7 移动端交互升级（厨房交接移位/大厨空餐直接定菜/3 步引导式点单向导/食客今日三餐滑动看板 + 审查 P0/P1 返工） | ✅ 已验收 | 首轮落地与按 Claude 审查返工修复 1 P0 + 7 P1 全部闭环，`pnpm verify:mobile` 三端打包 `EXIT=0`；见 [T-021 Pi: v1.7 移动端交互升级 (厨房交接移位/大厨空餐直接定菜/逐步引导式点单向导/食客今日三餐滑动看板)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3Ad238b308-4877-4090-9506-1fb586822929%3Adelegate-task%3Aeatzy-v17-pi-mobile-kitchen-diner-wizard-and-board) |
+| T-022 | Claude（架构师 · 终审把关） | v1.6 + v1.7 移动端交互与手势架构 Code Review | ✅ 已闭环 | 精准揪出 Web 滑动未提交 P0-1 及 7 项 P1（胶囊动画抵消、草稿重置/清空、Web Tab `href`、截单引导、Android 键盘、心愿防重），均已打回 Pi 修复并复验通过；见 [T-022 Claude: v1.6 + v1.7 移动端交互与手势架构 Code Review 把关](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3Ad238b308-4877-4090-9506-1fb586822929%3Adelegate-task%3Aeatzy-v16-v17-claude-code-review) |
