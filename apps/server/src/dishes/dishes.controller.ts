@@ -24,7 +24,6 @@ import {
 } from '@eatzy/shared';
 import { DishesService } from './dishes.service';
 import { FamilyGuard } from '../common/guards/family.guard';
-import { ChefGuard } from '../common/guards/chef.guard';
 import { CurrentFamily } from '../common/decorators/current-family.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
@@ -44,13 +43,17 @@ export class DishesController {
     @CurrentFamily() ctx: FamilyMembershipContext,
     @Query(new ZodValidationPipe(DishListQuerySchema)) query: DishListQuery,
   ): Promise<DishListResponse> {
-    return this.dishes.list(ctx.familyId, query);
+    return this.dishes.list({
+      familyId: ctx.familyId,
+      viewerId: ctx.userId,
+      query,
+    });
   }
 
-  // D2
+  // D2 —— 全员可建自己的菜
   @Post()
   @HttpCode(201)
-  @UseGuards(ChefGuard)
+  @UseGuards(FamilyGuard)
   create(
     @CurrentFamily() ctx: FamilyMembershipContext,
     @CurrentUser() user: AuthenticatedUser,
@@ -75,9 +78,9 @@ export class DishesController {
     return this.dishes.detail(ctx.familyId, dishId);
   }
 
-  // D4
+  // D4 —— 全员可改自己的菜（非属主 → E3003）
   @Patch(':dishId')
-  @UseGuards(ChefGuard)
+  @UseGuards(FamilyGuard)
   update(
     @CurrentFamily() ctx: FamilyMembershipContext,
     @CurrentUser() user: AuthenticatedUser,
@@ -94,20 +97,25 @@ export class DishesController {
     });
   }
 
-  // D5
+  // D5 —— 全员可删自己的菜（非属主 → E3003）
   @Delete(':dishId')
   @HttpCode(200)
-  @UseGuards(ChefGuard)
+  @UseGuards(FamilyGuard)
   remove(
     @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
     @Param('dishId', new ZodValidationPipe(UuidSchema)) dishId: string,
   ): Promise<{ deleted: true }> {
-    return this.dishes.remove({ familyId: ctx.familyId, dishId });
+    return this.dishes.remove({
+      familyId: ctx.familyId,
+      userId: user.id,
+      dishId,
+    });
   }
 
-  // D6
+  // D6 —— 家人也能看复盘
   @Get(':dishId/reviews')
-  @UseGuards(ChefGuard)
+  @UseGuards(FamilyGuard)
   reviews(
     @CurrentFamily() ctx: FamilyMembershipContext,
     @Param('dishId', new ZodValidationPipe(UuidSchema)) dishId: string,

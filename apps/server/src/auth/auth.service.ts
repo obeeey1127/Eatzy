@@ -457,14 +457,23 @@ export class AuthService {
   // ============ 内部工具 ============
   async listFamilySummaries(userId: string): Promise<AuthFamilySummary[]> {
     const rows = await this.repos.families.listActiveForUser(userId);
-    return rows.map((row) => ({
-      familyId: row.family.id,
-      name: row.family.name,
-      role: row.role,
-      status: row.status,
-      memberCount: row.memberCount,
-      joinedAt: row.joinedAt.toISOString(),
-    }));
+    return Promise.all(
+      rows.map(async (row) => {
+        const chef = await this.repos.familyMembers.findActiveChef(
+          row.family.id,
+        );
+        return {
+          familyId: row.family.id,
+          name: row.family.name,
+          role: row.role,
+          status: row.status,
+          memberCount: row.memberCount,
+          currentChefUserId: chef?.membership.userId ?? null,
+          currentChefNickname: chef?.user.nickname ?? null,
+          joinedAt: row.joinedAt.toISOString(),
+        };
+      }),
+    );
   }
 
   /** 供 FamilyService 复用：把家庭行转成对外契约。 */

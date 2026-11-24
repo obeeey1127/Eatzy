@@ -7,6 +7,7 @@ import { AccountPurgeService } from './auth/account-purge.service';
 import { TokenService } from './auth/token.service';
 import { FamilyService } from './family/family.service';
 import { ChefContinuityService } from './family/chef-continuity.service';
+import { ChefHandoverService } from './family/chef-handover.service';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { FamilyGuard } from './common/guards/family.guard';
 import { ChefGuard } from './common/guards/chef.guard';
@@ -43,6 +44,7 @@ describe('AppModule wiring', () => {
     expect(app.get(TokenService)).toBeInstanceOf(TokenService);
     expect(app.get(FamilyService)).toBeInstanceOf(FamilyService);
     expect(app.get(ChefContinuityService)).toBeInstanceOf(ChefContinuityService);
+    expect(app.get(ChefHandoverService)).toBeInstanceOf(ChefHandoverService);
     expect(app.get(JwtAuthGuard)).toBeInstanceOf(JwtAuthGuard);
     expect(app.get(FamilyGuard)).toBeInstanceOf(FamilyGuard);
     expect(app.get(ChefGuard)).toBeInstanceOf(ChefGuard);

@@ -1,10 +1,12 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 
-/** 推送事件（MVP 仅这三类触发离线通知）。 */
+/** 推送事件（MVP 仅这几类触发离线通知）。 */
 export type PushEvent =
   | 'order.submitted'
   | 'order.approved'
-  | 'order.item.decided';
+  | 'order.item.decided'
+  | 'order.cancelled'
+  | 'chef.handover.changed';
 
 export interface PushMessage {
   event: PushEvent;

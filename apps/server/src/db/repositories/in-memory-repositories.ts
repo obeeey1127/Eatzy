@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
+  UniqueConstraintError,
   UniqueSlotConflictError,
+  type ChefHandoverRepository,
   type CookingReviewRecord,
   CookingReviewRepository,
   DeleteAuditRepository,
@@ -15,10 +17,12 @@ import {
   FamilyMemberRepository,
   FamilyRecord,
   FamilyRepository,
+  HandoverRecord,
   InviteCodeRecord,
   InviteCodeRepository,
   MealOrderRecord,
   MealOrderRepository,
+  MemberWithUser,
   OrderItemRecord,
   OrderItemRepository,
   RefreshTokenRecord,
@@ -53,6 +57,7 @@ interface InMemoryState {
   refreshTokens: RefreshTokenRecord[];
   families: FamilyRecord[];
   familyMembers: FamilyMemberRecord[];
+  chefHandovers: HandoverRecord[];
   inviteCodes: InviteCodeRecord[];
   deleteAudit: {
     id: string;
@@ -71,10 +76,17 @@ interface InMemoryState {
   shoppingListItems: ShoppingListRecord[];
 }
 
-/** 深拷贝并保留 Date 实例（JSON 序列化会把 Date 变成字符串）。 */
+/** 深拷贝并保留 Date / Map 实例（JSON 序列化会把 Date 变成字符串）。 */
 const clone = <T>(value: T): T => {
   if (value === undefined || value === null) return value;
   if (value instanceof Date) return new Date(value.getTime()) as unknown as T;
+  if (value instanceof Map) {
+    const out = new Map<unknown, unknown>();
+    for (const [k, v] of value as Map<unknown, unknown>) {
+      out.set(k, clone(v));
+    }
+    return out as unknown as T;
+  }
   if (Array.isArray(value)) {
     return value.map((item) => clone(item)) as unknown as T;
   }
@@ -104,6 +116,7 @@ export function createInMemoryRepositories(
     refreshTokens: [],
     families: [],
     familyMembers: [],
+    chefHandovers: [],
     inviteCodes: [],
     deleteAudit: [],
     pushTokens: [],
@@ -318,6 +331,11 @@ export function createInMemoryRepositories(
       const row = state.families.find((f) => f.id === id);
       return row ? clone(row) : null;
     },
+    async lockForUpdate(familyId) {
+      // 内存实现无需真实行锁：存在即视为加锁成功（事务串行由测试用例显式控制）。
+      const row = state.families.find((f) => f.id === familyId);
+      return row ? { id: row.id } : null;
+    },
     async createWithOwner(input) {
       const at = now();
       const family: FamilyRecord = {
@@ -373,6 +391,51 @@ export function createInMemoryRepositories(
     },
   };
 
+  /**
+   * 强制模拟 `uq_family_single_chef`：同一家庭至多一位活跃 CHEF。
+   * 任何写入路径（addOrReactivate / setRole / promoteToChef）落库前都要过这里，
+   * 这样「未先降级就直接升级第二位厨师」会在单测里真实抛 23505。
+   */
+  const assertSingleChef = (
+    familyId: string,
+    userId: string,
+    role: 'CHEF' | 'DINER',
+    status: 'active' | 'left',
+  ): void => {
+    if (role !== 'CHEF' || status !== 'active') return;
+    const other = state.familyMembers.find(
+      (m) =>
+        m.familyId === familyId &&
+        m.userId !== userId &&
+        m.role === 'CHEF' &&
+        m.status === 'active',
+    );
+    if (other) throw new UniqueConstraintError('uq_family_single_chef');
+  };
+
+  const findActiveChefRecord = (
+    familyId: string,
+  ): FamilyMemberRecord | undefined =>
+    state.familyMembers.find(
+      (m) =>
+        m.familyId === familyId &&
+        m.role === 'CHEF' &&
+        m.status === 'active',
+    );
+
+  const toMemberWithUser = (m: FamilyMemberRecord): MemberWithUser => {
+    const user = state.users.find((u) => u.id === m.userId);
+    return {
+      membership: clone(m),
+      user: {
+        id: m.userId,
+        nickname: user?.nickname ?? '未知用户',
+        avatarUrl: user?.avatarUrl ?? null,
+        status: user?.status ?? 'active',
+      },
+    };
+  };
+
   const familyMembers: FamilyMemberRepository = {
     async findMembership(familyId, userId) {
       const row = state.familyMembers.find(
@@ -383,18 +446,7 @@ export function createInMemoryRepositories(
     async listActive(familyId) {
       return state.familyMembers
         .filter((m) => m.familyId === familyId && m.status === 'active')
-        .map((m) => {
-          const user = state.users.find((u) => u.id === m.userId);
-          return {
-            membership: clone(m),
-            user: {
-              id: m.userId,
-              nickname: user?.nickname ?? '未知用户',
-              avatarUrl: user?.avatarUrl ?? null,
-              status: user?.status ?? 'active',
-            },
-          };
-        })
+        .map(toMemberWithUser)
         .sort((a, b) => a.membership.joinedAt.getTime() - b.membership.joinedAt.getTime());
     },
     async countActive(familyId) {
@@ -403,6 +455,7 @@ export function createInMemoryRepositories(
       ).length;
     },
     async addOrReactivate(input) {
+      assertSingleChef(input.familyId, input.userId, input.role, 'active');
       const existing = state.familyMembers.find(
         (m) => m.familyId === input.familyId && m.userId === input.userId,
       );
@@ -429,7 +482,9 @@ export function createInMemoryRepositories(
       const row = state.familyMembers.find(
         (m) => m.familyId === familyId && m.userId === userId,
       );
-      if (row) row.role = role;
+      if (!row) return;
+      assertSingleChef(familyId, userId, role, row.status);
+      row.role = role;
     },
     async setLeft(familyId, userId, at) {
       const row = state.familyMembers.find(
@@ -438,6 +493,125 @@ export function createInMemoryRepositories(
       if (!row) return;
       row.status = 'left';
       row.leftAt = at;
+    },
+    async demoteChef(familyId, userId) {
+      const row = state.familyMembers.find(
+        (m) => m.familyId === familyId && m.userId === userId,
+      );
+      if (!row || row.role !== 'CHEF' || row.status !== 'active') return false;
+      row.role = 'DINER';
+      return true;
+    },
+    async promoteToChef(familyId, userId) {
+      const row = state.familyMembers.find(
+        (m) => m.familyId === familyId && m.userId === userId,
+      );
+      if (!row || row.role !== 'DINER' || row.status !== 'active') return false;
+      assertSingleChef(familyId, userId, 'CHEF', 'active');
+      row.role = 'CHEF';
+      return true;
+    },
+    async findActiveChef(familyId) {
+      const row = findActiveChefRecord(familyId);
+      return row ? toMemberWithUser(row) : null;
+    },
+    async lockActiveChefForShare(familyId) {
+      // 内存实现：无真实行锁，语义等价于「读当前活跃厨师」。
+      const row = findActiveChefRecord(familyId);
+      return row ? toMemberWithUser(row) : null;
+    },
+  };
+
+  const chefHandovers: ChefHandoverRepository = {
+    async findByIdForUpdate(familyId, id) {
+      const row = state.chefHandovers.find(
+        (h) => h.familyId === familyId && h.id === id,
+      );
+      return row ? clone(row) : null;
+    },
+    async findPending(familyId) {
+      const row = state.chefHandovers.find(
+        (h) => h.familyId === familyId && h.status === 'PENDING',
+      );
+      return row ? clone(row) : null;
+    },
+    async expireStalePending(familyId, at) {
+      let n = 0;
+      for (const row of state.chefHandovers) {
+        if (
+          row.familyId === familyId &&
+          row.status === 'PENDING' &&
+          row.expiresAt.getTime() <= at.getTime()
+        ) {
+          row.status = 'EXPIRED';
+          row.respondedAt = at;
+          row.respondedBy = row.initiatorId;
+          row.updatedAt = at;
+          n += 1;
+        }
+      }
+      return n;
+    },
+    async list(familyId, opts) {
+      return state.chefHandovers
+        .filter(
+          (h) =>
+            h.familyId === familyId &&
+            (opts.status === undefined || h.status === opts.status),
+        )
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .slice(0, opts.limit)
+        .map(clone);
+    },
+    async create(input) {
+      const at = now();
+      const row: HandoverRecord = {
+        id: randomUUID(),
+        familyId: input.familyId,
+        initiatorId: input.initiatorId,
+        targetId: input.targetId,
+        direction: input.direction,
+        status: 'PENDING',
+        message: input.message,
+        respondedBy: null,
+        respondedAt: null,
+        expiresAt: input.expiresAt,
+        createdAt: at,
+        updatedAt: at,
+      };
+      // 模拟 uq_handover_pending：每家庭至多 1 条 PENDING。
+      const conflict = state.chefHandovers.find(
+        (h) => h.familyId === row.familyId && h.status === 'PENDING',
+      );
+      if (conflict) throw new UniqueConstraintError('uq_handover_pending');
+      state.chefHandovers.push(row);
+      return clone(row);
+    },
+    async transition(id, from, to, actorId, at) {
+      const row = state.chefHandovers.find((h) => h.id === id);
+      if (!row || row.status !== from) return null;
+      row.status = to;
+      row.respondedBy = actorId;
+      row.respondedAt = at;
+      row.updatedAt = at;
+      return clone(row);
+    },
+    async cancelPendingForUser(familyId, userId, at) {
+      let n = 0;
+      for (const row of state.chefHandovers) {
+        if (
+          row.familyId === familyId &&
+          row.status === 'PENDING' &&
+          (row.initiatorId === userId || row.targetId === userId)
+        ) {
+          row.status = 'CANCELLED';
+          row.respondedBy = userId;
+          row.respondedAt = at;
+          row.updatedAt = at;
+          n += 1;
+        }
+      }
+      return n;
     },
   };
 
@@ -507,6 +681,9 @@ export function createInMemoryRepositories(
       let rows = state.dishes.filter(
         (d) => d.familyId === familyId && d.deletedAt === null,
       );
+      if (filters.createdBy !== undefined) {
+        rows = rows.filter((d) => d.createdBy === filters.createdBy);
+      }
       if (filters.category) {
         rows = rows.filter((d) => d.category === filters.category);
       }
@@ -608,7 +785,10 @@ export function createInMemoryRepositories(
       for (const dish of state.dishes) {
         if (dish.familyId !== familyId) continue;
         const user = state.users.find((u) => u.id === dish.createdBy);
-        map.set(dish.id, user?.nickname ?? '已注销用户');
+        map.set(
+          dish.createdBy,
+          user && user.status === 'active' ? user.nickname : '已注销用户',
+        );
       }
       return map;
     },
@@ -731,10 +911,14 @@ export function createInMemoryRepositories(
         mealType: input.mealType,
         status: 'OPEN',
         note: input.note,
+        chefUserId: input.chefUserId ?? null,
         lockedBy: null,
         lockedAt: null,
         approvedAt: null,
         completedAt: null,
+        cancelledBy: null,
+        cancelledAt: null,
+        cancelReason: null,
         version: 0,
         createdAt: at,
         updatedAt: at,
@@ -761,6 +945,15 @@ export function createInMemoryRepositories(
       row.note = note;
       row.updatedAt = now();
     },
+    async countUnfinished(familyId) {
+      return state.mealOrders.filter(
+        (o) =>
+          o.familyId === familyId &&
+          (o.status === 'OPEN' ||
+            o.status === 'LOCKED' ||
+            o.status === 'APPROVED'),
+      ).length;
+    },
     async transition(familyId, orderId, input) {
       const row = state.mealOrders.find(
         (o) => o.familyId === familyId && o.id === orderId,
@@ -775,6 +968,11 @@ export function createInMemoryRepositories(
       if (input.lockedAt !== undefined) row.lockedAt = input.lockedAt;
       if (input.approvedAt !== undefined) row.approvedAt = input.approvedAt;
       if (input.completedAt !== undefined) row.completedAt = input.completedAt;
+      if (input.cancelledBy !== undefined) row.cancelledBy = input.cancelledBy;
+      if (input.cancelledAt !== undefined) row.cancelledAt = input.cancelledAt;
+      if (input.cancelReason !== undefined) {
+        row.cancelReason = input.cancelReason;
+      }
       row.updatedAt = now();
       return clone(row);
     },
@@ -963,6 +1161,7 @@ export function createInMemoryRepositories(
     devicePushTokens,
     families,
     familyMembers,
+    chefHandovers,
     inviteCodes,
     deleteAudit,
     dishes,
@@ -972,8 +1171,15 @@ export function createInMemoryRepositories(
     orderItems,
     shoppingList,
     async transaction<T>(fn: (tx: Repositories) => Promise<T>): Promise<T> {
-      // 内存实现无需真实事务：直接复用同一份状态（测试中断言最终一致性）。
-      return fn(repos);
+      // 模拟 PG 事务语义：回调抛错时回滚到事务开始前的快照。
+      // 这让「先降级后升级」这类顺序 bug、以及部分写入 bug 能被单测真实抓到。
+      const snapshot = clone(state);
+      try {
+        return await fn(repos);
+      } catch (err) {
+        Object.assign(state, snapshot);
+        throw err;
+      }
     },
   };
 

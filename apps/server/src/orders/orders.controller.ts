@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import {
   AddManualShoppingItemRequestSchema,
+  CancelOrderRequestSchema,
   CreateCookingReviewRequestSchema,
   CreateOrAppendOrderRequestSchema,
   OrderItemDecisionRequestSchema,
@@ -21,6 +22,7 @@ import {
   UuidSchema,
   type AddManualShoppingItemRequest,
   type ApproveOrderResponse,
+  type CancelOrderRequest,
   type CreateCookingReviewRequest,
   type CreateOrAppendOrderRequest,
   type CreateOrAppendOrderResponse,
@@ -170,9 +172,14 @@ export class OrdersController {
   @UseGuards(ChefGuard)
   approve(
     @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
     @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
   ): Promise<ApproveOrderResponse> {
-    return this.orders.approve({ familyId: ctx.familyId, orderId });
+    return this.orders.approve({
+      familyId: ctx.familyId,
+      chefId: user.id,
+      orderId,
+    });
   }
 
   // O9
@@ -186,6 +193,7 @@ export class OrdersController {
   ): Promise<MealOrder> {
     return this.orders.unlock({
       familyId: ctx.familyId,
+      chefId: user.id,
       chefName: user.nickname,
       orderId,
     });
@@ -197,9 +205,14 @@ export class OrdersController {
   @UseGuards(ChefGuard)
   complete(
     @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
     @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
   ): Promise<MealOrder> {
-    return this.orders.complete({ familyId: ctx.familyId, orderId });
+    return this.orders.complete({
+      familyId: ctx.familyId,
+      chefId: user.id,
+      orderId,
+    });
   }
 
   // O11
@@ -259,6 +272,26 @@ export class OrdersController {
       userId: user.id,
       orderId,
       body,
+    });
+  }
+
+  // O15 —— 取消未完结订单（OPEN / LOCKED / APPROVED）
+  @Post(':orderId/cancel')
+  @HttpCode(200)
+  @UseGuards(ChefGuard)
+  cancel(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+    @Body(new ZodValidationPipe(CancelOrderRequestSchema))
+    body: CancelOrderRequest,
+  ): Promise<MealOrder> {
+    return this.orders.cancel({
+      familyId: ctx.familyId,
+      orderId,
+      chefId: user.id,
+      chefName: user.nickname,
+      reason: body.reason,
     });
   }
 }

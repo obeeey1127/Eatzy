@@ -214,3 +214,77 @@ describe('WS 集成 — 业务动作触发房间广播', () => {
     });
   });
 });
+
+describe('RealtimeService — v1.1 新事件', () => {
+  it('exposes chefHandoverChanged and orderCancelled to the family room', () => {
+    const svc = new RealtimeService();
+    const emitted: { room: string; event: string; payload: Record<string, unknown> }[] = [];
+    svc.attachServer({
+      to(room: string) {
+        return {
+          emit(event: string, payload: unknown) {
+            emitted.push({ room, event, payload: payload as Record<string, unknown> });
+          },
+        };
+      },
+    });
+
+    svc.chefHandoverChanged('fam-9', {
+      requestId: 'h1',
+      status: 'ACCEPTED',
+      currentChefUserId: 'u2',
+    });
+    svc.orderCancelled('fam-9', { orderId: 'o1', byName: '王建国', reason: '出门吃' });
+
+    expect(emitted).toHaveLength(2);
+    expect(emitted[0]).toMatchObject({
+      room: 'family:fam-9',
+      event: WS_EVENTS.CHEF_HANDOVER_CHANGED,
+      payload: { familyId: 'fam-9', requestId: 'h1', status: 'ACCEPTED' },
+    });
+    expect(emitted[1]).toMatchObject({
+      room: 'family:fam-9',
+      event: WS_EVENTS.ORDER_CANCELLED,
+      payload: { familyId: 'fam-9', orderId: 'o1', reason: '出门吃' },
+    });
+  });
+
+  it('broadcasts chef.handover.changed when a handover is accepted', async () => {
+    const { h, chef, family } = await seed();
+    const diner = await h.auth.register({
+      email: 'h-diner@example.com', password: 'correct horse battery', nickname: '食客',
+    });
+    await h.repos.familyMembers.addOrReactivate({
+      familyId: family.id, userId: diner.user.id, role: 'DINER',
+    });
+
+    const realtime = new RealtimeService();
+    const emitted: { room: string; event: string; payload: unknown }[] = [];
+    realtime.attachServer({
+      to(room: string) {
+        return { emit(event: string, payload: unknown) { emitted.push({ room, event, payload }); } };
+      },
+    });
+    const { ChefHandoverService } = await import('../family/chef-handover.service');
+    const { PushDispatcherService } = await import('./push-dispatcher.service');
+    const handovers = new ChefHandoverService(
+      h.repos, h.clock, realtime, new PushDispatcherService({ dispatch() {} }),
+    );
+
+    const req = await handovers.create({
+      familyId: family.id, actorId: chef.user.id,
+      body: { targetUserId: diner.user.id, direction: 'CHEF_INVITE' },
+    });
+    await handovers.accept({
+      familyId: family.id, requestId: req.id, actorId: diner.user.id,
+    });
+
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        room: `family:${family.id}`,
+        event: WS_EVENTS.CHEF_HANDOVER_CHANGED,
+        payload: expect.objectContaining({ status: 'ACCEPTED', currentChefUserId: diner.user.id }),
+      }),
+    );
+  });
+});

@@ -14,6 +14,7 @@ import {
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import * as schema from '../schema';
 import {
+  chefHandoverRequests,
   cookingReviews,
   credentials,
   deleteAuditLogs,
@@ -31,6 +32,7 @@ import {
   users,
 } from '../schema';
 import type {
+  ChefHandoverRepository,
   CookingReviewRecord,
   CookingReviewRepository,
   CookingReviewWithAuthor,
@@ -47,6 +49,7 @@ import type {
   FamilyMemberRecord,
   FamilyRecord,
   FamilyRepository,
+  HandoverRecord,
   InviteCodeRecord,
   InviteCodeRepository,
   MealOrderRecord,
@@ -215,11 +218,34 @@ function toMealOrderRecord(
     mealType: row.mealType,
     status: row.status,
     note: row.note ?? null,
+    chefUserId: row.chefUserId ?? null,
     lockedBy: row.lockedBy ?? null,
     lockedAt: row.lockedAt ?? null,
     approvedAt: row.approvedAt ?? null,
     completedAt: row.completedAt ?? null,
+    cancelledBy: row.cancelledBy ?? null,
+    cancelledAt: row.cancelledAt ?? null,
+    cancelReason: row.cancelReason ?? null,
     version: row.version,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toHandoverRecord(
+  row: typeof chefHandoverRequests.$inferSelect,
+): HandoverRecord {
+  return {
+    id: row.id,
+    familyId: row.familyId,
+    initiatorId: row.initiatorId,
+    targetId: row.targetId,
+    direction: row.direction,
+    status: row.status,
+    message: row.message ?? null,
+    respondedBy: row.respondedBy ?? null,
+    respondedAt: row.respondedAt ?? null,
+    expiresAt: row.expiresAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -551,6 +577,13 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         .limit(1);
       return row ? toFamilyRecord(row) : null;
     },
+    async lockForUpdate(familyId) {
+      const rows = await db.execute<{ id: string }>(
+        sql`SELECT id FROM ${families} WHERE id = ${familyId} FOR UPDATE`,
+      );
+      const first = rows.rows[0];
+      return first ? { id: first.id } : null;
+    },
     async createWithOwner(input) {
       return db.transaction(async (tx) => {
         const t = tx as unknown as DrizzleDb;
@@ -712,6 +745,236 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           ),
         );
     },
+    async demoteChef(familyId, userId) {
+      const rows = await db
+        .update(familyMembers)
+        .set({ role: 'DINER' })
+        .where(
+          and(
+            eq(familyMembers.familyId, familyId),
+            eq(familyMembers.userId, userId),
+            eq(familyMembers.role, 'CHEF'),
+            eq(familyMembers.status, 'active'),
+          ),
+        )
+        .returning({ id: familyMembers.id });
+      return rows.length > 0;
+    },
+    async promoteToChef(familyId, userId) {
+      try {
+        const rows = await db
+          .update(familyMembers)
+          .set({ role: 'CHEF' })
+          .where(
+            and(
+              eq(familyMembers.familyId, familyId),
+              eq(familyMembers.userId, userId),
+              eq(familyMembers.role, 'DINER'),
+              eq(familyMembers.status, 'active'),
+            ),
+          )
+          .returning({ id: familyMembers.id });
+        return rows.length > 0;
+      } catch (err) {
+        // 撞 uq_family_single_chef（未先降级原厨师）→ 交给服务层转 E2011。
+        throw mapUniqueViolation(err);
+      }
+    },
+    async findActiveChef(familyId) {
+      const [row] = await db
+        .select({
+          member: familyMembers,
+          user: {
+            id: users.id,
+            nickname: users.nickname,
+            avatarUrl: users.avatarUrl,
+            status: users.status,
+          },
+        })
+        .from(familyMembers)
+        .innerJoin(users, eq(familyMembers.userId, users.id))
+        .where(
+          and(
+            eq(familyMembers.familyId, familyId),
+            eq(familyMembers.role, 'CHEF'),
+            eq(familyMembers.status, 'active'),
+          ),
+        )
+        .limit(1);
+      if (!row) return null;
+      return {
+        membership: toMemberRecord(row.member),
+        user: {
+          id: row.user.id,
+          nickname: row.user.nickname,
+          avatarUrl: row.user.avatarUrl ?? null,
+          status: row.user.status,
+        },
+      };
+    },
+    async lockActiveChefForShare(familyId) {
+      const rows = await db.execute<{
+        member_id: string;
+        family_id: string;
+        user_id: string;
+        role: 'CHEF' | 'DINER';
+        status: 'active' | 'left';
+        joined_at: Date;
+        left_at: Date | null;
+        nickname: string;
+        avatar_url: string | null;
+        user_status: 'active' | 'deleted';
+      }>(sql`
+        SELECT m.id AS member_id, m.family_id, m.user_id, m.role, m.status,
+               m.joined_at, m.left_at, u.nickname, u.avatar_url,
+               u.status AS user_status
+          FROM ${familyMembers} m
+          JOIN ${users} u ON u.id = m.user_id
+         WHERE m.family_id = ${familyId}
+           AND m.role = 'CHEF' AND m.status = 'active'
+         FOR SHARE OF m
+      `);
+      const row = rows.rows[0];
+      if (!row) return null;
+      return {
+        membership: {
+          id: row.member_id,
+          familyId: row.family_id,
+          userId: row.user_id,
+          role: row.role,
+          status: row.status,
+          joinedAt: new Date(row.joined_at),
+          leftAt: row.left_at ? new Date(row.left_at) : null,
+        },
+        user: {
+          id: row.user_id,
+          nickname: row.nickname,
+          avatarUrl: row.avatar_url,
+          status: row.user_status,
+        },
+      };
+    },
+  };
+
+  const chefHandoversRepo: ChefHandoverRepository = {
+    async findByIdForUpdate(familyId, id) {
+      const [row] = await db
+        .select()
+        .from(chefHandoverRequests)
+        .where(
+          and(
+            eq(chefHandoverRequests.familyId, familyId),
+            eq(chefHandoverRequests.id, id),
+          ),
+        )
+        .limit(1)
+        .for('update');
+      return row ? toHandoverRecord(row) : null;
+    },
+    async findPending(familyId) {
+      const [row] = await db
+        .select()
+        .from(chefHandoverRequests)
+        .where(
+          and(
+            eq(chefHandoverRequests.familyId, familyId),
+            eq(chefHandoverRequests.status, 'PENDING'),
+          ),
+        )
+        .limit(1);
+      return row ? toHandoverRecord(row) : null;
+    },
+    async expireStalePending(familyId, at) {
+      const rows = await db
+        .update(chefHandoverRequests)
+        .set({
+          status: 'EXPIRED',
+          respondedAt: at,
+          respondedBy: sql`${chefHandoverRequests.initiatorId}`,
+          updatedAt: at,
+        })
+        .where(
+          and(
+            eq(chefHandoverRequests.familyId, familyId),
+            eq(chefHandoverRequests.status, 'PENDING'),
+            lte(chefHandoverRequests.expiresAt, at),
+          ),
+        )
+        .returning({ id: chefHandoverRequests.id });
+      return rows.length;
+    },
+    async list(familyId, opts) {
+      const conditions = [eq(chefHandoverRequests.familyId, familyId)];
+      if (opts.status) {
+        conditions.push(eq(chefHandoverRequests.status, opts.status));
+      }
+      const rows = await db
+        .select()
+        .from(chefHandoverRequests)
+        .where(and(...conditions))
+        .orderBy(desc(chefHandoverRequests.createdAt))
+        .limit(opts.limit);
+      return rows.map(toHandoverRecord);
+    },
+    async create(input) {
+      try {
+        const [row] = await db
+          .insert(chefHandoverRequests)
+          .values({
+            familyId: input.familyId,
+            initiatorId: input.initiatorId,
+            targetId: input.targetId,
+            direction: input.direction,
+            message: input.message,
+            expiresAt: input.expiresAt,
+          })
+          .returning();
+        if (!row) throw new Error('chef_handover_requests.create 未返回行');
+        return toHandoverRecord(row);
+      } catch (err) {
+        throw mapUniqueViolation(err);
+      }
+    },
+    async transition(id, from, to, actorId, at) {
+      const [row] = await db
+        .update(chefHandoverRequests)
+        .set({
+          status: to,
+          respondedBy: actorId,
+          respondedAt: at,
+          updatedAt: at,
+        })
+        .where(
+          and(
+            eq(chefHandoverRequests.id, id),
+            eq(chefHandoverRequests.status, from),
+          ),
+        )
+        .returning();
+      return row ? toHandoverRecord(row) : null;
+    },
+    async cancelPendingForUser(familyId, userId, at) {
+      const rows = await db
+        .update(chefHandoverRequests)
+        .set({
+          status: 'CANCELLED',
+          respondedBy: userId,
+          respondedAt: at,
+          updatedAt: at,
+        })
+        .where(
+          and(
+            eq(chefHandoverRequests.familyId, familyId),
+            eq(chefHandoverRequests.status, 'PENDING'),
+            or(
+              eq(chefHandoverRequests.initiatorId, userId),
+              eq(chefHandoverRequests.targetId, userId),
+            ),
+          ),
+        )
+        .returning({ id: chefHandoverRequests.id });
+      return rows.length;
+    },
   };
 
   const inviteCodesRepo: InviteCodeRepository = {
@@ -798,6 +1061,9 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         eq(dishes.familyId, familyId),
         isNull(dishes.deletedAt),
       ];
+      if (filters.createdBy !== undefined) {
+        conditions.push(eq(dishes.createdBy, filters.createdBy));
+      }
       if (filters.category) conditions.push(eq(dishes.category, filters.category));
       if (filters.status) conditions.push(eq(dishes.status, filters.status));
       const q = filters.q?.trim();
@@ -913,7 +1179,7 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
     async listAuthorNames(familyId) {
       const rows = await db
         .select({
-          dishId: dishes.id,
+          creatorId: dishes.createdBy,
           nickname: users.nickname,
           status: users.status,
         })
@@ -922,7 +1188,10 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         .where(eq(dishes.familyId, familyId));
       const map = new Map<string, string>();
       for (const r of rows) {
-        map.set(r.dishId, r.status === 'active' ? r.nickname : '已注销用户');
+        map.set(
+          r.creatorId,
+          r.status === 'active' ? r.nickname : '已注销用户',
+        );
       }
       return map;
     },
@@ -1070,6 +1339,7 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
             mealDate: input.mealDate,
             mealType: input.mealType,
             note: input.note,
+            chefUserId: input.chefUserId ?? null,
           })
           .returning();
         if (!row) throw new Error('meal_orders.create 未返回行');
@@ -1086,6 +1356,18 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           and(eq(mealOrders.familyId, familyId), eq(mealOrders.id, orderId)),
         );
     },
+    async countUnfinished(familyId) {
+      const [row] = await db
+        .select({ value: count() })
+        .from(mealOrders)
+        .where(
+          and(
+            eq(mealOrders.familyId, familyId),
+            inArray(mealOrders.status, ['OPEN', 'LOCKED', 'APPROVED']),
+          ),
+        );
+      return Number(row?.value ?? 0);
+    },
     async transition(familyId, orderId, input) {
       const [row] = await db
         .update(mealOrders)
@@ -1099,6 +1381,15 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
             : {}),
           ...(input.completedAt !== undefined
             ? { completedAt: input.completedAt }
+            : {}),
+          ...(input.cancelledBy !== undefined
+            ? { cancelledBy: input.cancelledBy }
+            : {}),
+          ...(input.cancelledAt !== undefined
+            ? { cancelledAt: input.cancelledAt }
+            : {}),
+          ...(input.cancelReason !== undefined
+            ? { cancelReason: input.cancelReason }
             : {}),
           updatedAt: now(),
         })
@@ -1336,6 +1627,7 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
     devicePushTokens: devicePushTokensRepo,
     families: familiesRepo,
     familyMembers: familyMembersRepo,
+    chefHandovers: chefHandoversRepo,
     inviteCodes: inviteCodesRepo,
     deleteAudit: deleteAuditRepo,
     dishes: dishesRepo,
@@ -1360,11 +1652,15 @@ function mapUniqueViolation(err: unknown): unknown {
     'code' in err &&
     (err as { code?: unknown }).code === '23505'
   ) {
-    const conflict = new Error('unique slot conflict') as Error & {
-      code: string;
-    };
+    const constraint = (err as { constraint?: unknown }).constraint;
+    const conflict = new Error(
+      typeof constraint === 'string'
+        ? `unique conflict: ${constraint}`
+        : 'unique slot conflict',
+    ) as Error & { code: string; constraint?: string };
     conflict.name = 'UniqueSlotConflictError';
     conflict.code = '23505';
+    if (typeof constraint === 'string') conflict.constraint = constraint;
     return conflict;
   }
   return err;
@@ -1375,6 +1671,16 @@ export function isUniqueSlotConflict(err: unknown): boolean {
     typeof err === 'object' &&
     err !== null &&
     ((err as { name?: unknown }).name === 'UniqueSlotConflictError' ||
+      (err as { name?: unknown }).name === 'UniqueConstraintError' ||
       (err as { code?: unknown }).code === '23505')
   );
+}
+
+/** 判断某个唯一冲突是否来自指定约束名（Drizzle 实现带 constraint 字段）。 */
+export function isUniqueViolationOf(err: unknown, constraint: string): boolean {
+  if (!isUniqueSlotConflict(err)) return false;
+  const named = (err as { constraint?: unknown }).constraint;
+  if (typeof named === 'string') return named === constraint;
+  const message = (err as { message?: unknown }).message;
+  return typeof message === 'string' && message.includes(constraint);
 }

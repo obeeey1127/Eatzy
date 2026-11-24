@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { FamilyController } from './family.controller';
 import { FamilyService } from './family.service';
 import { ChefContinuityService } from './chef-continuity.service';
+import { ChefHandoverController } from './chef-handover.controller';
+import { ChefHandoverService } from './chef-handover.service';
 import { CLOCK, SystemClock } from '../common/clock';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { FamilyGuard } from '../common/guards/family.guard';
@@ -11,10 +13,11 @@ import { RealtimeModule } from '../realtime/realtime.module';
 
 @Module({
   imports: [RealtimeModule],
-  controllers: [FamilyController],
+  controllers: [FamilyController, ChefHandoverController],
   providers: [
     FamilyService,
     ChefContinuityService,
+    ChefHandoverService,
     TokenService,
     JwtAuthGuard,
     FamilyGuard,
@@ -24,6 +27,7 @@ import { RealtimeModule } from '../realtime/realtime.module';
   exports: [
     FamilyService,
     ChefContinuityService,
+    ChefHandoverService,
     TokenService,
     JwtAuthGuard,
     FamilyGuard,

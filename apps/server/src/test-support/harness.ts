@@ -15,6 +15,7 @@ import type {
 import type { MailerService } from '../auth/auth.service';
 import { AuthService } from '../auth/auth.service';
 import { ChefContinuityService } from '../family/chef-continuity.service';
+import { ChefHandoverService } from '../family/chef-handover.service';
 import { FamilyService } from '../family/family.service';
 import { AccountPurgeService } from '../auth/account-purge.service';
 import { IngredientMergeService } from '../ingredients/ingredient-merge.service';
@@ -87,6 +88,7 @@ export interface TestHarness {
   mailer: CapturingMailer;
   auth: AuthService;
   continuity: ChefContinuityService;
+  handovers: ChefHandoverService;
   family: FamilyService;
   purge: AccountPurgeService;
   realtime: RealtimeService;
@@ -129,6 +131,7 @@ export function createHarness(overrides?: {
   const realtime = new RealtimeService();
   const merge = new IngredientMergeService();
   const push = new PushDispatcherService(new NoopLoggingPushDispatcher());
+  const handovers = new ChefHandoverService(repos, clock, realtime, push);
   const dishes = new DishesService(repos, clock, merge, realtime);
   const orders = new OrdersService(repos, clock, merge, realtime, push);
 
@@ -142,6 +145,7 @@ export function createHarness(overrides?: {
     mailer,
     auth,
     continuity,
+    handovers,
     family,
     purge,
     realtime,

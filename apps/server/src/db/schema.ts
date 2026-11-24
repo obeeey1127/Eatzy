@@ -81,6 +81,17 @@ export const pushProviderEnum = pgEnum('push_provider', [
   'VIVO',
   'JPUSH',
 ]);
+export const handoverDirectionEnum = pgEnum('handover_direction', [
+  'CHEF_INVITE',
+  'DINER_APPLY',
+]);
+export const handoverStatusEnum = pgEnum('handover_status', [
+  'PENDING',
+  'ACCEPTED',
+  'REJECTED',
+  'CANCELLED',
+  'EXPIRED',
+]);
 
 // ============ 账号域 ============
 export const users = pgTable('users', {
@@ -178,12 +189,66 @@ export const familyMembers = pgTable(
   },
   (t) => [
     unique('uq_family_member').on(t.familyId, t.userId),
+    // 单厨师不变式：同一家庭至多一位活跃厨师（成员 left 后不再占用槽位）
+    uniqueIndex('uq_family_single_chef')
+      .on(t.familyId)
+      .where(sql`role = 'CHEF' AND status = 'active'`),
     index('idx_members_user')
       .on(t.userId)
       .where(sql`status = 'active'`),
     index('idx_members_family')
       .on(t.familyId)
       .where(sql`status = 'active'`),
+  ],
+);
+
+/** 厨师交接申请（F9-F13）。每个家庭同一时刻至多一条 PENDING。 */
+export const chefHandoverRequests = pgTable(
+  'chef_handover_requests',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    familyId: uuid('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    initiatorId: uuid('initiator_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    targetId: uuid('target_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    direction: handoverDirectionEnum('direction').notNull(),
+    status: handoverStatusEnum('status').notNull().default('PENDING'),
+    message: text('message'),
+    respondedBy: uuid('responded_by').references(() => users.id),
+    respondedAt: timestamp('responded_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true })
+      .notNull()
+      .default(sql`now() + interval '24 hours'`),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    check('chk_handover_not_self', sql`${t.initiatorId} <> ${t.targetId}`),
+    check(
+      'chk_handover_message_length',
+      sql`${t.message} IS NULL OR char_length(${t.message}) BETWEEN 1 AND 200`,
+    ),
+    check(
+      'chk_handover_terminal_shape',
+      sql`(${t.status} = 'PENDING' AND ${t.respondedAt} IS NULL)
+        OR (${t.status} <> 'PENDING' AND ${t.respondedAt} IS NOT NULL)`,
+    ),
+    // 并发双发起兜底
+    uniqueIndex('uq_handover_pending')
+      .on(t.familyId)
+      .where(sql`status = 'PENDING'`),
+    index('idx_handover_family_created').on(t.familyId, t.createdAt.desc()),
+    index('idx_handover_target_pending')
+      .on(t.targetId)
+      .where(sql`status = 'PENDING'`),
+    index('idx_handover_initiator_pending')
+      .on(t.initiatorId)
+      .where(sql`status = 'PENDING'`),
   ],
 );
 
@@ -246,6 +311,10 @@ export const dishes = pgTable(
     index('idx_dishes_family_cat')
       .on(t.familyId, t.category)
       .where(sql`deleted_at IS NULL`),
+    // 支撑 scope=MINE / scope=CHEF_MENU
+    index('idx_dishes_family_creator')
+      .on(t.familyId, t.createdBy)
+      .where(sql`deleted_at IS NULL`),
   ],
 );
 
@@ -284,10 +353,15 @@ export const mealOrders = pgTable(
     mealType: mealTypeEnum('meal_type').notNull(),
     status: orderStatusEnum('status').notNull().default('OPEN'),
     note: text('note'),
+    /** 本单归属厨师快照（不等于 locked_by；单厨师制下恒等）。 */
+    chefUserId: uuid('chef_user_id').references(() => users.id),
     lockedBy: uuid('locked_by').references(() => users.id),
     lockedAt: timestamp('locked_at', { withTimezone: true }),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
     completedAt: timestamp('completed_at', { withTimezone: true }),
+    cancelledBy: uuid('cancelled_by').references(() => users.id),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    cancelReason: text('cancel_reason'),
     version: integer('version').notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -300,6 +374,12 @@ export const mealOrders = pgTable(
     index('idx_orders_family_date').on(
       t.familyId,
       t.mealDate.desc(),
+    ),
+    // 交接阻断与「我的厨房」查询
+    index('idx_orders_family_chef_status').on(
+      t.familyId,
+      t.chefUserId,
+      t.status,
     ),
   ],
 );
@@ -435,4 +515,5 @@ export type FamilyMemberRow = typeof familyMembers.$inferSelect;
 export type InviteCodeRow = typeof inviteCodes.$inferSelect;
 export type DishRow = typeof dishes.$inferSelect;
 export type MealOrderRow = typeof mealOrders.$inferSelect;
+export type ChefHandoverRequestRow = typeof chefHandoverRequests.$inferSelect;
 export type DeleteAuditLogRow = typeof deleteAuditLogs.$inferSelect;

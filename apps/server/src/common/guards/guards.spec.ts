@@ -248,3 +248,36 @@ describe('ChefGuard', () => {
     await expectAppError(guards.chef.canActivate(ctx), ERROR_CODES.FAMILY_NOT_MEMBER);
   });
 });
+
+describe('ChefGuard — 交接后角色实时生效', () => {
+  it('lets the new chef through and blocks the old chef right after a handover', async () => {
+    const { h, chef, diner, familyA, guards } = await seed();
+    const req = await h.handovers.create({
+      familyId: familyA.id,
+      actorId: chef.user.id,
+      body: { targetUserId: diner.user.id, direction: 'CHEF_INVITE' },
+    });
+    await h.handovers.accept({
+      familyId: familyA.id,
+      requestId: req.id,
+      actorId: diner.user.id,
+    });
+
+    // 新厨师通过
+    const newChefCtx = httpContext({
+      headers: bearer(diner.tokens.accessToken),
+      params: { familyId: familyA.id },
+    });
+    await expect(guards.chef.canActivate(newChefCtx.ctx)).resolves.toBe(true);
+
+    // 旧厨师下一次请求即 E2002（Guard 每次都从 DB 读 role）
+    const oldChefCtx = httpContext({
+      headers: bearer(chef.tokens.accessToken),
+      params: { familyId: familyA.id },
+    });
+    await expectAppError(
+      guards.chef.canActivate(oldChefCtx.ctx),
+      ERROR_CODES.FAMILY_CHEF_REQUIRED,
+    );
+  });
+});

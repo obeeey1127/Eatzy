@@ -103,9 +103,9 @@ export class FamilyController {
     return this.families.listMembers(ctx.familyId);
   }
 
-  // F6
+  // F6 —— v1.1 已废弃：任何成员调用一律 E2013（保留路由避免旧客户端 404）
   @Patch(':familyId/members/:userId')
-  @UseGuards(ChefGuard)
+  @UseGuards(FamilyGuard)
   updateMemberRole(
     @CurrentFamily() ctx: FamilyMembershipContext,
     @Param('userId', new ZodValidationPipe(UuidSchema)) targetUserId: string,

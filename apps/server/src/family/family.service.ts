@@ -59,15 +59,27 @@ export class FamilyService {
       name,
       ownerId: input.userId,
     });
-    return this.toFamily(family, 'CHEF', 1);
+    const user = await this.repos.users.findById(input.userId);
+    return this.toFamily(family, 'CHEF', 1, {
+      userId: input.userId,
+      nickname: user?.nickname ?? null,
+    });
   }
 
   // ============ F2 我的家庭列表 ============
   async listFamilies(userId: string): Promise<FamilyListResponse> {
     const rows = await this.repos.families.listActiveForUser(userId);
     return {
-      families: rows.map((row) =>
-        this.toFamily(row.family, row.role, row.memberCount),
+      families: await Promise.all(
+        rows.map(async (row) => {
+          const chef = await this.repos.familyMembers.findActiveChef(
+            row.family.id,
+          );
+          return this.toFamily(row.family, row.role, row.memberCount, {
+            userId: chef?.membership.userId ?? null,
+            nickname: chef?.user.nickname ?? null,
+          });
+        }),
       ),
     };
   }
@@ -111,12 +123,16 @@ export class FamilyService {
 
       const memberCount = await tx.familyMembers.countActive(invite.familyId);
       const user = await tx.users.findById(input.userId);
+      const chef = await tx.familyMembers.findActiveChef(invite.familyId);
       this.realtime?.familyMemberChanged(invite.familyId, {
         type: 'join',
         userName: user?.nickname ?? '新成员',
       });
       return {
-        family: this.toFamily(family, membership.role, memberCount),
+        family: this.toFamily(family, membership.role, memberCount, {
+          userId: chef?.membership.userId ?? null,
+          nickname: chef?.user.nickname ?? null,
+        }),
         role: membership.role,
       };
     });
@@ -232,6 +248,7 @@ export class FamilyService {
     family: FamilyRecord,
     role: MemberRole,
     memberCount?: number,
+    chef?: { userId: string | null; nickname: string | null },
   ): Family {
     return {
       id: family.id,
@@ -239,6 +256,12 @@ export class FamilyService {
       createdBy: family.createdBy,
       role,
       ...(memberCount !== undefined ? { memberCount } : {}),
+      ...(chef !== undefined
+        ? {
+            currentChefUserId: chef.userId,
+            currentChefNickname: chef.nickname,
+          }
+        : {}),
       createdAt: family.createdAt.toISOString(),
     };
   }

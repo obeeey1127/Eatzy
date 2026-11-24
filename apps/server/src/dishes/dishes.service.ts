@@ -36,16 +36,45 @@ export class DishesService {
   ) {}
 
   // ============ D1 列表 ============
-  async list(familyId: string, query: DishListQuery): Promise<DishListResponse> {
+  async list(input: {
+    familyId: string;
+    viewerId: string;
+    query: DishListQuery;
+  }): Promise<DishListResponse> {
+    const { familyId, viewerId, query } = input;
+
+    // 解析 scope → 属主过滤
+    let ownerFilter: string | null;
+    if (query.scope === 'MINE') {
+      ownerFilter = viewerId;
+    } else if (query.scope === 'CHEF_MENU') {
+      const chef = await this.repos.familyMembers.findActiveChef(familyId);
+      ownerFilter = chef?.membership.userId ?? null;
+      // 无活跃厨师（休眠/异常）→ 空列表，绝不退化成 ALL
+      if (!ownerFilter) {
+        return {
+          items: [],
+          page: query.page,
+          pageSize: query.pageSize,
+          total: 0,
+        };
+      }
+    } else {
+      ownerFilter = null; // ALL
+    }
+
     const { rows, total } = await this.repos.dishes.list(familyId, {
-      category: query.category,
-      status: query.status,
-      q: query.q,
+      ...(ownerFilter !== null ? { createdBy: ownerFilter } : {}),
+      ...(query.category !== undefined ? { category: query.category } : {}),
+      ...(query.status !== undefined ? { status: query.status } : {}),
+      ...(query.q !== undefined ? { q: query.q } : {}),
       page: query.page,
       pageSize: query.pageSize,
     });
+    // 批量拿属主昵称（防 N+1）
+    const authorNames = await this.repos.dishes.listAuthorNames(familyId);
     return {
-      items: rows.map((d) => this.toSummary(d)),
+      items: rows.map((d) => this.toSummary(d, authorNames)),
       page: query.page,
       pageSize: query.pageSize,
       total,
@@ -91,16 +120,17 @@ export class DishesService {
   // ============ D3 详情 ============
   async detail(familyId: string, dishId: string): Promise<DishDetail> {
     const dish = await this.requireDish(familyId, dishId);
-    const [ingredients, reviews] = await Promise.all([
+    const [ingredients, reviews, authorNames] = await Promise.all([
       this.repos.dishIngredients.listForDish(dishId),
       this.repos.cookingReviews.listForDish(
         familyId,
         dishId,
         RECENT_REVIEW_LIMIT,
       ),
+      this.repos.dishes.listAuthorNames(familyId),
     ]);
     return {
-      ...this.toSummary(dish),
+      ...this.toSummary(dish, authorNames),
       ingredients: ingredients.map(toIngredientDto),
       recentReviews: reviews.map((r) => this.toReviewDto(r)),
     };
@@ -115,7 +145,7 @@ export class DishesService {
     body: UpdateDishRequest;
   }): Promise<DishDetail> {
     const existing = await this.requireDish(input.familyId, input.dishId);
-    void existing;
+    this.assertOwner(existing, input.userId);
 
     const ingredientRows =
       input.body.ingredients !== undefined
@@ -162,9 +192,11 @@ export class DishesService {
   // ============ D5 软删除 ============
   async remove(input: {
     familyId: string;
+    userId: string;
     dishId: string;
   }): Promise<{ deleted: true }> {
-    await this.requireDish(input.familyId, input.dishId);
+    const existing = await this.requireDish(input.familyId, input.dishId);
+    this.assertOwner(existing, input.userId);
     const ok = await this.repos.dishes.softDelete(
       input.familyId,
       input.dishId,
@@ -186,6 +218,16 @@ export class DishesService {
     const dish = await this.repos.dishes.findByIdInFamily(familyId, dishId);
     if (!dish) throw new AppException(ERROR_CODES.DISH_NOT_FOUND);
     return dish;
+  }
+
+  /** 菜品归属不可越权：只有 created_by 本人能改/删。 */
+  private assertOwner(dish: DishRecord, userId: string): void {
+    if (dish.createdBy !== userId) {
+      throw new AppException(ERROR_CODES.DISH_NOT_OWNED, undefined, {
+        dishId: dish.id,
+        ownerId: dish.createdBy,
+      });
+    }
   }
 
   private normalizeIngredients(
@@ -217,7 +259,10 @@ export class DishesService {
     });
   }
 
-  private toSummary(dish: DishRecord): DishSummary {
+  private toSummary(
+    dish: DishRecord,
+    authorNames?: Map<string, string>,
+  ): DishSummary {
     return {
       id: dish.id,
       familyId: dish.familyId,
@@ -231,6 +276,9 @@ export class DishesService {
       sourceType: dish.sourceType as DishSummary['sourceType'],
       successCookCount: dish.successCookCount,
       createdBy: dish.createdBy,
+      ...(authorNames
+        ? { ownerNickname: authorNames.get(dish.createdBy) ?? null }
+        : {}),
       createdAt: dish.createdAt.toISOString(),
       updatedAt: dish.updatedAt.toISOString(),
     };

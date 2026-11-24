@@ -77,7 +77,16 @@ export class OrdersService {
   }): Promise<CreateOrAppendOrderResponse> {
     const { familyId, userId, body } = input;
 
-    // 校验每个菜品属于本家庭且未删除，快照菜名。
+    // 事务外先取当前厨师做友好校验（不是安全边界，事务内会重做）。
+    const chefSnapshot = await this.repos.familyMembers.findActiveChef(
+      familyId,
+    );
+    if (!chefSnapshot) {
+      throw new AppException(ERROR_CODES.FAMILY_CHEF_STATE_CONFLICT);
+    }
+    const snapshotChefId = chefSnapshot.membership.userId;
+
+    // 校验每个菜品属于本家庭、未删除，且归属当前厨师；快照菜名。
     const dishSnapshots = await Promise.all(
       body.items.map(async (item) => {
         const dish = await this.repos.dishes.findByIdInFamily(
@@ -85,6 +94,17 @@ export class OrdersService {
           item.dishId,
         );
         if (!dish) throw new AppException(ERROR_CODES.DISH_NOT_FOUND);
+        if (dish.createdBy !== snapshotChefId) {
+          throw new AppException(
+            ERROR_CODES.DISH_NOT_BY_CURRENT_CHEF,
+            undefined,
+            {
+              dishId: dish.id,
+              dishName: dish.name,
+              currentChefUserId: snapshotChefId,
+            },
+          );
+        }
         return {
           dishId: item.dishId,
           dishName: dish.name,
@@ -121,11 +141,15 @@ export class OrdersService {
     };
     try {
       result = await this.repos.transaction(async (tx) => {
+        // 事务内锁当前厨师并重做归属校验（安全边界，见 docs/05 §3.1.4）
+        const chef = await this.requireLockedChef(tx, familyId);
+        await this.assertDishesOwnedBy(tx, familyId, body.items, chef);
         const order = await tx.mealOrders.create({
           familyId,
           mealDate: body.mealDate,
           mealType: body.mealType,
           note: body.note ?? null,
+          chefUserId: chef,
         });
         const items = await tx.orderItems.createMany(
           dishSnapshots.map((d) => ({
@@ -159,7 +183,7 @@ export class OrdersService {
     return this.finishSubmission(input.userName, familyId, result);
   }
 
-  /** 追加到既有 OPEN 订单（LCOKED/APPROVED/COMPLETED 拒绝）。 */
+  /** 追加到既有 OPEN 订单（LOCKED/APPROVED/COMPLETED 拒绝）。 */
   private async appendToOrder(input: {
     familyId: string;
     userId: string;
@@ -185,6 +209,17 @@ export class OrdersService {
     }
 
     const result = await this.repos.transaction(async (tx) => {
+      // 事务内锁当前厨师 + 重做归属校验
+      const chef = await this.requireLockedChef(tx, familyId);
+      await this.assertDishesOwnedBy(tx, familyId, body.items, chef);
+      // 纵深防御：这单归属的是上一位厨师（正常情况下 E2010 已阻断交接）
+      if (input.order.chefUserId && input.order.chefUserId !== chef) {
+        throw new AppException(
+          ERROR_CODES.DISH_NOT_BY_CURRENT_CHEF,
+          '这单是上一位大厨的，先请他做完或取消',
+          { orderId: input.order.id },
+        );
+      }
       // 原单无备注而本次带备注 → 更新
       if (body.note && !input.order.note) {
         await tx.mealOrders.updateNote(familyId, input.order.id, body.note);
@@ -200,6 +235,36 @@ export class OrdersService {
       return { order: input.order, items, appended: true };
     });
     return this.finishSubmission(input.userName, familyId, result);
+  }
+
+  /** 事务内锁定当前活跃厨师；无厨师 → E2011。 */
+  private async requireLockedChef(
+    tx: Repositories,
+    familyId: string,
+  ): Promise<string> {
+    const chef = await tx.familyMembers.lockActiveChefForShare(familyId);
+    if (!chef) throw new AppException(ERROR_CODES.FAMILY_CHEF_STATE_CONFLICT);
+    return chef.membership.userId;
+  }
+
+  /** 用锁到的厨师重做所有菜品的归属校验（安全边界）。 */
+  private async assertDishesOwnedBy(
+    tx: Repositories,
+    familyId: string,
+    items: { dishId: string }[],
+    chefId: string,
+  ): Promise<void> {
+    for (const item of items) {
+      const dish = await tx.dishes.findByIdInFamily(familyId, item.dishId);
+      if (!dish) throw new AppException(ERROR_CODES.DISH_NOT_FOUND);
+      if (dish.createdBy !== chefId) {
+        throw new AppException(ERROR_CODES.DISH_NOT_BY_CURRENT_CHEF, undefined, {
+          dishId: dish.id,
+          dishName: dish.name,
+          currentChefUserId: chefId,
+        });
+      }
+    }
   }
 
   /** 提交后的统一收尾：DTO 映射 + WS 广播 + 推送。 */
@@ -318,6 +383,7 @@ export class OrdersService {
     body: OrderItemDecisionRequest;
   }): Promise<OrderItem> {
     const order = await this.requireOrder(input.familyId, input.orderId);
+    this.assertOrderChef(order, input.chefId);
     if (order.status !== 'OPEN') {
       throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT, undefined, {
         status: order.status,
@@ -420,6 +486,7 @@ export class OrdersService {
     orderId: string;
   }): Promise<MealOrder> {
     const order = await this.requireOrder(input.familyId, input.orderId);
+    this.assertOrderChef(order, input.chefId);
     if (order.status !== 'OPEN') {
       throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT, undefined, {
         status: order.status,
@@ -457,9 +524,11 @@ export class OrdersService {
   // ============ O8 开火 + 生成采购清单 ============
   async approve(input: {
     familyId: string;
+    chefId: string;
     orderId: string;
   }): Promise<ApproveOrderResponse> {
     const order = await this.requireOrder(input.familyId, input.orderId);
+    this.assertOrderChef(order, input.chefId);
     if (order.status !== 'LOCKED') {
       throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT, undefined, {
         status: order.status,
@@ -532,10 +601,12 @@ export class OrdersService {
   // ============ O9 解锁 ============
   async unlock(input: {
     familyId: string;
+    chefId: string;
     chefName: string;
     orderId: string;
   }): Promise<MealOrder> {
     const order = await this.requireOrder(input.familyId, input.orderId);
+    this.assertOrderChef(order, input.chefId);
     if (order.status !== 'LOCKED') {
       throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT, undefined, {
         status: order.status,
@@ -564,9 +635,11 @@ export class OrdersService {
   // ============ O10 完成 ============
   async complete(input: {
     familyId: string;
+    chefId: string;
     orderId: string;
   }): Promise<MealOrder> {
     const order = await this.requireOrder(input.familyId, input.orderId);
+    this.assertOrderChef(order, input.chefId);
     if (order.status !== 'APPROVED') {
       throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT, undefined, {
         status: order.status,
@@ -699,6 +772,58 @@ export class OrdersService {
     };
   }
 
+  // ============ O15 取消订单（CHEF） ============
+  async cancel(input: {
+    familyId: string;
+    orderId: string;
+    chefId: string;
+    chefName: string;
+    reason?: string;
+  }): Promise<MealOrder> {
+    const order = await this.requireOrder(input.familyId, input.orderId);
+    this.assertOrderChef(order, input.chefId);
+    if (
+      order.status !== 'OPEN' &&
+      order.status !== 'LOCKED' &&
+      order.status !== 'APPROVED'
+    ) {
+      throw new AppException(ERROR_CODES.ORDER_CANCEL_NOT_ALLOWED, undefined, {
+        status: order.status,
+      });
+    }
+
+    const now = this.clock.now();
+    const cancelled = await this.repos.mealOrders.transition(
+      input.familyId,
+      input.orderId,
+      {
+        from: order.status,
+        to: 'CANCELLED',
+        version: order.version,
+        cancelledBy: input.chefId,
+        cancelledAt: now,
+        cancelReason: input.reason?.trim() || null,
+      },
+    );
+    if (!cancelled) {
+      throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT);
+    }
+    // 采购清单保留（历史可查），不做物理删除；取消释放餐次槽位（uq 谓词为 status<>'CANCELLED'）
+    this.realtime.orderCancelled(input.familyId, {
+      orderId: input.orderId,
+      byName: input.chefName,
+      reason: cancelled.cancelReason,
+    });
+    this.push.fire({
+      event: 'order.cancelled',
+      familyId: input.familyId,
+      title: '订单已取消',
+      body: `${input.chefName} 取消了 ${cancelled.mealDate} 的订单`,
+      data: { orderId: input.orderId },
+    });
+    return this.toMealOrderDto(await this.buildDetail(input.familyId, cancelled));
+  }
+
   // ============ 内部 ============
   private async requireOrder(
     familyId: string,
@@ -713,6 +838,16 @@ export class OrdersService {
     return order;
   }
 
+  /**
+   * 纵深防御：订单归属的厨师快照若不是当前操作人 → E2011。
+   * 历史单 `chefUserId` 为 NULL 视为「未知，放行」。
+   */
+  private assertOrderChef(order: MealOrderRecord, chefId: string): void {
+    if (order.chefUserId && order.chefUserId !== chefId) {
+      throw new AppException(ERROR_CODES.FAMILY_CHEF_STATE_CONFLICT);
+    }
+  }
+
   private async buildDetail(
     familyId: string,
     order: MealOrderRecord,
@@ -724,7 +859,14 @@ export class OrdersService {
       lockedByName =
         user && user.status === 'active' ? user.nickname : '已注销用户';
     }
-    return { order, lockedByName, items };
+    let chefNickname: string | null = null;
+    if (order.chefUserId) {
+      const chef = await this.repos.users.findById(order.chefUserId);
+      chefNickname =
+        chef && chef.status === 'active' ? chef.nickname : '已注销用户';
+    }
+    void familyId;
+    return { order, lockedByName, chefNickname, items };
   }
 
   /** 组装采购清单合并输入：仅 CONFIRMED/ADJUSTED 明细，按份数倍增。 */
@@ -768,11 +910,16 @@ export class OrdersService {
       mealType: detail.order.mealType,
       status: detail.order.status,
       note: detail.order.note,
+      chefUserId: detail.order.chefUserId,
+      chefNickname: detail.chefNickname,
       lockedBy: detail.order.lockedBy,
       lockedByName: detail.lockedByName,
       lockedAt: detail.order.lockedAt?.toISOString() ?? null,
       approvedAt: detail.order.approvedAt?.toISOString() ?? null,
       completedAt: detail.order.completedAt?.toISOString() ?? null,
+      cancelledBy: detail.order.cancelledBy,
+      cancelledAt: detail.order.cancelledAt?.toISOString() ?? null,
+      cancelReason: detail.order.cancelReason,
       version: detail.order.version,
       items: detail.items.map((i) => this.toOrderItemDto(i)),
       createdAt: detail.order.createdAt.toISOString(),

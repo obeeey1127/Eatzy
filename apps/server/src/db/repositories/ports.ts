@@ -2,6 +2,8 @@ import type {
   DevicePlatform,
   DishCategory,
   DishStatus,
+  HandoverDirection,
+  HandoverStatus,
   IngredientCategory,
   ItemStatus,
   MealType,
@@ -157,6 +159,8 @@ export interface DishListFilters {
   status?: DishStatus;
   /** 模糊匹配菜名 / 配料展示名 / 归一化名。 */
   q?: string;
+  /** 仅返回该用户创建的菜（scope=MINE / CHEF_MENU 用）。 */
+  createdBy?: string;
   page: number;
   pageSize: number;
 }
@@ -183,10 +187,15 @@ export interface MealOrderRecord {
   mealType: MealType;
   status: OrderStatus;
   note: string | null;
+  /** 本单归属厨师快照（历史单可能为 NULL，视为未知，放行归属校验）。 */
+  chefUserId: string | null;
   lockedBy: string | null;
   lockedAt: Date | null;
   approvedAt: Date | null;
   completedAt: Date | null;
+  cancelledBy: string | null;
+  cancelledAt: Date | null;
+  cancelReason: string | null;
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -217,7 +226,24 @@ export interface OrderItemWithRequester extends OrderItemRecord {
 export interface MealOrderDetail {
   order: MealOrderRecord;
   lockedByName: string | null;
+  chefNickname: string | null;
   items: OrderItemWithRequester[];
+}
+
+/** 厨师交接申请记录。 */
+export interface HandoverRecord {
+  id: string;
+  familyId: string;
+  initiatorId: string;
+  targetId: string;
+  direction: HandoverDirection;
+  status: HandoverStatus;
+  message: string | null;
+  respondedBy: string | null;
+  respondedAt: Date | null;
+  expiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 export interface ShoppingListRecord {
@@ -257,6 +283,22 @@ export class UniqueSlotConflictError extends Error {
   ) {
     super(message);
     this.name = 'UniqueSlotConflictError';
+  }
+}
+
+/**
+ * 通用唯一约束冲突（模拟 PG 23505）。
+ * 目前用于 `uq_family_single_chef` / `uq_handover_pending` 的内存实现，
+ * 让单测能真实抓到「未先降级就升级第二位厨师」这类顺序 bug。
+ */
+export class UniqueConstraintError extends Error {
+  readonly code = '23505';
+  constructor(
+    readonly constraint: string,
+    message = `duplicate key value violates unique constraint "${constraint}"`,
+  ) {
+    super(message);
+    this.name = 'UniqueConstraintError';
   }
 }
 
@@ -339,6 +381,11 @@ export interface DevicePushTokenRepository {
 
 export interface FamilyRepository {
   findById(id: string): Promise<FamilyRecord | null>;
+  /**
+   * 事务内家庭级互斥锁：`SELECT id FROM families WHERE id=$1 FOR UPDATE`。
+   * 用于把同一家庭的交接事务串行化。不存在时返回 null。
+   */
+  lockForUpdate(familyId: string): Promise<{ id: string } | null>;
   /** 事务：建家庭 + 创建者写入 `family_members(role='CHEF')`。 */
   createWithOwner(input: {
     name: string;
@@ -368,6 +415,65 @@ export interface FamilyMemberRepository {
     role: MemberRole,
   ): Promise<void>;
   setLeft(familyId: string, userId: string, at: Date): Promise<void>;
+  /**
+   * CAS：仅当目标是活跃 CHEF 时降级为 DINER。
+   * @returns true = 命中并降级；false = 目标不是活跃 CHEF。
+   */
+  demoteChef(familyId: string, userId: string): Promise<boolean>;
+  /**
+   * CAS：仅当目标是活跃 DINER 时升级为 CHEF。
+   * 若家庭已有另一位活跃厨师，实现必须抛唯一冲突（模拟 uq_family_single_chef）。
+   * @returns true = 命中并升级；false = 目标不是活跃 DINER。
+   */
+  promoteToChef(familyId: string, userId: string): Promise<boolean>;
+  /** 家庭当前唯一活跃厨师（含用户昵称）；无则 null。 */
+  findActiveChef(familyId: string): Promise<MemberWithUser | null>;
+  /**
+   * 事务内对「当前活跃厨师」成员行加 `FOR SHARE`，与交接的 `UPDATE` 互斥。
+   * 谓词必须带 `role='CHEF' AND status='active'`（见 docs/05 §3.1.4）。
+   */
+  lockActiveChefForShare(familyId: string): Promise<MemberWithUser | null>;
+}
+
+export interface ChefHandoverRepository {
+  /** 事务内读申请并加行锁（`FOR UPDATE`）。 */
+  findByIdForUpdate(
+    familyId: string,
+    id: string,
+  ): Promise<HandoverRecord | null>;
+  /** 家庭当前 PENDING（若已过期，实现不得自动过滤；由服务层惰性判定）。 */
+  findPending(familyId: string): Promise<HandoverRecord | null>;
+  /** 惰性过期：把 `expires_at <= now` 的 PENDING 置为 EXPIRED。返回迁移条数。 */
+  expireStalePending(familyId: string, at: Date): Promise<number>;
+  list(
+    familyId: string,
+    opts: { status?: HandoverStatus; limit: number },
+  ): Promise<HandoverRecord[]>;
+  create(input: {
+    familyId: string;
+    initiatorId: string;
+    targetId: string;
+    direction: HandoverDirection;
+    message: string | null;
+    expiresAt: Date;
+  }): Promise<HandoverRecord>;
+  /**
+   * CAS：仅当 `status = from` 时迁移到 `to`，写入 responded_by/at。
+   * @returns 迁移后的行；影响行数 0 → null。
+   */
+  transition(
+    id: string,
+    from: HandoverStatus,
+    to: HandoverStatus,
+    actorId: string,
+    at: Date,
+  ): Promise<HandoverRecord | null>;
+  /** 取消某用户参与（发起或接收）的、某家庭的所有 PENDING。返回条数。 */
+  cancelPendingForUser(
+    familyId: string,
+    userId: string,
+    at: Date,
+  ): Promise<number>;
 }
 
 export interface InviteCodeRepository {
@@ -429,7 +535,7 @@ export interface DishRepository {
   softDelete(familyId: string, dishId: string, at: Date): Promise<boolean>;
   incrementCookCount(familyId: string, dishId: string): Promise<void>;
   appendNote(familyId: string, dishId: string, note: string): Promise<void>;
-  /** 所有（未删除）菜品的创建者昵称，批量渲染用。 */
+  /** 家庭内菜品创建者的昵称映射（key = userId），批量填充 ownerNickname 防 N+1。 */
   listAuthorNames(familyId: string): Promise<Map<string, string>>;
 }
 
@@ -485,12 +591,16 @@ export interface MealOrderRepository {
     mealDate: string;
     mealType: MealType;
     note: string | null;
+    /** 本单归属厨师快照（O2 写入当前活跃厨师）。 */
+    chefUserId?: string | null;
   }): Promise<MealOrderRecord>;
   updateNote(
     familyId: string,
     orderId: string,
     note: string | null,
   ): Promise<void>;
+  /** status IN ('OPEN','LOCKED','APPROVED') 的订单数量（交接阻断判定）。 */
+  countUnfinished(familyId: string): Promise<number>;
   /**
    * CAS 状态迁移：仅当当前状态为 `from` 时迁移到 `to`，并 `version+1`。
    * @returns 迁移后的行；影响行数 0 → null（状态已被他人变更）。
@@ -506,6 +616,9 @@ export interface MealOrderRepository {
       lockedAt?: Date | null;
       approvedAt?: Date | null;
       completedAt?: Date | null;
+      cancelledBy?: string | null;
+      cancelledAt?: Date | null;
+      cancelReason?: string | null;
     },
   ): Promise<MealOrderRecord | null>;
 }
@@ -594,6 +707,7 @@ export interface Repositories {
   devicePushTokens: DevicePushTokenRepository;
   families: FamilyRepository;
   familyMembers: FamilyMemberRepository;
+  chefHandovers: ChefHandoverRepository;
   inviteCodes: InviteCodeRepository;
   deleteAudit: DeleteAuditRepository;
   dishes: DishRepository;

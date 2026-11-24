@@ -41,17 +41,18 @@ function toCandidates(members: MemberWithUser[]): ChefCandidate[] {
 }
 
 /**
- * 「最后一位大厨」兜底服务（docs/03 §7.2）。
+ * 「最后一位大厨」兜底 + 角色变更收敛服务（docs/05 §3.2）。
  *
- * 三个入口统一走这里：降级角色（F6）、移除成员（F7）、退出家庭（F8），
+ * 四个入口统一走这里：降级角色（F6）、移除成员（F7）、退出家庭（F8），
  * 以及注销账号时的强制退出（AccountPurgeService）。
  *
- * 规则：
- * 1. 操作后活跃大厨数归零且有其他活跃成员 → `E2004`，`details.candidates` 给出
- *    可一键升级的成员名单；
- * 2. 家庭无其他活跃成员 → 允许操作，家庭标记 `deleted_at` 进入休眠态；
- * 3. 创建者退出/被移除 → 自动按「最早的活跃大厨 → 最早的活跃成员」移交；
- * 4. 注销强制退出不可被阻塞：先把最早的活跃成员提升为大厨，再执行退出。
+ * v1.1 规则：
+ * 1. 角色只能通过「厨师交接」变更 → F6 一律 `E2013`；
+ * 2. 唯一厨师且仍有其他活跃成员时 F7/F8 → `E2004`（请先交接）；
+ * 3. 家庭无其他活跃成员 → 允许离开，家庭休眠；
+ * 4. 注销强制退出不可被阻塞：必须先 `demoteChef` 再 `promoteToChef`
+ *    （顺序铁律，否则撞 `uq_family_single_chef`）；
+ * 5. 任何离开路径都要清理该用户的 PENDING 交接申请。
  */
 @Injectable()
 export class ChefContinuityService {
@@ -80,37 +81,23 @@ export class ChefContinuityService {
   }
 
   /**
-   * F6：变更成员角色。
-   * 降级大厨时若活跃大厨将归零 → `E2004` + candidates。
+   * F6：变更成员角色 —— v1.1 已废弃。
+   * 保留方法签名以缩小改动面；任何调用一律 `E2013`。
    */
-  async changeRole(input: {
+  async changeRole(_input: {
     familyId: string;
     targetUserId: string;
     nextRole: MemberRole;
   }): Promise<void> {
-    const { familyId, targetUserId, nextRole } = input;
-    const membership = await this.repos.familyMembers.findMembership(
-      familyId,
-      targetUserId,
+    throw new AppException(
+      ERROR_CODES.FAMILY_ROLE_DIRECT_CHANGE_FORBIDDEN,
+      undefined,
+      { handoverRequired: true },
     );
-    if (!membership || membership.status !== 'active') {
-      throw new AppException(ERROR_CODES.FAMILY_NOT_MEMBER, '该成员不在家庭中');
-    }
-    if (membership.role === nextRole) return;
-
-    if (membership.role === 'CHEF' && nextRole === 'DINER') {
-      const assessment = await this.assessDeparture(familyId, targetUserId);
-      if (assessment.remainingChefs === 0) {
-        throw new AppException(ERROR_CODES.FAMILY_LAST_CHEF, undefined, {
-          candidates: assessment.candidates,
-        });
-      }
-    }
-    await this.repos.familyMembers.setRole(familyId, targetUserId, nextRole);
   }
 
   /**
-   * F7：移除成员。最后一位大厨且仍有其他活跃成员 → `E2004`。
+   * F7：移除成员。目标若是唯一活跃厨师且仍有其他活跃成员 → `E2004`。
    * 目标即最后一位成员 → 允许，家庭休眠。
    */
   async removeMember(input: {
@@ -134,7 +121,18 @@ export class ChefContinuityService {
         tx,
       );
       this.assertChefContinuity(assessment, membership.role);
-      return this.finalizeDeparture(tx, input.familyId, input.targetUserId, assessment);
+      // 移除前清理该用户参与的 PENDING 交接，避免僵尸申请占住唯一槽位
+      await tx.chefHandovers.cancelPendingForUser(
+        input.familyId,
+        input.targetUserId,
+        this.clock.now(),
+      );
+      return this.finalizeDeparture(
+        tx,
+        input.familyId,
+        input.targetUserId,
+        assessment,
+      );
     });
   }
 
@@ -160,13 +158,26 @@ export class ChefContinuityService {
         tx,
       );
       this.assertChefContinuity(assessment, membership.role);
-      return this.finalizeDeparture(tx, input.familyId, input.userId, assessment);
+      await tx.chefHandovers.cancelPendingForUser(
+        input.familyId,
+        input.userId,
+        this.clock.now(),
+      );
+      return this.finalizeDeparture(
+        tx,
+        input.familyId,
+        input.userId,
+        assessment,
+      );
     });
   }
 
   /**
    * 注销账号时的强制退出：不允许因「最后一位大厨」阻塞账号注销。
-   * 若离开会使活跃大厨归零但家庭仍有其他成员 → 先把最早的成员提升为大厨。
+   *
+   * ⚠️ 顺序铁律：若离开者是当前唯一厨师且家庭仍有其他成员，
+   * 必须先 `demoteChef` 再 `promoteToChef`，否则直接升级继任者会撞
+   * `uq_family_single_chef`（部分唯一索引不可延迟）。
    */
   async forceLeave(input: {
     familyId: string;
@@ -192,11 +203,17 @@ export class ChefContinuityService {
       ) {
         const successor = assessment.others[0];
         if (successor) {
-          await tx.familyMembers.setRole(
+          // 先降级自己，再升级继任者（顺序不可调换）
+          const demoted = await tx.familyMembers.demoteChef(
             input.familyId,
-            successor.membership.userId,
-            'CHEF',
+            input.userId,
           );
+          if (demoted) {
+            await tx.familyMembers.promoteToChef(
+              input.familyId,
+              successor.membership.userId,
+            );
+          }
           const refreshed = await tx.familyMembers.listActive(input.familyId);
           const nextOthers = refreshed.filter(
             (m) => m.membership.userId !== input.userId,
@@ -209,7 +226,17 @@ export class ChefContinuityService {
           assessment.familyWillBeEmpty = nextOthers.length === 0;
         }
       }
-      return this.finalizeDeparture(tx, input.familyId, input.userId, assessment);
+      await tx.chefHandovers.cancelPendingForUser(
+        input.familyId,
+        input.userId,
+        this.clock.now(),
+      );
+      return this.finalizeDeparture(
+        tx,
+        input.familyId,
+        input.userId,
+        assessment,
+      );
     });
   }
 

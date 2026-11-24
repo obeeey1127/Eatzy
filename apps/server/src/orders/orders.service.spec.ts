@@ -211,8 +211,8 @@ describe('OrdersService — O2 提交/追加拼单', () => {
       orderId: created.orderId, itemId: created.items[0]!.id, body: { action: 'CONFIRM' },
     });
     await h.orders.lock({ familyId: family.id, chefId: chef.user.id, chefName: '大厨', orderId: created.orderId });
-    await h.orders.approve({ familyId: family.id, orderId: created.orderId });
-    await h.orders.complete({ familyId: family.id, orderId: created.orderId });
+    await h.orders.approve({ familyId: family.id, chefId: chef.user.id, orderId: created.orderId });
+    await h.orders.complete({ familyId: family.id, chefId: chef.user.id, orderId: created.orderId });
 
     await expectAppError(
       () =>
@@ -441,7 +441,7 @@ describe('OrdersService — O7/O9 锁单与解锁', () => {
     });
     await h.orders.lock({ familyId: family.id, chefId: chef.user.id, chefName: '大厨', orderId: created.orderId });
     const unlocked = await h.orders.unlock({
-      familyId: family.id, chefName: '大厨', orderId: created.orderId,
+      familyId: family.id, chefId: chef.user.id, chefName: '大厨', orderId: created.orderId,
     });
     expect(unlocked.status).toBe('OPEN');
     expect(unlocked.lockedBy).toBeNull();
@@ -463,7 +463,7 @@ describe('OrdersService — O8/O11 开火与采购清单', () => {
     });
     await h.orders.lock({ familyId: family.id, chefId: chef.user.id, chefName: '大厨', orderId: created.orderId });
     await expectAppError(
-      () => h.orders.approve({ familyId: family.id, orderId: created.orderId }),
+      () => h.orders.approve({ familyId: family.id, chefId: chef.user.id, orderId: created.orderId }),
       ERROR_CODES.ORDER_NO_CONFIRMED_ITEMS,
     );
   });
@@ -487,7 +487,7 @@ describe('OrdersService — O8/O11 开火与采购清单', () => {
       });
     }
     await h.orders.lock({ familyId: family.id, chefId: chef.user.id, chefName: '大厨', orderId: created.orderId });
-    const approved = await h.orders.approve({ familyId: family.id, orderId: created.orderId });
+    const approved = await h.orders.approve({ familyId: family.id, chefId: chef.user.id, orderId: created.orderId });
     expect(approved.status).toBe('APPROVED');
     // 主料：猪排骨 + 番茄 + 鸡蛋 = 3
     expect(approved.shoppingListSummary.MAIN).toBe(3);
@@ -515,7 +515,7 @@ describe('OrdersService — O8/O11 开火与采购清单', () => {
       orderId: created.orderId, itemId: created.items[0]!.id, body: { action: 'CONFIRM' },
     });
     await h.orders.lock({ familyId: family.id, chefId: chef.user.id, chefName: '大厨', orderId: created.orderId });
-    await h.orders.approve({ familyId: family.id, orderId: created.orderId });
+    await h.orders.approve({ familyId: family.id, chefId: chef.user.id, orderId: created.orderId });
     const list = await h.orders.shoppingList(family.id, created.orderId);
     const pork = list.groups
       .flatMap((g) => g.items)
@@ -535,7 +535,7 @@ describe('OrdersService — O8/O11 开火与采购清单', () => {
       orderId: created.orderId, itemId: created.items[0]!.id, body: { action: 'CONFIRM' },
     });
     await h.orders.lock({ familyId: family.id, chefId: chef.user.id, chefName: '大厨', orderId: created.orderId });
-    await h.orders.approve({ familyId: family.id, orderId: created.orderId });
+    await h.orders.approve({ familyId: family.id, chefId: chef.user.id, orderId: created.orderId });
 
     const before = await h.orders.shoppingList(family.id, created.orderId);
     const pork = before.groups.flatMap((g) => g.items).find((i) => i.nameNormalized === '猪排骨')!;
@@ -555,7 +555,7 @@ describe('OrdersService — O8/O11 开火与采购清单', () => {
       version: approvedDetail.version,
     });
     expect(relocked?.status).toBe('LOCKED');
-    await h.orders.approve({ familyId: family.id, orderId: created.orderId });
+    await h.orders.approve({ familyId: family.id, chefId: chef.user.id, orderId: created.orderId });
 
     const after = await h.orders.shoppingList(family.id, created.orderId);
     const porkAfter = after.groups.flatMap((g) => g.items).find((i) => i.nameNormalized === '猪排骨')!;
@@ -587,8 +587,8 @@ describe('OrdersService — O10 完成 + O14 复盘', () => {
       });
     }
     await h.orders.lock({ familyId: family.id, chefId: chef.user.id, chefName: '大厨', orderId: created.orderId });
-    await h.orders.approve({ familyId: family.id, orderId: created.orderId });
-    const completed = await h.orders.complete({ familyId: family.id, orderId: created.orderId });
+    await h.orders.approve({ familyId: family.id, chefId: chef.user.id, orderId: created.orderId });
+    const completed = await h.orders.complete({ familyId: family.id, chefId: chef.user.id, orderId: created.orderId });
     expect(completed.status).toBe('COMPLETED');
 
     const d1 = await h.dishes.detail(family.id, dish.id);
@@ -613,5 +613,261 @@ describe('OrdersService — O10 完成 + O14 复盘', () => {
     expect(detail.myNotes).toContain('下次少放糖');
     expect(detail.recentReviews[0]?.content).toBe('下次少放糖，火候刚好');
     expect(detail.recentReviews[0]?.authorName).toBe('大厨');
+  });
+});
+
+describe('OrdersService — v1.1 O2 菜品归属校验', () => {
+  it('rejects a dish that is not owned by the active chef (E3004 + dishId)', async () => {
+    const { h, diner, family } = await seedFamily();
+    // 食客自己的菜 —— 不在当前厨师（chef）的菜单里
+    const dinerDish = await h.dishes.create({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: {
+        name: '食客的拿手菜', category: 'OTHER', status: 'CAN_COOK',
+        externalLinks: [], ingredients: [],
+      },
+    });
+    const err = await expectAppError(
+      () =>
+        h.orders.createOrAppend({
+          familyId: family.id, userId: diner.user.id, userName: '食客',
+          body: { ...MEAL, items: [{ dishId: dinerDish.id, quantity: 1 }] },
+        }),
+      ERROR_CODES.DISH_NOT_BY_CURRENT_CHEF,
+    );
+    expect(err.details).toMatchObject({ dishId: dinerDish.id });
+  });
+
+  it('records the active chef as chefUserId on a new order', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const created = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    const detail = await h.orders.detail(family.id, created.orderId);
+    expect(detail.chefUserId).toBe(chef.user.id);
+    expect(detail.chefNickname).toBe('大厨');
+  });
+
+  it('lets the chef add their own dish through O2 (reuses the same endpoint)', async () => {
+    const { h, chef, family, dish } = await seedFamily();
+    const created = await h.orders.createOrAppend({
+      familyId: family.id, userId: chef.user.id, userName: '大厨',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    expect(created.status).toBe('OPEN');
+    expect(created.items[0]!.requesterId).toBe(chef.user.id);
+  });
+
+  it('rejects a mixed batch where one dish is not the chef’s (E3004)', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const dinerDish = await h.dishes.create({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: {
+        name: '食客菜', category: 'OTHER', status: 'CAN_COOK',
+        externalLinks: [], ingredients: [],
+      },
+    });
+    void chef;
+    await expectAppError(
+      () =>
+        h.orders.createOrAppend({
+          familyId: family.id, userId: diner.user.id, userName: '食客',
+          body: {
+            ...MEAL,
+            items: [
+              { dishId: dish.id, quantity: 1 },
+              { dishId: dinerDish.id, quantity: 1 },
+            ],
+          },
+        }),
+      ERROR_CODES.DISH_NOT_BY_CURRENT_CHEF,
+    );
+  });
+});
+
+describe('OrdersService — v1.1 O15 取消订单', () => {
+  it('cancels an OPEN order and releases the meal slot for re-ordering', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const created = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+
+    const cancelled = await h.orders.cancel({
+      familyId: family.id, orderId: created.orderId,
+      chefId: chef.user.id, chefName: '大厨', reason: '今天想出去吃',
+    });
+    expect(cancelled.status).toBe('CANCELLED');
+    expect(cancelled.cancelledBy).toBe(chef.user.id);
+    expect(cancelled.cancelledAt).not.toBeNull();
+    expect(cancelled.cancelReason).toBe('今天想出去吃');
+
+    // 槽位已释放 → 同餐次可重新下单
+    const recreated = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    expect(recreated.orderId).not.toBe(created.orderId);
+    expect(recreated.status).toBe('OPEN');
+  });
+
+  it('cancels a LOCKED order', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const created = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    await h.orders.decideItem({
+      familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+      orderId: created.orderId, itemId: created.items[0]!.id, body: { action: 'CONFIRM' },
+    });
+    await h.orders.lock({
+      familyId: family.id, chefId: chef.user.id, chefName: '大厨', orderId: created.orderId,
+    });
+    const cancelledLocked = await h.orders.cancel({
+      familyId: family.id, orderId: created.orderId, chefId: chef.user.id, chefName: '大厨',
+    });
+    expect(cancelledLocked.status).toBe('CANCELLED');
+  });
+
+  it('cancels an APPROVED order and releases the slot', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const created = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    await h.orders.decideItem({
+      familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+      orderId: created.orderId, itemId: created.items[0]!.id, body: { action: 'CONFIRM' },
+    });
+    await h.orders.lock({
+      familyId: family.id, chefId: chef.user.id, chefName: '大厨', orderId: created.orderId,
+    });
+    await h.orders.approve({
+      familyId: family.id, chefId: chef.user.id, orderId: created.orderId,
+    });
+    const cancelled = await h.orders.cancel({
+      familyId: family.id, orderId: created.orderId, chefId: chef.user.id, chefName: '大厨',
+    });
+    expect(cancelled.status).toBe('CANCELLED');
+    // 采购清单保留供历史查看
+    const list = await h.orders.shoppingList(family.id, created.orderId);
+    expect(list.orderId).toBe(created.orderId);
+    // 槽位释放，可重新下单
+    const again = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    expect(again.status).toBe('OPEN');
+  });
+
+  it('rejects cancelling a COMPLETED order (E4007)', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const created = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    await h.orders.decideItem({
+      familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+      orderId: created.orderId, itemId: created.items[0]!.id, body: { action: 'CONFIRM' },
+    });
+    await h.orders.lock({
+      familyId: family.id, chefId: chef.user.id, chefName: '大厨', orderId: created.orderId,
+    });
+    await h.orders.approve({
+      familyId: family.id, chefId: chef.user.id, orderId: created.orderId,
+    });
+    await h.orders.complete({
+      familyId: family.id, chefId: chef.user.id, orderId: created.orderId,
+    });
+    await expectAppError(
+      () =>
+        h.orders.cancel({
+          familyId: family.id, orderId: created.orderId, chefId: chef.user.id, chefName: '大厨',
+        }),
+      ERROR_CODES.ORDER_CANCEL_NOT_ALLOWED,
+    );
+  });
+
+  it('rejects cancelling an already CANCELLED order (E4007)', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const created = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    await h.orders.cancel({
+      familyId: family.id, orderId: created.orderId, chefId: chef.user.id, chefName: '大厨',
+    });
+    await expectAppError(
+      () =>
+        h.orders.cancel({
+          familyId: family.id, orderId: created.orderId, chefId: chef.user.id, chefName: '大厨',
+        }),
+      ERROR_CODES.ORDER_CANCEL_NOT_ALLOWED,
+    );
+  });
+
+  it('lets a handover proceed after the blocking order is cancelled', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const created = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    await expectAppError(
+      () =>
+        h.handovers.create({
+          familyId: family.id, actorId: chef.user.id,
+          body: { targetUserId: diner.user.id, direction: 'CHEF_INVITE' },
+        }),
+      ERROR_CODES.FAMILY_HANDOVER_BLOCKED_BY_ORDER,
+    );
+    await h.orders.cancel({
+      familyId: family.id, orderId: created.orderId, chefId: chef.user.id, chefName: '大厨',
+    });
+    const req = await h.handovers.create({
+      familyId: family.id, actorId: chef.user.id,
+      body: { targetUserId: diner.user.id, direction: 'CHEF_INVITE' },
+    });
+    expect(req.status).toBe('PENDING');
+  });
+
+  it('defends O6/O7/O9/O10 against an order owned by a different chef (E2011)', async () => {
+    const { h, chef, diner, family, dish } = await seedFamily();
+    const created = await h.orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    // 篡改快照，模拟「历史脏数据 + 并发窗口」：订单归属另一位厨师
+    const state = (h.repos as unknown as {
+      _state: { mealOrders: { id: string; chefUserId: string | null }[] };
+    })._state;
+    const row = state.mealOrders.find((o) => o.id === created.orderId)!;
+    row.chefUserId = '00000000-0000-4000-8000-000000000099';
+
+    await expectAppError(
+      () =>
+        h.orders.decideItem({
+          familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+          orderId: created.orderId, itemId: created.items[0]!.id,
+          body: { action: 'CONFIRM' },
+        }),
+      ERROR_CODES.FAMILY_CHEF_STATE_CONFLICT,
+    );
+    await expectAppError(
+      () =>
+        h.orders.lock({
+          familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+          orderId: created.orderId,
+        }),
+      ERROR_CODES.FAMILY_CHEF_STATE_CONFLICT,
+    );
+    await expectAppError(
+      () =>
+        h.orders.cancel({
+          familyId: family.id, orderId: created.orderId, chefId: chef.user.id, chefName: '大厨',
+        }),
+      ERROR_CODES.FAMILY_CHEF_STATE_CONFLICT,
+    );
   });
 });

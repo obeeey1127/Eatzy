@@ -43,7 +43,10 @@ if sudo -n test -f /etc/eatzy/server.env; then
     set -a
     source /etc/eatzy/server.env
     set +a
-    psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -f /opt/eatzy/apps/server/drizzle/0000_init.sql
+    for sql_file in /opt/eatzy/apps/server/drizzle/*.sql; do
+      echo "  -> 执行迁移: $(basename "${sql_file}")"
+      psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -f "${sql_file}"
+    done
   '
 fi
 

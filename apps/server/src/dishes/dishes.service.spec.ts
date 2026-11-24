@@ -107,13 +107,22 @@ describe('DishesService — D1 列表与筛选', () => {
       familyId: family.id, userId: chef.user.id, userName: '大厨',
       body: { ...baseDish, name: '清炒时蔬', category: 'VEGETABLE', status: 'WANT_TO_TRY' },
     });
-    await h.dishes.remove({ familyId: family.id, dishId: meat.id });
+    await h.dishes.remove({ familyId: family.id, userId: chef.user.id, dishId: meat.id });
 
-    const all = await h.dishes.list(family.id, { page: 1, pageSize: 20 });
+    const all = await h.dishes.list({
+      familyId: family.id, viewerId: chef.user.id,
+      query: { scope: 'ALL', page: 1, pageSize: 20 },
+    });
     expect(all.total).toBe(1);
-    const veg = await h.dishes.list(family.id, { category: 'VEGETABLE', page: 1, pageSize: 20 });
+    const veg = await h.dishes.list({
+      familyId: family.id, viewerId: chef.user.id,
+      query: { scope: 'ALL', category: 'VEGETABLE', page: 1, pageSize: 20 },
+    });
     expect(veg.items.map((i) => i.name)).toEqual(['清炒时蔬']);
-    const wantTry = await h.dishes.list(family.id, { status: 'WANT_TO_TRY', page: 1, pageSize: 20 });
+    const wantTry = await h.dishes.list({
+      familyId: family.id, viewerId: chef.user.id,
+      query: { scope: 'ALL', status: 'WANT_TO_TRY', page: 1, pageSize: 20 },
+    });
     expect(wantTry.total).toBe(1);
   });
 
@@ -123,11 +132,20 @@ describe('DishesService — D1 列表与筛选', () => {
       familyId: family.id, userId: chef.user.id, userName: '大厨',
       body: { ...baseDish, name: '家常小炒' },
     });
-    const byDish = await h.dishes.list(family.id, { q: '小炒', page: 1, pageSize: 20 });
+    const byDish = await h.dishes.list({
+      familyId: family.id, viewerId: chef.user.id,
+      query: { scope: 'ALL', q: '小炒', page: 1, pageSize: 20 },
+    });
     expect(byDish.total).toBe(1);
-    const byIngredient = await h.dishes.list(family.id, { q: '排骨', page: 1, pageSize: 20 });
+    const byIngredient = await h.dishes.list({
+      familyId: family.id, viewerId: chef.user.id,
+      query: { scope: 'ALL', q: '排骨', page: 1, pageSize: 20 },
+    });
     expect(byIngredient.total).toBe(1);
-    const byAliasNormalized = await h.dishes.list(family.id, { q: '猪排骨', page: 1, pageSize: 20 });
+    const byAliasNormalized = await h.dishes.list({
+      familyId: family.id, viewerId: chef.user.id,
+      query: { scope: 'ALL', q: '猪排骨', page: 1, pageSize: 20 },
+    });
     expect(byAliasNormalized.total).toBe(1);
   });
 
@@ -139,7 +157,10 @@ describe('DishesService — D1 列表与筛选', () => {
         body: { ...baseDish, name: `菜${i}` },
       });
     }
-    const page1 = await h.dishes.list(family.id, { page: 1, pageSize: 2 });
+    const page1 = await h.dishes.list({
+      familyId: family.id, viewerId: chef.user.id,
+      query: { scope: 'CHEF_MENU', page: 1, pageSize: 2 },
+    });
     expect(page1.items).toHaveLength(2);
     expect(page1.total).toBe(5);
   });
@@ -156,7 +177,10 @@ describe('DishesService — 跨家庭隔离', () => {
       ERROR_CODES.DISH_NOT_FOUND,
     );
     // 另一家的列表也看不到
-    const list = await h.dishes.list(otherFamily.id, { page: 1, pageSize: 20 });
+    const list = await h.dishes.list({
+      familyId: otherFamily.id, viewerId: diner.user.id,
+      query: { scope: 'ALL', page: 1, pageSize: 20 },
+    });
     expect(list.total).toBe(0);
     void diner;
   });
@@ -189,9 +213,12 @@ describe('DishesService — D4 编辑与 D5 软删除', () => {
       familyId: family.id, userId: diner.user.id, userName: '食客',
       body: { mealDate: '2026-11-23', mealType: 'DINNER', items: [{ dishId: dish.id, quantity: 1 }] },
     });
-    await h.dishes.remove({ familyId: family.id, dishId: dish.id });
+    await h.dishes.remove({ familyId: family.id, userId: chef.user.id, dishId: dish.id });
 
-    const list = await h.dishes.list(family.id, { page: 1, pageSize: 20 });
+    const list = await h.dishes.list({
+      familyId: family.id, viewerId: chef.user.id,
+      query: { scope: 'ALL', page: 1, pageSize: 20 },
+    });
     expect(list.total).toBe(0);
     // 历史订单快照仍在
     const detail = await h.orders.detail(family.id, order.orderId);
@@ -208,5 +235,149 @@ describe('DishesService — D4 编辑与 D5 软删除', () => {
         }),
       ERROR_CODES.DISH_NOT_FOUND,
     );
+  });
+});
+
+describe('DishesService — v1.1 全员私房菜库', () => {
+  it('lets a DINER create, edit and delete their own dish', async () => {
+    const { h, diner, family } = await seed();
+    const dish = await h.dishes.create({
+      familyId: family.id, userId: diner.user.id, userName: '食客', body: baseDish,
+    });
+    expect(dish.createdBy).toBe(diner.user.id);
+
+    const updated = await h.dishes.update({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      dishId: dish.id, body: { name: '食客的红烧排骨' },
+    });
+    expect(updated.name).toBe('食客的红烧排骨');
+
+    await h.dishes.remove({ familyId: family.id, userId: diner.user.id, dishId: dish.id });
+    const list = await h.dishes.list({
+      familyId: family.id, viewerId: diner.user.id,
+      query: { scope: 'MINE', page: 1, pageSize: 20 },
+    });
+    expect(list.total).toBe(0);
+  });
+
+  it('blocks editing another member’s dish with E3003', async () => {
+    const { h, chef, diner, family } = await seed();
+    const dish = await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨', body: baseDish,
+    });
+    const err = await expectAppError(
+      () =>
+        h.dishes.update({
+          familyId: family.id, userId: diner.user.id, userName: '食客',
+          dishId: dish.id, body: { name: '偷偷改名' },
+        }),
+      ERROR_CODES.DISH_NOT_OWNED,
+    );
+    expect(err.details).toMatchObject({ dishId: dish.id, ownerId: chef.user.id });
+  });
+
+  it('blocks deleting another member’s dish with E3003', async () => {
+    const { h, chef, diner, family } = await seed();
+    const dish = await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨', body: baseDish,
+    });
+    await expectAppError(
+      () => h.dishes.remove({ familyId: family.id, userId: diner.user.id, dishId: dish.id }),
+      ERROR_CODES.DISH_NOT_OWNED,
+    );
+  });
+
+  it('D1 scope: CHEF_MENU returns only the active chef’s dishes (default)', async () => {
+    const { h, chef, diner, family } = await seed();
+    await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨',
+      body: { ...baseDish, name: '大厨的菜' },
+    });
+    await h.dishes.create({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...baseDish, name: '食客的菜' },
+    });
+
+    const chefMenu = await h.dishes.list({
+      familyId: family.id, viewerId: diner.user.id,
+      query: { scope: 'CHEF_MENU', page: 1, pageSize: 20 },
+    });
+    expect(chefMenu.items.map((i) => i.name)).toEqual(['大厨的菜']);
+    expect(chefMenu.items[0]!.ownerNickname).toBe('大厨');
+  });
+
+  it('D1 scope: MINE returns only the viewer’s dishes', async () => {
+    const { h, chef, diner, family } = await seed();
+    await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨',
+      body: { ...baseDish, name: '大厨的菜' },
+    });
+    await h.dishes.create({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...baseDish, name: '食客的菜' },
+    });
+    const mine = await h.dishes.list({
+      familyId: family.id, viewerId: diner.user.id,
+      query: { scope: 'MINE', page: 1, pageSize: 20 },
+    });
+    expect(mine.items.map((i) => i.name)).toEqual(['食客的菜']);
+  });
+
+  it('D1 scope: ALL returns the whole family’s dishes', async () => {
+    const { h, chef, diner, family } = await seed();
+    await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨',
+      body: { ...baseDish, name: '大厨的菜' },
+    });
+    await h.dishes.create({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...baseDish, name: '食客的菜' },
+    });
+    const all = await h.dishes.list({
+      familyId: family.id, viewerId: diner.user.id,
+      query: { scope: 'ALL', page: 1, pageSize: 20 },
+    });
+    expect(all.total).toBe(2);
+  });
+
+  it('D1 scope: CHEF_MENU on a chef-less family returns an empty list, not ALL', async () => {
+    const { h, diner, family } = await seed();
+    await h.dishes.create({
+      familyId: family.id, userId: diner.user.id, userName: '食客', body: baseDish,
+    });
+    // 直接把唯一厨师置为 left，制造 0 厨师态
+    const chef = await h.repos.familyMembers.findActiveChef(family.id);
+    await h.repos.familyMembers.setLeft(family.id, chef!.membership.userId, new Date());
+
+    const chefMenu = await h.dishes.list({
+      familyId: family.id, viewerId: diner.user.id,
+      query: { scope: 'CHEF_MENU', page: 1, pageSize: 20 },
+    });
+    expect(chefMenu).toEqual({ items: [], page: 1, pageSize: 20, total: 0 });
+  });
+
+  it('the chef menu follows a handover to the new chef', async () => {
+    const { h, chef, diner, family } = await seed();
+    await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨',
+      body: { ...baseDish, name: '大厨的菜' },
+    });
+    await h.dishes.create({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { ...baseDish, name: '食客的菜' },
+    });
+    const req = await h.handovers.create({
+      familyId: family.id, actorId: chef.user.id,
+      body: { targetUserId: diner.user.id, direction: 'CHEF_INVITE' },
+    });
+    await h.handovers.accept({
+      familyId: family.id, requestId: req.id, actorId: diner.user.id,
+    });
+
+    const chefMenu = await h.dishes.list({
+      familyId: family.id, viewerId: chef.user.id,
+      query: { scope: 'CHEF_MENU', page: 1, pageSize: 20 },
+    });
+    expect(chefMenu.items.map((i) => i.name)).toEqual(['食客的菜']);
   });
 });

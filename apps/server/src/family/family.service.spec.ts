@@ -282,43 +282,42 @@ describe('FamilyService — F5/F6/F7 成员管理', () => {
     expect(members.find((m) => m.userId === diner.user.id)?.isOwner).toBe(false);
   });
 
-  it('promotes a DINER to CHEF and returns the updated member', async () => {
+  it('F6 is deprecated: any role change returns E2013 with handoverRequired', async () => {
     const { h, chef, diner, family } = await seedFamily();
     await h.repos.familyMembers.addOrReactivate({
       familyId: family.id,
       userId: diner.user.id,
       role: 'DINER',
     });
-    const updated = await h.family.updateMemberRole({
-      familyId: family.id,
-      targetUserId: diner.user.id,
-      role: 'CHEF',
-    });
-    expect(updated.role).toBe('CHEF');
-    expect(updated.nickname).toBe('食客');
-    void chef;
-  });
 
-  it('blocks demoting the last CHEF (E2004 with candidates)', async () => {
-    const { h, chef, diner, family } = await seedFamily();
-    await h.repos.familyMembers.addOrReactivate({
-      familyId: family.id,
-      userId: diner.user.id,
-      role: 'DINER',
-    });
-    const err = await expectAppError(
+    const promoteErr = await expectAppError(
+      () =>
+        h.family.updateMemberRole({
+          familyId: family.id,
+          targetUserId: diner.user.id,
+          role: 'CHEF',
+        }),
+      ERROR_CODES.FAMILY_ROLE_DIRECT_CHANGE_FORBIDDEN,
+    );
+    expect(promoteErr.details).toMatchObject({ handoverRequired: true });
+
+    const demoteErr = await expectAppError(
       () =>
         h.family.updateMemberRole({
           familyId: family.id,
           targetUserId: chef.user.id,
           role: 'DINER',
         }),
-      ERROR_CODES.FAMILY_LAST_CHEF,
+      ERROR_CODES.FAMILY_ROLE_DIRECT_CHANGE_FORBIDDEN,
     );
-    expect(
-      (err.details as { candidates: { userId: string }[] }).candidates[0]
-        ?.userId,
-    ).toBe(diner.user.id);
+    expect(demoteErr.details).toMatchObject({ handoverRequired: true });
+
+    // 角色未被改动
+    const dinerMembership = await h.repos.familyMembers.findMembership(
+      family.id,
+      diner.user.id,
+    );
+    expect(dinerMembership?.role).toBe('DINER');
   });
 
   it('removes a member (status=left)', async () => {
@@ -356,13 +355,25 @@ describe('FamilyService — F8 退出家庭', () => {
     });
   });
 
-  it('returns transferredOwnerTo when the owner leaves', async () => {
+  it('returns transferredOwnerTo when the owner leaves after handing over the chef role', async () => {
     const { h, chef, diner, family } = await seedFamily();
     await h.repos.familyMembers.addOrReactivate({
       familyId: family.id,
       userId: diner.user.id,
-      role: 'CHEF',
+      role: 'DINER',
     });
+    // v1.1：角色只能通过交接互换
+    const req = await h.handovers.create({
+      familyId: family.id,
+      actorId: chef.user.id,
+      body: { targetUserId: diner.user.id, direction: 'CHEF_INVITE' },
+    });
+    await h.handovers.accept({
+      familyId: family.id,
+      requestId: req.id,
+      actorId: diner.user.id,
+    });
+
     const res = await h.family.leaveFamily({
       familyId: family.id,
       userId: chef.user.id,
@@ -381,5 +392,58 @@ describe('FamilyService — F8 退出家庭', () => {
       () => h.family.leaveFamily({ familyId: family.id, userId: chef.user.id }),
       ERROR_CODES.FAMILY_LAST_CHEF,
     );
+  });
+});
+
+describe('FamilyService — v1.1 当前厨师字段', () => {
+  it('F1/F2 fill currentChefUserId and currentChefNickname', async () => {
+    const { h, chef, family } = await seedFamily();
+    expect(family.currentChefUserId).toBe(chef.user.id);
+    expect(family.currentChefNickname).toBe('大厨');
+
+    const list = await h.family.listFamilies(chef.user.id);
+    expect(list.families[0]?.currentChefUserId).toBe(chef.user.id);
+    expect(list.families[0]?.currentChefNickname).toBe('大厨');
+  });
+
+  it('F3 join response carries the current chef', async () => {
+    const { h, chef, diner, family } = await seedFamily();
+    const invite = await h.family.createInviteCode({
+      familyId: family.id,
+      userId: chef.user.id,
+      options: { maxUses: 20, expiresInDays: 30, revokePrevious: false },
+    });
+    const joined = await h.family.joinFamily({
+      userId: diner.user.id,
+      code: invite.code,
+    });
+    expect(joined.family.currentChefUserId).toBe(chef.user.id);
+    expect(joined.family.currentChefNickname).toBe('大厨');
+  });
+
+  it('F2 reflects the new chef after a handover', async () => {
+    const { h, chef, diner, family } = await seedFamily();
+    await h.repos.familyMembers.addOrReactivate({
+      familyId: family.id, userId: diner.user.id, role: 'DINER',
+    });
+    const req = await h.handovers.create({
+      familyId: family.id, actorId: chef.user.id,
+      body: { targetUserId: diner.user.id, direction: 'CHEF_INVITE' },
+    });
+    await h.handovers.accept({
+      familyId: family.id, requestId: req.id, actorId: diner.user.id,
+    });
+
+    const list = await h.family.listFamilies(chef.user.id);
+    expect(list.families[0]?.currentChefUserId).toBe(diner.user.id);
+    expect(list.families[0]?.currentChefNickname).toBe('食客');
+  });
+
+  it('AuthService family summaries carry the current chef', async () => {
+    const { h, chef, family } = await seedFamily();
+    const summaries = await h.auth.listFamilySummaries(chef.user.id);
+    const summary = summaries.find((s) => s.familyId === family.id);
+    expect(summary?.currentChefUserId).toBe(chef.user.id);
+    expect(summary?.currentChefNickname).toBe('大厨');
   });
 });

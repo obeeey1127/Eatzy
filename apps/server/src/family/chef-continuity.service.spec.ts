@@ -24,8 +24,16 @@ async function registerUser(h: ReturnType<typeof createHarness>, email: string) 
   return session.user.id;
 }
 
-describe('ChefContinuityService — 最后一位大厨兜底', () => {
-  it('refuses to demote the last CHEF while other active members remain (E2004 + candidates)', async () => {
+async function countActiveChefs(
+  h: ReturnType<typeof createHarness>,
+  familyId: string,
+): Promise<number> {
+  const members = await h.repos.familyMembers.listActive(familyId);
+  return members.filter((m) => m.membership.role === 'CHEF').length;
+}
+
+describe('ChefContinuityService — F6 角色直改已废弃', () => {
+  it('rejects any changeRole call with E2013 + handoverRequired', async () => {
     const h = createHarness();
     const chefId = await registerUser(h, 'chef@example.com');
     const dinerId = await registerUser(h, 'diner@example.com');
@@ -40,46 +48,33 @@ describe('ChefContinuityService — 最后一位大厨兜底', () => {
       () =>
         h.continuity.changeRole({
           familyId: family.id,
+          targetUserId: dinerId,
+          nextRole: 'CHEF',
+        }),
+      ERROR_CODES.FAMILY_ROLE_DIRECT_CHANGE_FORBIDDEN,
+    );
+    expect(err.details).toMatchObject({ handoverRequired: true });
+
+    // 降级路径同样禁止
+    await expectAppError(
+      () =>
+        h.continuity.changeRole({
+          familyId: family.id,
           targetUserId: chefId,
           nextRole: 'DINER',
         }),
-      ERROR_CODES.FAMILY_LAST_CHEF,
+      ERROR_CODES.FAMILY_ROLE_DIRECT_CHANGE_FORBIDDEN,
     );
-    const candidates = (err.details as { candidates: { userId: string }[] })
-      .candidates;
-    expect(candidates.map((c) => c.userId)).toEqual([dinerId]);
 
-    // 角色未被改动
     const membership = await h.repos.familyMembers.findMembership(
       family.id,
       chefId,
     );
     expect(membership?.role).toBe('CHEF');
   });
+});
 
-  it('allows demotion once another CHEF exists', async () => {
-    const h = createHarness();
-    const chefId = await registerUser(h, 'chef@example.com');
-    const dinerId = await registerUser(h, 'diner@example.com');
-    const family = await h.family.createFamily({ userId: chefId, name: '我家' });
-    await h.repos.familyMembers.addOrReactivate({
-      familyId: family.id,
-      userId: dinerId,
-      role: 'CHEF',
-    });
-
-    await h.continuity.changeRole({
-      familyId: family.id,
-      targetUserId: chefId,
-      nextRole: 'DINER',
-    });
-    const membership = await h.repos.familyMembers.findMembership(
-      family.id,
-      chefId,
-    );
-    expect(membership?.role).toBe('DINER');
-  });
-
+describe('ChefContinuityService — F8 退出家庭', () => {
   it('allows the last CHEF to leave only when they are also the last member, then dormants the family', async () => {
     const h = createHarness();
     const chefId = await registerUser(h, 'chef@example.com');
@@ -143,33 +138,35 @@ describe('ChefContinuityService — 最后一位大厨兜底', () => {
     expect(stored?.deletedAt).toBeNull();
   });
 
-  it('transfers ownership to the earliest active CHEF when the owner leaves', async () => {
+  it('cancels the leaver’s PENDING handover before leaving', async () => {
     const h = createHarness();
-    const ownerId = await registerUser(h, 'owner@example.com');
     const chefId = await registerUser(h, 'chef@example.com');
     const dinerId = await registerUser(h, 'diner@example.com');
-    const family = await h.family.createFamily({ userId: ownerId, name: '我家' });
+    const family = await h.family.createFamily({ userId: chefId, name: '我家' });
     await h.repos.familyMembers.addOrReactivate({
       familyId: family.id,
       userId: dinerId,
       role: 'DINER',
     });
-    await h.repos.familyMembers.addOrReactivate({
+
+    const pending = await h.handovers.create({
       familyId: family.id,
-      userId: chefId,
-      role: 'CHEF',
+      actorId: chefId,
+      body: { targetUserId: dinerId, direction: 'CHEF_INVITE' },
     });
 
-    const outcome = await h.continuity.leaveFamily({
-      familyId: family.id,
-      userId: ownerId,
-    });
-    expect(outcome.transferredOwnerTo).toBe(chefId);
-    const stored = await h.repos.families.findById(family.id);
-    expect(stored?.createdBy).toBe(chefId);
+    await h.continuity.leaveFamily({ familyId: family.id, userId: dinerId });
+
+    const stored = await h.repos.chefHandovers.findByIdForUpdate(
+      family.id,
+      pending.id,
+    );
+    expect(stored?.status).toBe('CANCELLED');
   });
+});
 
-  it('transfers ownership to the earliest active member when no other CHEF exists', async () => {
+describe('ChefContinuityService — 所有权移交', () => {
+  it('transfers ownership to the earliest active member when the owner leaves', async () => {
     const h = createHarness();
     const ownerId = await registerUser(h, 'owner@example.com');
     const dinerId = await registerUser(h, 'diner@example.com');
@@ -180,19 +177,30 @@ describe('ChefContinuityService — 最后一位大厨兜底', () => {
       role: 'DINER',
     });
 
-    // 先提升 diner 为 CHEF 才能让 owner 离开
-    await h.continuity.changeRole({
+    // 先通过交接把厨师让给 diner，owner 才能离开
+    const req = await h.handovers.create({
       familyId: family.id,
-      targetUserId: dinerId,
-      nextRole: 'CHEF',
+      actorId: ownerId,
+      body: { targetUserId: dinerId, direction: 'CHEF_INVITE' },
     });
+    await h.handovers.accept({
+      familyId: family.id,
+      requestId: req.id,
+      actorId: dinerId,
+    });
+
     const outcome = await h.continuity.leaveFamily({
       familyId: family.id,
       userId: ownerId,
     });
     expect(outcome.transferredOwnerTo).toBe(dinerId);
+    const stored = await h.repos.families.findById(family.id);
+    expect(stored?.createdBy).toBe(dinerId);
+    expect(await countActiveChefs(h, family.id)).toBe(1);
   });
+});
 
+describe('ChefContinuityService — F7 移除成员', () => {
   it('removeMember enforces the last-CHEF rule', async () => {
     const h = createHarness();
     const chefId = await registerUser(h, 'chef@example.com');
@@ -220,7 +228,9 @@ describe('ChefContinuityService — 最后一位大厨兜底', () => {
     });
     expect(outcome.familyDormant).toBe(false);
   });
+});
 
+describe('ChefContinuityService — forceLeave（注销）', () => {
   it('forceLeave (account deletion) never blocks: promotes a successor instead of E2004', async () => {
     const h = createHarness();
     const chefId = await registerUser(h, 'chef@example.com');
@@ -250,5 +260,54 @@ describe('ChefContinuityService — 最后一位大厨兜底', () => {
       chefId,
     );
     expect(departed?.status).toBe('left');
+
+    // 单厨师不变式：活跃 CHEF 恒为 1
+    expect(await countActiveChefs(h, family.id)).toBe(1);
+  });
+
+  it('forceLeave demotes before promoting so uq_family_single_chef is never violated', async () => {
+    const h = createHarness();
+    const chefId = await registerUser(h, 'chef@example.com');
+    const d1 = await registerUser(h, 'd1@example.com');
+    const d2 = await registerUser(h, 'd2@example.com');
+    const family = await h.family.createFamily({ userId: chefId, name: '我家' });
+    await h.repos.familyMembers.addOrReactivate({
+      familyId: family.id, userId: d1, role: 'DINER',
+    });
+    await h.repos.familyMembers.addOrReactivate({
+      familyId: family.id, userId: d2, role: 'DINER',
+    });
+
+    await h.continuity.forceLeave({ familyId: family.id, userId: chefId });
+    expect(await countActiveChefs(h, family.id)).toBe(1);
+
+    const promoted = await h.repos.familyMembers.findActiveChef(family.id);
+    expect(promoted?.membership.userId).toBe(d1);
+  });
+
+  it('forceLeave cancels the departing user’s PENDING handover', async () => {
+    const h = createHarness();
+    const chefId = await registerUser(h, 'chef@example.com');
+    const dinerId = await registerUser(h, 'diner@example.com');
+    const family = await h.family.createFamily({ userId: chefId, name: '我家' });
+    await h.repos.familyMembers.addOrReactivate({
+      familyId: family.id,
+      userId: dinerId,
+      role: 'DINER',
+    });
+    const pending = await h.handovers.create({
+      familyId: family.id,
+      actorId: chefId,
+      body: { targetUserId: dinerId, direction: 'CHEF_INVITE' },
+    });
+
+    await h.continuity.forceLeave({ familyId: family.id, userId: chefId });
+
+    const stored = await h.repos.chefHandovers.findByIdForUpdate(
+      family.id,
+      pending.id,
+    );
+    expect(stored?.status).toBe('CANCELLED');
+    expect(await countActiveChefs(h, family.id)).toBe(1);
   });
 });
