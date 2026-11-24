@@ -64,7 +64,7 @@ export default function LoginScreen() {
       router.replace('/');
       return;
     }
-    router.replace(myRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/diner');
+    router.replace(myRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/orders');
   }
 
   function validate(): boolean {

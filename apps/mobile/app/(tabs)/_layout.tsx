@@ -1,20 +1,35 @@
 /**
- * 底部 Tab（v1.1 单厨师制：Tab 与落点严格由真实 `myRole` 驱动，不再有本地视角开关）。
+ * 底部 Tab（v1.8 四项导航重构）。
  *
- * 5 个 `<Tabs.Screen>` 全部**静态声明**，只用 `href: null` 隐藏不该出现的入口：
- *   厨师（CHEF）：厨房 / 菜库 / 我的
- *   食客（DINER）：点餐 / 订单 / 我的菜库 / 我的
+ * 所有角色统一 4 个清晰 Tab，顺序固定为「主工作台 · 记录 · 菜库 · 我的」：
+ *   厨师（CHEF）：厨房 / 记录 / 菜库 / 我的
+ *   食客（DINER）：三餐 / 记录 / 我的菜库 / 我的
  *
- * 为什么坚持静态声明而不是按角色插入两套序列：
+ * 为什么把「记录」提到 Tab 层：
+ *  以前餐次记录藏在「更多 ⋯」浮层和「我的」二级页里，家里想回顾「上周吃了什么」
+ *  要翻三层。现在它是每个人的高频动作，值得一个固定入口。
+ *
+ * 为什么食客的「点餐」Tab 被隐藏（href: null）：
+ *  三餐看板已经能一站式完成「确认回家吃饭 → 看菜单 → 加菜 → 提交」，
+ *  再留一个独立的点餐 Tab 就是两个入口做同一件事。`diner.tsx` 仍然保留，
+ *  只作为旧深链的重定向壳，确保历史链接零 404。
+ *
+ * 5+1 个 `<Tabs.Screen>` 全部**静态声明**，只用 `href: null` 隐藏不该出现的入口：
  *  Expo Router 58 上条件插入会改动 Tab 容器结构，角色切换（交接成功）时整组
- *  Tab 会被卸载重挂，页面滚动位置与弹层状态全部丢失。静态声明 + href:null 只影响
- *  可见性，切换角色时容器不重建，体验才连贯。
+ *  Tab 会被卸载重挂，页面滚动位置与弹层状态全部丢失。
  */
 import { Redirect, Tabs } from 'expo-router';
 import { Platform, Pressable, StyleSheet, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { BowlIcon, BookIcon, FlameIcon, PersonIcon, ReceiptIcon } from '../../src/components/icons';
+import {
+  BookIcon,
+  BowlIcon,
+  FlameIcon,
+  HistoryIcon,
+  PersonIcon,
+  ReceiptIcon,
+} from '../../src/components/icons';
 import { selectMyRole, useAppStore } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, typography } from '../../src/theme/tokens';
 
@@ -105,7 +120,7 @@ export default function TabsLayout() {
         tabBarIconStyle: { marginBottom: -2 },
       }}
     >
-      {/* 厨师端首位，食客端隐藏 */}
+      {/* ① 主工作台：大厨是厨房，食客是三餐 */}
       <Tabs.Screen
         name="kitchen"
         options={{
@@ -114,25 +129,25 @@ export default function TabsLayout() {
           tabBarIcon: ({ color, focused }) => <FlameIcon color={toStroke(color)} focused={focused} />,
         }}
       />
-      {/* 食客端首位，厨师端隐藏 */}
-      <Tabs.Screen
-        name="diner"
-        options={{
-          title: '点餐',
-          href: isChef ? null : undefined,
-          tabBarIcon: ({ color, focused }) => <BowlIcon color={toStroke(color)} focused={focused} />,
-        }}
-      />
       <Tabs.Screen
         name="orders"
         options={{
-          // v1.7：食客端第二个 Tab 从「订单」改成「三餐」，与页面里的今日三餐看板对齐
           title: '三餐',
           href: isChef ? null : undefined,
           tabBarIcon: ({ color, focused }) => <ReceiptIcon color={toStroke(color)} focused={focused} />,
         }}
       />
-      {/* 两种角色都有，只是叫法不同：大厨是「菜库」，食客是「我的菜库」 */}
+      {/* ② 记录：所有角色共用（v1.8 从二级页提升为一级 Tab） */}
+      <Tabs.Screen
+        name="history"
+        options={{
+          title: '记录',
+          tabBarIcon: ({ color, focused }) => (
+            <HistoryIcon color={toStroke(color)} focused={focused} />
+          ),
+        }}
+      />
+      {/* ③ 菜库：大厨叫「菜库」，食客叫「我的菜库」 */}
       <Tabs.Screen
         name="dishes"
         options={{
@@ -140,11 +155,24 @@ export default function TabsLayout() {
           tabBarIcon: ({ color, focused }) => <BookIcon color={toStroke(color)} focused={focused} />,
         }}
       />
+      {/* ④ 我的 */}
       <Tabs.Screen
         name="profile"
         options={{
           title: '我的',
           tabBarIcon: ({ color, focused }) => <PersonIcon color={toStroke(color)} focused={focused} />,
+        }}
+      />
+      {/*
+        已退役的「点餐」Tab：永远隐藏，仅保留路由本身承接旧深链。
+        文件 diner.tsx 现在是重定向壳（食客 → 三餐，大厨 → 厨房）。
+      */}
+      <Tabs.Screen
+        name="diner"
+        options={{
+          title: '点餐',
+          href: null,
+          tabBarIcon: ({ color, focused }) => <BowlIcon color={toStroke(color)} focused={focused} />,
         }}
       />
     </Tabs>

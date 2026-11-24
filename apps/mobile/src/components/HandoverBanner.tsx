@@ -62,7 +62,7 @@ export function HandoverBanner() {
     }
     // 交接成功后按最新真实角色跳转首页，避免留在无权 Tab
     const nextRole = selectMyRole(useAppStore.getState());
-    router.replace(nextRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/diner');
+    router.replace(nextRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/orders');
   };
 
   const confirmAccept = () => {

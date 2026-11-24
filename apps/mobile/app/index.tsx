@@ -3,7 +3,7 @@
  *   未看引导 → /onboarding
  *   未登录   → /auth/login
  *   无家庭   → /family/setup
- *   就绪     → /(tabs)/diner
+ *   就绪     → /(tabs)/orders（食客三餐）/ (tabs)/kitchen（大厨）
  * 只有这里做「去哪」的判断，页面内部不再各自猜登录态。
  */
 import { Redirect } from 'expo-router';
@@ -67,7 +67,7 @@ export default function Index() {
   if (myRole === null) {
     return <BrandSplash />;
   }
-  return <Redirect href={myRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/diner'} />;
+  return <Redirect href={myRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/orders'} />;
 }
 
 const styles = StyleSheet.create({

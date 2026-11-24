@@ -26,7 +26,9 @@ import {
   JoinFamilyResponseSchema,
   LeaveFamilyResponseSchema,
   MealOrderSchema,
+  MealAttendanceListResponseSchema,
   OrderListResponseSchema,
+  SetMealAttendanceResponseSchema,
   ShoppingListItemSchema,
   TokenPairSchema,
   UploadImageResponseSchema,
@@ -42,6 +44,7 @@ import {
   type HandoverDirection,
   type InviteCodeResponse,
   type MealOrder,
+  type MealSlotAttendance,
   type MealType,
   type OrderWish,
   type ReviewRating,
@@ -63,7 +66,7 @@ import {
   orderApi,
   request,
 } from './api-client';
-import { todayCalendarDate } from './mock-data';
+import { todayCalendarDate, addDaysToCalendarDate } from './mock-data';
 
 /**
  * 契约里没有「无返回体」这个类型，而 api-client 会把 204 当成异常。
@@ -415,6 +418,33 @@ export async function orderDetailRemote(familyId: string, orderId: string): Prom
   return orderApi.detail(familyId, orderId);
 }
 
+// ------------------------------------------------------------------ 就餐确认（v1.8 O18 / O19）
+
+/**
+ * O18：拉某一天三餐的「是否回家吃饭」。
+ * 不传 date 时后端默认今天；这里总是显式传，调用方看代码就知道拉的是哪天。
+ */
+export async function listMealAttendanceRemote(
+  familyId: string,
+  date?: string,
+): Promise<{ date: string; slots: MealSlotAttendance[] }> {
+  return api.get(API_ROUTES.orders.attendance(familyId), MealAttendanceListResponseSchema, {
+    ...(date ? { query: { date } } : {}),
+  });
+}
+
+/** O19：食客表态本餐回家吃 / 不回；响应体只回被改的那一条 slot */
+export async function setMealAttendanceRemote(
+  familyId: string,
+  body: { mealDate: string; mealType: MealType; status: 'DINING' | 'NOT_DINING' },
+): Promise<{ slot: MealSlotAttendance }> {
+  // api 端点层没有 put 包装，这里直接用 request 指定方法（契约里就是 PUT）
+  return request(API_ROUTES.orders.attendance(familyId), SetMealAttendanceResponseSchema, {
+    method: 'PUT',
+    body,
+  });
+}
+
 export async function createOrderRemote(
   familyId: string,
   body: {
@@ -578,6 +608,8 @@ export interface RemoteWorkspace {
   /** 当前 PENDING 交接（无则为 null） */
   pendingHandover: ChefHandoverRequest | null;
   handoverHistory: ChefHandoverRequest[];
+  /** v1.8：今天 + 明天的三餐出勤表（拉不到时为空数组，不阻断整页） */
+  attendance: MealSlotAttendance[];
 }
 
 export async function loadWorkspaceRemote(familyId: string): Promise<RemoteWorkspace> {
@@ -594,6 +626,18 @@ export async function loadWorkspaceRemote(familyId: string): Promise<RemoteWorks
     // 交接列表拉不到不该阻断整页（老版本后端没有 F9 时也能正常用菜库与点单）
     handoverApi.list(familyId).catch(() => null),
   ]);
+
+  // v1.8：今天与明天的出勤一起拉。三餐看板要能滑到明天，出勤不能等用户滑过去才现拉；
+  // 后端没有这个接口时（老版本）返回空数组，页面用「未确认」兑底。
+  const attendance = (
+    await Promise.all(
+      [todayCalendarDate(), addDaysToCalendarDate(todayCalendarDate(), 1)].map((date) =>
+        listMealAttendanceRemote(familyId, date).catch(() => null),
+      ),
+    )
+  )
+    .filter((result): result is { date: string; slots: MealSlotAttendance[] } => result !== null)
+    .flatMap((result) => result.slots);
 
   // 只有已开火的餐次才有采购清单，按需并发拉，失败不阻断整页（清单可稍后重进）
   const approved = orders.filter((order) => order.status === 'APPROVED');
@@ -613,5 +657,6 @@ export async function loadWorkspaceRemote(familyId: string): Promise<RemoteWorks
     shoppingLists,
     pendingHandover: handovers?.pending ?? null,
     handoverHistory: handovers?.history ?? [],
+    attendance,
   };
 }

@@ -1,16 +1,17 @@
 /**
- * v1.7 三步引导式点单向导（食客提交点单的唯一入口）。
+ * v1.8 三步引导式点单向导（食客提交点单的唯一入口）。
  *
- * 为什么改：v1.6 之前购物车是一张「菜品清单 + 心愿菜 + 用餐人数 + 开饭时间 +
- * 口味忌口 + 留言」的超长表单，一屏塞不下、填到一半就失去耐心。现在拆成三张
- * 小卡片，每步只问一件事：
- *   ① 选菜（顺带心愿菜）→ ② 几人几点 → ③ 口味留言 → 提交
+ * 相对 v1.7 的两处硬改动：
+ *  ① **彻底去掉「用餐人数」填写项**：人数完全由「本餐回家吃饭人数」决定（大厨默认计入，
+ *     恒 >= 1），向导顶部只留一枚只读徽章。让用户填人数会和出勤表打架——
+ *     他说 4 人、实际只有 2 人确认，大厨按 4 人备菜就是浪费。
+ *  ② **口味备注前移到挑菜当下**：单菜口味标签在菜单页选好，向导第 1 步只做「核对 + 微调」，
+ *     不再让用户在第一步从零逐行敲备注框。
  *
- * 两条不能破坏的底线：
+ * 三条不能破坏的底线：
  *  - 「跳过细节，直接提交」永远在第 1 步，不强制任何人填满三步；
- *  - 餐次已结束 / 已锁单开火时主按钮保持禁用，并给出明确原因，不做「点了才报错」。
- *
- * 步骤切换用纯 Animated 水平滑入 + 淡入（零新增原生依赖，三端一致）。
+ *  - 餐次已结束 / 已锁单开火时主按钮保持禁用，并给出明确原因，不做「点了才报错」；
+ *  - Android 键盘避让、切步回顶、心愿去重这些 v1.7 的加固全部保留。
  */
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
@@ -34,21 +35,26 @@ import {
   type MealOrder,
 } from '@eatzy/shared';
 
+import { resolveDishImageUrl } from '../services/dish-image';
 import { mealSlotLabel } from '../services/mock-data';
-import { selectCartTotalCount, useAppStore } from '../store/useAppStore';
+import {
+  selectChefMenu,
+  selectCartTotalCount,
+  selectDiningCount,
+  useAppStore,
+} from '../store/useAppStore';
 import { colors, fonts, hairline, motion, radius, space, touch, typography } from '../theme/tokens';
 import { Button } from './Button';
+import { DishRemarkPicker } from './DishRemarkPicker';
+import { DishThumb } from './DishThumb';
 
 type WizardStep = 1 | 2 | 3;
 
 const STEPS: { key: WizardStep; label: string }[] = [
-  { key: 1, label: '选菜' },
-  { key: 2, label: '人数时间' },
-  { key: 3, label: '口味确认' },
+  { key: 1, label: '核对菜品' },
+  { key: 2, label: '开饭与口味' },
+  { key: 3, label: '留言确认' },
 ];
-
-/** 快捷人数胶囊：6 表示「6 人以上」，后端上限 20，这里只做家常饭的常用档 */
-const DINER_COUNT_OPTIONS = [1, 2, 3, 4, 5, 6] as const;
 
 export interface OrderCheckoutWizardProps {
   visible: boolean;
@@ -73,17 +79,20 @@ export function OrderCheckoutWizard({
   const cartNote = useAppStore((state) => state.cartNote);
   const cartMealDate = useAppStore((state) => state.cartMealDate);
   const cartMealType = useAppStore((state) => state.cartMealType);
-  const cartDinersCount = useAppStore((state) => state.cartDinersCount);
   const cartExpectedServeTime = useAppStore((state) => state.cartExpectedServeTime);
   const cartTasteTags = useAppStore((state) => state.cartTasteTags);
   const cartTotalCount = useAppStore(selectCartTotalCount);
+  const dishes = useAppStore(selectChefMenu);
+  const diningCount = useAppStore((state) =>
+    selectDiningCount(state, state.cartMealDate, state.cartMealType),
+  );
 
   const setCartRemark = useAppStore((state) => state.setCartRemark);
+  const toggleCartRemarkTag = useAppStore((state) => state.toggleCartRemarkTag);
   const removeFromCart = useAppStore((state) => state.removeFromCart);
   const addCartWish = useAppStore((state) => state.addCartWish);
   const removeCartWish = useAppStore((state) => state.removeCartWish);
   const setCartNote = useAppStore((state) => state.setCartNote);
-  const setCartDinersCount = useAppStore((state) => state.setCartDinersCount);
   const setCartExpectedServeTime = useAppStore((state) => state.setCartExpectedServeTime);
   const toggleCartTasteTag = useAppStore((state) => state.toggleCartTasteTag);
   const submitOrder = useAppStore((state) => state.submitOrder);
@@ -116,6 +125,8 @@ export function OrderCheckoutWizard({
     bodyScrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [step]);
 
+  const canSubmit = cart.length > 0 || cartWishes.length > 0;
+
   const goStep = (next: WizardStep) => {
     if (next === step) {
       return;
@@ -144,32 +155,19 @@ export function OrderCheckoutWizard({
 
   const lockedOrApproved = existingOrder != null && existingOrder.status !== 'OPEN';
   const cannotOrderNow = slotEnded || lockedOrApproved;
-  const canSubmit = cart.length > 0 || cartWishes.length > 0;
   const isAppend = existingOrder?.status === 'OPEN';
 
-  const summary = useMemo(() => {
-    const parts = [
+  /** 第 3 步的完整汇总：餐次 / 人数 / 时间 / 菜品与口味 / 心愿菜 */
+  const summaryLines = useMemo(() => {
+    const lines: string[] = [
       mealSlotLabel(cartMealDate, cartMealType),
-      `${cartTotalCount} 道菜`,
+      `👥 ${diningCount} 人回家吃饭`,
     ];
-    if (cartWishes.length > 0) {
-      parts.push(`${cartWishes.length} 道心愿菜`);
-    }
-    if (typeof cartDinersCount === 'number' && cartDinersCount > 0) {
-      parts.push(`${cartDinersCount}人`);
-    }
     if (cartExpectedServeTime) {
-      parts.push(`${cartExpectedServeTime}开饭`);
+      lines.push(`⏰ ${cartExpectedServeTime} 开饭`);
     }
-    return parts.join(' · ');
-  }, [
-    cartDinersCount,
-    cartExpectedServeTime,
-    cartMealDate,
-    cartMealType,
-    cartTotalCount,
-    cartWishes.length,
-  ]);
+    return lines;
+  }, [cartExpectedServeTime, cartMealDate, cartMealType, diningCount]);
 
   const blockedHint = slotEnded
     ? `这一餐已经结束（${
@@ -253,6 +251,13 @@ export function OrderCheckoutWizard({
               </Pressable>
             </View>
 
+            {/* 只读人数徽章：人数不再让用户填，完全取本餐回家吃饭人数 */}
+            <View style={styles.dinerBadge}>
+              <Text style={styles.dinerBadgeText}>
+                👥 本餐共 {diningCount} 人回家吃饭（含大厨）
+              </Text>
+            </View>
+
             {/* 步骤指示条：可点击回跳 */}
             <View style={styles.stepBar}>
               {STEPS.map((item, index) => {
@@ -318,9 +323,25 @@ export function OrderCheckoutWizard({
                       cart.map((line) => (
                         <View key={line.dishId} style={styles.cartLine}>
                           <View style={styles.cartLineTop}>
-                            <Text style={styles.cartLineName} numberOfLines={1}>
-                              {line.dishName}
-                            </Text>
+                            <DishThumb
+                              name={line.dishName}
+                              uri={resolveDishImageUrl(
+                                { dishId: line.dishId, dishCoverUrl: line.coverUrl },
+                                dishes,
+                              )}
+                              size={44}
+                            />
+                            <View style={styles.cartLineText}>
+                              <Text style={styles.cartLineName} numberOfLines={1}>
+                                {line.dishName}
+                              </Text>
+                              {/* 挑菜时选好的口味以胶囊回显，这里只做微调 */}
+                              <Text style={[typography.caption, styles.cartLineHint]}>
+                                {(line.remarkTags ?? []).length > 0
+                                  ? `已选：${(line.remarkTags ?? []).join('、')}`
+                                  : '还没选口味，下面可以补'}
+                              </Text>
+                            </View>
                             <Pressable
                               accessibilityRole="button"
                               accessibilityLabel={`将 ${line.dishName} 移出待选`}
@@ -331,13 +352,11 @@ export function OrderCheckoutWizard({
                               <Text style={styles.cartRemoveText}>移除</Text>
                             </Pressable>
                           </View>
-                          <TextInput
-                            value={line.remark}
-                            onChangeText={(text) => setCartRemark(line.dishId, text)}
-                            placeholder="口味备注：少辣 / 不要香菜"
-                            placeholderTextColor={colors.inkMuted}
-                            maxLength={200}
-                            style={styles.remarkInput}
+                          <DishRemarkPicker
+                            tags={line.remarkTags ?? []}
+                            onToggle={(tag) => toggleCartRemarkTag(line.dishId, tag)}
+                            note={line.remark}
+                            onChangeNote={(text) => setCartRemark(line.dishId, text)}
                           />
                         </View>
                       ))
@@ -387,38 +406,6 @@ export function OrderCheckoutWizard({
                 {step === 2 ? (
                   <>
                     <View style={styles.stepCard}>
-                      <Text style={styles.blockTitle}>今天几人吃饭？</Text>
-                      <View style={styles.chipRow}>
-                        {DINER_COUNT_OPTIONS.map((count) => {
-                          const active = cartDinersCount === count;
-                          return (
-                            <Pressable
-                              key={count}
-                              accessibilityRole="button"
-                              accessibilityState={{ selected: active }}
-                              onPress={() =>
-                                // 再点一次同一个档位 = 取消，不强迫用户必须选人数
-                                setCartDinersCount(active ? null : count)
-                              }
-                              style={[styles.chip, active ? styles.chipActive : null]}
-                            >
-                              <Text
-                                style={[styles.chipText, active ? styles.chipTextActive : null]}
-                              >
-                                {count >= 6 ? '6人+' : `${count}人`}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                      <Text style={[typography.caption, styles.blockHint]}>
-                        {cartDinersCount
-                          ? `按 ${cartDinersCount} 人份准备`
-                          : '不选也行，大厨按家里人数估'}
-                      </Text>
-                    </View>
-
-                    <View style={styles.stepCard}>
                       <Text style={styles.blockTitle}>希望几点开饭？</Text>
                       <View style={styles.chipRow}>
                         {QUICK_SERVE_TIMES_BY_MEAL[cartMealType].map((time) => {
@@ -446,19 +433,9 @@ export function OrderCheckoutWizard({
                           : '不选也行，按这一餐的常规时间开饭'}
                       </Text>
                     </View>
-                  </>
-                ) : null}
-
-                {step === 3 ? (
-                  <>
-                    <View style={styles.summaryBar}>
-                      <Text style={styles.summaryText} numberOfLines={1}>
-                        {summary}
-                      </Text>
-                    </View>
 
                     <View style={styles.stepCard}>
-                      <Text style={styles.blockTitle}>口味 / 忌口（可多选）</Text>
+                      <Text style={styles.blockTitle}>整餐口味提醒（可选）</Text>
                       <View style={styles.chipRow}>
                         {QUICK_TASTE_TAGS.map((tag) => {
                           const active = cartTasteTags.includes(tag);
@@ -479,8 +456,15 @@ export function OrderCheckoutWizard({
                           );
                         })}
                       </View>
+                      <Text style={[typography.caption, styles.blockHint]}>
+                        单道菜的口味在第 1 步已经选好了，这里只补「整桌」的忌口。
+                      </Text>
                     </View>
+                  </>
+                ) : null}
 
+                {step === 3 ? (
+                  <>
                     <View style={styles.stepCard}>
                       <Text style={styles.blockTitle}>给大厨捎句话（可选）</Text>
                       <TextInput
@@ -492,6 +476,51 @@ export function OrderCheckoutWizard({
                         style={styles.noteInput}
                         multiline
                       />
+                    </View>
+
+                    {/* 最终确认：一屏看全这一单要提交什么 */}
+                    <View style={styles.summaryCard}>
+                      <Text style={styles.blockTitle}>这一单确认</Text>
+                      <Text style={styles.summaryLine}>{summaryLines.join(' · ')}</Text>
+
+                      {cart.length > 0 ? (
+                        <View style={styles.summaryDishes}>
+                          {cart.map((line) => (
+                            <View key={line.dishId} style={styles.summaryDishRow}>
+                              <DishThumb
+                                name={line.dishName}
+                                uri={resolveDishImageUrl(
+                                  { dishId: line.dishId, dishCoverUrl: line.coverUrl },
+                                  dishes,
+                                )}
+                                size={32}
+                              />
+                              <Text style={styles.summaryDishName} numberOfLines={1}>
+                                {line.dishName}
+                              </Text>
+                              <Text style={[typography.caption, styles.summaryDishMeta]}>
+                                {(line.remarkTags ?? []).length > 0
+                                  ? (line.remarkTags ?? []).join('、')
+                                  : line.remark.trim().length > 0
+                                    ? line.remark.trim()
+                                    : '口味默认'}
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+                      ) : null}
+
+                      {cartTasteTags.length > 0 ? (
+                        <Text style={[typography.caption, styles.blockHint]}>
+                          整餐口味：{cartTasteTags.join('、')}
+                        </Text>
+                      ) : null}
+
+                      {cartWishes.length > 0 ? (
+                        <Text style={[typography.caption, styles.summaryWish]}>
+                          ✨ 心愿菜：{cartWishes.map((wish) => wish.dishName).join('、')}
+                        </Text>
+                      ) : null}
                     </View>
                   </>
                 ) : null}
@@ -506,7 +535,7 @@ export function OrderCheckoutWizard({
             {step === 1 ? (
               <View style={styles.footer}>
                 <Button
-                  label="下一步：安排时间人数 →"
+                  label="下一步：开饭时间与忌口 →"
                   size="lg"
                   fullWidth
                   disabled={!canSubmit}
@@ -536,7 +565,7 @@ export function OrderCheckoutWizard({
                   onPress={() => goStep(1)}
                 />
                 <Button
-                  label="下一步：口味留言 →"
+                  label="下一步：留言确认 →"
                   size="md"
                   style={styles.footerButton}
                   onPress={() => goStep(3)}
@@ -610,6 +639,22 @@ const styles = StyleSheet.create({
   },
   sheetClose: {
     color: colors.inkMuted,
+  },
+  // 只读人数徽章
+  dinerBadge: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: space.sm,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: colors.mossWash,
+    borderWidth: hairline,
+    borderColor: colors.moss,
+  },
+  dinerBadgeText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.moss,
   },
   // 步骤指示条
   stepBar: {
@@ -696,15 +741,20 @@ const styles = StyleSheet.create({
   cartLineTop: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: space.xs,
   },
-  cartLineName: {
+  cartLineText: {
     flex: 1,
+    gap: 1,
+  },
+  cartLineName: {
     fontFamily: fonts.body,
     fontSize: 15,
     fontWeight: '600',
     color: colors.ink,
+  },
+  cartLineHint: {
+    color: colors.inkMuted,
   },
   cartRemove: {
     paddingHorizontal: space.sm,
@@ -719,16 +769,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 16,
     color: colors.inkSoft,
-  },
-  remarkInput: {
-    fontFamily: fonts.body,
-    fontSize: 13,
-    color: colors.ink,
-    backgroundColor: colors.bgSunken,
-    borderRadius: radius.sm,
-    paddingHorizontal: space.sm,
-    paddingVertical: space.xs,
-    minHeight: 38,
   },
   wishBlock: {
     gap: 6,
@@ -832,22 +872,42 @@ const styles = StyleSheet.create({
     minHeight: 60,
     textAlignVertical: 'top',
   },
-  // 本单摘要条
-  summaryBar: {
+  // 最终确认卡
+  summaryCard: {
+    gap: 6,
+    borderWidth: hairline,
+    borderColor: colors.cinnabar,
+    borderRadius: radius.md,
+    backgroundColor: colors.cinnabarWash,
+    padding: space.sm,
+  },
+  summaryLine: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  summaryDishes: {
+    gap: 4,
+  },
+  summaryDishRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: colors.bgSunken,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    paddingHorizontal: space.sm,
-    paddingVertical: 6,
+    gap: 6,
   },
-  summaryText: {
+  summaryDishName: {
     flexShrink: 1,
     fontFamily: fonts.body,
-    fontSize: 12,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  summaryDishMeta: {
+    marginLeft: 'auto',
     color: colors.inkSoft,
+  },
+  summaryWish: {
+    color: colors.amber,
   },
   blockedHint: {
     color: colors.cinnabar,

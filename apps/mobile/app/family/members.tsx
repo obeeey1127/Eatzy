@@ -155,7 +155,7 @@ export default function FamilyMembersScreen() {
       return;
     }
     const nextRole = selectMyRole(useAppStore.getState());
-    router.replace(nextRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/diner');
+    router.replace(nextRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/orders');
   }
 
   async function handleReject() {
@@ -200,7 +200,7 @@ export default function FamilyMembersScreen() {
     }
     if (action === 'ACCEPT') {
       const nextRole = selectMyRole(useAppStore.getState());
-      router.replace(nextRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/diner');
+      router.replace(nextRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/orders');
     }
   }
 

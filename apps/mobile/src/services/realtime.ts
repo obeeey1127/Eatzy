@@ -33,6 +33,8 @@ export const REALTIME_EVENTS: WsEventName[] = [
   WS_EVENTS.DISH_UPDATED,
   WS_EVENTS.FAMILY_MEMBER_CHANGED,
   WS_EVENTS.CHEF_HANDOVER_CHANGED,
+  // v1.8：家人确认「这顿饭回不回家吃」，三餐看板的人数与名单要实时跟着变
+  WS_EVENTS.MEAL_ATTENDANCE_UPDATED,
 ];
 
 export interface RealtimeClientOptions {

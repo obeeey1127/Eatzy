@@ -60,7 +60,7 @@ export default function ProfileScreen() {
     }
     // 身份变了，Tab 与落点由 myRole 自动跟着走；这里把用户送到对应首页，避免停在无权页
     const role = members.find((member) => member.userId === userId)?.role ?? 'DINER';
-    router.replace(role === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/diner');
+    router.replace(role === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/orders');
     showToast(`已切换到 ${nickname}`, 'info');
   }
 
@@ -154,7 +154,7 @@ export default function ProfileScreen() {
         <Row
           label="家庭做菜记录"
           hint="按日期回看餐次"
-          onPress={() => router.push('/orders/history')}
+          onPress={() => router.navigate('/(tabs)/history')}
         />
         <Divider />
         <Row label="再建一个家庭" hint="当大厨" onPress={() => router.push('/family/setup')} />

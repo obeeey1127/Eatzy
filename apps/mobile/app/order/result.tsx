@@ -66,7 +66,7 @@ export default function OrderResultScreen() {
             label="返回继续点菜"
             variant="ghost"
             size="md"
-            onPress={() => router.replace('/(tabs)/diner')}
+            onPress={() => router.replace('/(tabs)/orders')}
           />
         </>
       }

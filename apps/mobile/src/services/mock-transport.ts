@@ -12,13 +12,17 @@
  */
 import {
   API_ROUTES,
+  MEAL_TYPES,
   type ApiErrorResponse,
+  type AttendanceDisplayStatus,
   type AuthSessionResponse,
   type ChefHandoverRequest,
   type CookingReviewItem,
   type Family,
   type FamilyMember,
+  type MealAttendanceEntry,
   type MealOrder,
+  type MealSlotAttendance,
   type OrderWish,
   type ShoppingListGroup,
   type ShoppingListResponse,
@@ -97,6 +101,8 @@ interface MockWorld {
   handovers: ChefHandoverRequest[];
   /** v1.3：食客夸菜 / 口味反馈落库（D6 / O14 都从这里读） */
   reviews: CookingReviewItem[];
+  /** v1.8：出勤表 `date#mealType` -> slot（Mock 下用真内存存，切页不丢） */
+  attendance: Record<string, MealSlotAttendance>;
 }
 
 let world: MockWorld | null = null;
@@ -113,6 +119,7 @@ function getWorld(): MockWorld {
       shoppingLists: shoppingList.orderId ? { [shoppingList.orderId]: shoppingList } : {},
       handovers: [],
       reviews: details.flatMap((detail) => detail.recentReviews),
+      attendance: {},
     };
   }
   return world;
@@ -133,6 +140,45 @@ function pendingHandover(w: MockWorld): ChefHandoverRequest | null {
 
 function stamp(): string {
   return new Date().toISOString();
+}
+
+/**
+ * Mock 的出勤表：大厨恒 DINING，食客初始 UNCONFIRMED。
+ * 和 store 里的 buildMockAttendanceDay 规则一致——Mock transport 是「服务端」，
+ * 真实后端也是同一套规则，两边不能一个说已确认一个说未确认。
+ */
+function attendanceSlotOf(
+  w: MockWorld,
+  userId: string,
+  mealDate: string,
+  mealType: MealSlotAttendance['mealType'],
+): MealSlotAttendance {
+  const key = `${mealDate}#${mealType}`;
+  const existing = w.attendance[key];
+  const activeMembers = w.members.filter((member) => member.status === 'active');
+  const previousByUser = new Map((existing?.members ?? []).map((entry) => [entry.userId, entry]));
+  const members = activeMembers.map((member): MealAttendanceEntry => {
+    const previous = previousByUser.get(member.userId);
+    const status: AttendanceDisplayStatus =
+      member.role === 'CHEF' ? 'DINING' : previous?.status ?? 'UNCONFIRMED';
+    return {
+      userId: member.userId,
+      nickname: member.nickname,
+      avatarUrl: member.avatarUrl ?? null,
+      role: member.role,
+      status,
+      updatedAt: previous?.updatedAt ?? null,
+    };
+  });
+  const slot: MealSlotAttendance = {
+    mealDate,
+    mealType,
+    diningCount: Math.max(1, members.filter((entry) => entry.status === 'DINING').length),
+    myStatus: members.find((entry) => entry.userId === userId)?.status ?? 'UNCONFIRMED',
+    members,
+  };
+  w.attendance[key] = slot;
+  return slot;
 }
 
 /** YYYY-MM-DD：Mock 的 O2 落库需要一个合法的日历日期 */
@@ -513,6 +559,74 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
       return ok({ reviews });
     }
 
+    // ------------------------------------------------------------ 就餐确认（v1.8 O18 / O19）
+    if (matches(route, API_ROUTES.orders.attendance(':fid'))) {
+      const date =
+        method === 'GET'
+          ? typeof request.query.date === 'string'
+            ? request.query.date
+            : todayCalendarDate()
+          : typeof payload.mealDate === 'string'
+            ? payload.mealDate
+            : todayCalendarDate();
+
+      if (method === 'GET') {
+        const slots = MEAL_TYPES.map((mealType) =>
+          attendanceSlotOf(w, user.id, date, mealType),
+        );
+        return ok({ date, slots });
+      }
+
+      if (method !== 'PUT') {
+        fail('E1001', '方法不匹配');
+      }
+      const mealType = payload.mealType;
+      const rawStatus = payload.status;
+      if (
+        typeof mealType !== 'string' ||
+        !(MEAL_TYPES as readonly string[]).includes(mealType)
+      ) {
+        fail('E1001', '餐次不合法');
+      }
+      if (rawStatus !== 'DINING' && rawStatus !== 'NOT_DINING') {
+        fail('E1001', '出勤状态只能是回家吃 / 不回家');
+      }
+      // 上面的守卫已经把范围锁死，这里显式收窄成契约枚举（payload 是 unknown）
+      const status: 'DINING' | 'NOT_DINING' = rawStatus;
+      // 大厨永远是 DINING（他不在，diningCount 会跌破 1）。
+      // 与后端 MealAttendanceService.setAttendance 完全一致：传 NOT_DINING 时**幂等忽略降级**，
+      // 返回 200 及当前 DINING 的 slot，而不是报错——客户端本来就没给大厨这颗按钮，
+      // 这里返回错误只会让「多端同时点」时莫明弹错。
+      if (user.id === activeChefId(w) && status === 'NOT_DINING') {
+        return ok({
+          slot: attendanceSlotOf(w, user.id, date, mealType as MealSlotAttendance['mealType']),
+        });
+      }
+
+      const slot = attendanceSlotOf(w, user.id, date, mealType as MealSlotAttendance['mealType']);
+      const members = slot.members.map((entry) =>
+        entry.userId === user.id ? { ...entry, status, updatedAt: stamp() } : entry,
+      );
+      const next: MealSlotAttendance = {
+        ...slot,
+        members,
+        diningCount: Math.max(1, members.filter((entry) => entry.status === 'DINING').length),
+        myStatus: status,
+      };
+      w.attendance[`${date}#${mealType}`] = next;
+      // 同餐次未完结订单的人数跟着变：后端也是同一个事务里算出来的
+      for (const order of w.orders) {
+        if (
+          order.mealDate === date &&
+          order.mealType === mealType &&
+          (order.status === 'OPEN' || order.status === 'LOCKED' || order.status === 'APPROVED')
+        ) {
+          order.dinersCount = next.diningCount;
+        }
+      }
+      return ok({ slot: next });
+    }
+
     // ------------------------------------------------------------ 点单
     // 同菜品：list 与 create 同 URL，必须靠方法区分。
     if (method === 'GET' && matches(route, API_ROUTES.orders.list(':fid'))) {
@@ -591,6 +705,22 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         }
         if (!chefId || dish.createdBy !== chefId) {
           fail('E3004', '这道菜不在当前大厨的菜单里，刷新后重选');
+        }
+      }
+
+      // v1.8 O2：食客没确认「回家吃饭」就不允许点菜（E4011，与 store 守卫同一句人话）
+      if (chefId !== user.id) {
+        const attendance = attendanceSlotOf(
+          w,
+          user.id,
+          typeof payload.mealDate === 'string' ? payload.mealDate : todayIso(),
+          payload.mealType === 'BREAKFAST' || payload.mealType === 'LUNCH'
+            ? payload.mealType
+            : 'DINNER',
+        );
+        const myEntry = attendance.members.find((entry) => entry.userId === user.id);
+        if ((myEntry?.status ?? 'UNCONFIRMED') !== 'DINING') {
+          fail('E4011', '请先确认本餐回家吃饭后再点菜');
         }
       }
 
@@ -682,6 +812,8 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
           // 契约锁死 1 道：前端不再传份数，这里也不再读 input.quantity
           quantity: 1,
           remark: typeof input.remark === 'string' ? input.remark : null,
+          // v1.8：明细带上菜品封面，食客三餐看板可直接渲染食物图片
+          dishCoverUrl: dish.thumbUrl ?? dish.coverUrl ?? null,
           status: 'PENDING' as const,
           rejectReason: null,
           adjustment: null,

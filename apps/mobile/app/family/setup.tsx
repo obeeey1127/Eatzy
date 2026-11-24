@@ -60,7 +60,7 @@ export default function FamilySetupScreen() {
         return;
       }
       const myRole = selectMyRole(useAppStore.getState());
-      router.replace(myRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/diner');
+      router.replace(myRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/orders');
     } finally {
       setBusy(false);
     }

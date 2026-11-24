@@ -29,6 +29,13 @@ export {
   type OrderCheckoutWizardProps,
 } from './OrderCheckoutWizard';
 export { DishFeedbackBar, type DishFeedbackBarProps } from './DishFeedbackBar';
+export { DishThumb, type DishThumbProps } from './DishThumb';
+export {
+  DishRemarkPicker,
+  QUICK_DISH_REMARK_TAGS,
+  type DishRemarkPickerProps,
+} from './DishRemarkPicker';
+export { MealAttendancePanel, type MealAttendancePanelProps } from './MealAttendancePanel';
 export { EmptyState, type EmptyStateProps } from './EmptyState';
 export {
   Skeleton,

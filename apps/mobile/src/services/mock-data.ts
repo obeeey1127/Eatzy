@@ -1004,7 +1004,7 @@ export function createMockOrders(): MealOrder[] {
   const openSlot = defaultMealSlot();
   const approvedSlot = shiftMealSlot(openSlot, 1);
 
-  return [
+  const seeded: MealOrder[] = [
     {
       id: ORDER_OPEN_ID,
       familyId: MOCK_FAMILY_ID,
@@ -1130,6 +1130,19 @@ export function createMockOrders(): MealOrder[] {
       updatedAt: iso(3, 19, 40),
     },
   ];
+
+  // v1.8：演示订单的每一道菜都补上菜品封面图，食客三餐看板才能「图文并茂」而不是纯文字干列。
+  // 这里统一后处理而不是逐条传参：orderItem() 有 10 多处调用，漏一个就少一张图。
+  const coverById = new Map(
+    createMockDishDetails().map((dish) => [dish.id, dish.thumbUrl ?? dish.coverUrl ?? null]),
+  );
+  return seeded.map((order) => ({
+    ...order,
+    items: order.items.map((item) => ({
+      ...item,
+      dishCoverUrl: item.dishCoverUrl ?? coverById.get(item.dishId) ?? null,
+    })),
+  }));
 }
 
 // ---------------------------------------------------------------- 买菜清单

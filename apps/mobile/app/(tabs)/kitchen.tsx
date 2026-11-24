@@ -31,6 +31,7 @@ import {
   DiningMetaBar,
   EmptyState,
   ItemStatusTag,
+  MealAttendancePanel,
   OrderStatusTag,
   OrderWishes,
   SegmentedCapsule,
@@ -46,8 +47,10 @@ import {
   todayCalendarDate,
 } from '../../src/services/mock-data';
 import {
+  selectMyAttendanceStatus,
   selectMyDishes,
   selectMyRole,
+  selectSlotAttendance,
   selectUnfinishedOrderCount,
   useAppStore,
   type AuthResult,
@@ -89,6 +92,8 @@ export default function KitchenScreen() {
 
   const [draft, setDraft] = useState<DecisionDraft | null>(null);
   const [addDishOpen, setAddDishOpen] = useState(false);
+  /** 选菜浮层里的快捷搜索（v1.8：菜库大了之后逐条扫很痛苦） */
+  const [addDishQuery, setAddDishQuery] = useState('');
   /** 「更多 ⋯」：把餐次记录 / 厨师交接这类次级管理入口收进浮层，首屏让给今日餐次 */
   const [moreOpen, setMoreOpen] = useState(false);
   const [addBusy, setAddBusy] = useState(false);
@@ -163,6 +168,12 @@ export default function KitchenScreen() {
     }
   }, [availableDates, selectedDate, today]);
 
+  // v1.8：出勤表跟着当前看的这一天拉，卡片顶部的「回家吃饭 N 人」才不会是空的
+  const loadMealAttendance = useAppStore((state) => state.loadMealAttendance);
+  useEffect(() => {
+    void loadMealAttendance(selectedDate);
+  }, [loadMealAttendance, selectedDate]);
+
   /** 当前选中日期下，按早/中/晚映射活跃订单 */
   const orderByMeal = useMemo(() => {
     const map = new Map<MealType, MealOrder>();
@@ -194,6 +205,19 @@ export default function KitchenScreen() {
   const canChefAddToSlot =
     !slotEnded && (focusedOrder === null || focusedOrder.status === 'OPEN');
 
+  /** 选菜浮层里的搜索结果：按菜名 / 分类名模糊匹配 */
+  const filteredMyDishes = useMemo(() => {
+    const keyword = addDishQuery.trim().toLowerCase();
+    if (keyword.length === 0) {
+      return myDishes;
+    }
+    return myDishes.filter(
+      (dish) =>
+        dish.name.toLowerCase().includes(keyword) ||
+        DISH_CATEGORY_LABELS[dish.category].toLowerCase().includes(keyword),
+    );
+  }, [addDishQuery, myDishes]);
+
   const mealOptions = useMemo(
     () =>
       MEAL_TYPES.map((mealType) => ({
@@ -204,9 +228,9 @@ export default function KitchenScreen() {
     [orderByMeal],
   );
 
-  // 深链守卫：食客直接打开 /(tabs)/kitchen 时回点餐页
+  // 深链守卫：食客直接打开 /(tabs)/kitchen 时回「三餐」看板
   if (myRole === 'DINER') {
-    return <Redirect href="/(tabs)/diner" />;
+    return <Redirect href="/(tabs)/orders" />;
   }
 
   const openDraft: DecideHandler = (item, mode) => {
@@ -273,8 +297,22 @@ export default function KitchenScreen() {
       onOpenOrder={() => router.push({ pathname: '/order/[orderId]', params: { orderId: order.id } })}
       onCancelOrder={() => confirmCancelOrder(order)}
       onOrderCompleted={() => handleOrderCompleted(order)}
+      onRequestAddDish={() => openAddDishFor(order.mealDate, order.mealType)}
+      canRequestAddDish={
+        order.status === 'OPEN' &&
+        !isMealSlotEnded(order.mealDate, order.mealType, sortedOrders).ended
+      }
     />
   );
+
+  /** 打开选菜浮层并把「要加到哪一餐」先钉死，避免滑动中加到错餐次 */
+  const openAddDishFor = (mealDate: string, mealType: MealType) => {
+    setSelectedDate(mealDate);
+    setSelectedMeal(mealType);
+    hasAutoAlignedRef.done = true;
+    setAddDishQuery('');
+    setAddDishOpen(true);
+  };
 
   /**
    * 大厨加菜（v1.7 重构）：直接针对「当前选中的日期 + 餐次」走 O2 createOrAppend。
@@ -364,32 +402,13 @@ export default function KitchenScreen() {
       title="厨房看板"
       subtitle={`今天 · ${today} · ${activeOrders.length} 个餐次待处理`}
       headerRight={
-        <View style={styles.headerActions}>
-          <Button
-            label="＋ 加菜"
-            variant="secondary"
-            size="sm"
-            compact
-            onPress={() => {
-              if (slotEnded) {
-                showToast('该餐次已结束，切到下一餐再安排吧', 'warn');
-                return;
-              }
-              if (!canChefAddToSlot) {
-                showToast('这一餐已锁单或开火，先处理当前进度', 'warn');
-                return;
-              }
-              setAddDishOpen(true);
-            }}
-          />
-          <Button
-            label="更多 ⋯"
-            variant="ghost"
-            size="sm"
-            compact
-            onPress={() => setMoreOpen(true)}
-          />
-        </View>
+        <Button
+          label="更多 ⋯"
+          variant="ghost"
+          size="sm"
+          compact
+          onPress={() => setMoreOpen(true)}
+        />
       }
     >
       {/* 日期切换大胶囊（存在跨天未完结订单时展示） */}
@@ -434,12 +453,7 @@ export default function KitchenScreen() {
               ended={optionSlot.ended}
               endedReason={optionSlot.reason}
               hasDishes={myDishes.length > 0}
-              onChefDecide={() => {
-                // 先把这个餐次定下来再开选菜浮层，避免在跨天 / 滑动中加到错餐次
-                setSelectedMeal(option.key);
-                hasAutoAlignedRef.done = true;
-                setAddDishOpen(true);
-              }}
+              onPickFromLibrary={() => openAddDishFor(selectedDate, option.key)}
               onGoCreateDish={() => router.push('/dish/edit')}
             />
           );
@@ -450,32 +464,40 @@ export default function KitchenScreen() {
       <BottomSheet
         visible={addDishOpen}
         onClose={() => setAddDishOpen(false)}
-        title="大厨加菜"
+        title="从菜库选菜"
         subtitle={`加进${mealSlotLabel(selectedDate, selectedMeal)}${
           focusedOrder ? '这一单' : '（这一餐还没人点，会自动新建）'
         }`}
         footer={
-          <>
-            <Button
-              label="没有想做的菜？去新建一道 →"
-              variant="ghost"
-              size="md"
-              fullWidth
-              onPress={() => {
-                setAddDishOpen(false);
-                router.push('/dish/edit');
-              }}
-            />
-            <Button
-              label="收起"
-              variant="ghost"
-              size="md"
-              fullWidth
-              onPress={() => setAddDishOpen(false)}
-            />
-          </>
+          <Button
+            label="收起"
+            variant="ghost"
+            size="md"
+            fullWidth
+            onPress={() => setAddDishOpen(false)}
+          />
         }
       >
+        {/* 顶部：新建菜品入口 + 快捷搜索 */}
+        <Button
+          label="＋ 新建一道菜品"
+          variant="secondary"
+          size="md"
+          fullWidth
+          onPress={() => {
+            setAddDishOpen(false);
+            router.push('/dish/edit');
+          }}
+        />
+        <TextInput
+          value={addDishQuery}
+          onChangeText={setAddDishQuery}
+          placeholder="搜菜名或分类，比如「排骨」「汤」"
+          placeholderTextColor={colors.inkMuted}
+          maxLength={20}
+          style={styles.searchInput}
+        />
+
         {myDishes.length === 0 ? (
           <EmptyState
             illustration="empty-menu"
@@ -488,8 +510,12 @@ export default function KitchenScreen() {
             }}
             illustrationWidth={140}
           />
+        ) : filteredMyDishes.length === 0 ? (
+          <Text style={[typography.caption, styles.sheetHint]}>
+            没搜到「{addDishQuery}」，换个词或直接新建一道。
+          </Text>
         ) : (
-          myDishes.map((dish) => (
+          filteredMyDishes.map((dish) => (
             <AddDishRow
               key={dish.id}
               dish={dish}
@@ -508,12 +534,12 @@ export default function KitchenScreen() {
         )}
       </BottomSheet>
 
-      {/* 更多 ⋯：餐次记录 / 厨师交接这些次级管理入口收进浮层，不再占首屏 */}
+      {/* 更多 ⋯：厨师交接这类次级管理入口收进浮层（餐次记录已是底部 Tab） */}
       <BottomSheet
         visible={moreOpen}
         onClose={() => setMoreOpen(false)}
         title="更多"
-        subtitle="查看记录，或者把锅铲交给家人"
+        subtitle="把锅铲交给家人"
         scrollable={false}
         footer={
           <Button
@@ -525,19 +551,6 @@ export default function KitchenScreen() {
           />
         }
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="查看餐次记录"
-          onPress={() => {
-            setMoreOpen(false);
-            router.push('/orders/history');
-          }}
-          style={styles.moreRow}
-        >
-          <Text style={styles.moreRowTitle}>📋 查看餐次记录</Text>
-          <Text style={styles.moreRowChevron}>›</Text>
-        </Pressable>
-
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="厨师交接"
@@ -739,6 +752,10 @@ interface KitchenOrderCardProps {
   onCancelOrder: () => void;
   /** 订单收尾成功回调：用于检查是否需要弹窗把心愿菜收入大厨菜库 */
   onOrderCompleted: () => void;
+  /** v1.8：卡片内部的「＋ 加一道菜」，打开选菜浮层 */
+  onRequestAddDish: () => void;
+  /** 这一餐还能加菜吗（拼单中且未截单） */
+  canRequestAddDish: boolean;
 }
 
 function KitchenOrderCard({
@@ -750,6 +767,8 @@ function KitchenOrderCard({
   onOpenOrder,
   onCancelOrder,
   onOrderCompleted,
+  onRequestAddDish,
+  canRequestAddDish,
 }: KitchenOrderCardProps) {
   const router = useRouter();
   const decideItem = useAppStore((state) => state.decideItem);
@@ -757,6 +776,13 @@ function KitchenOrderCard({
   const fastApproveOrder = useAppStore((state) => state.fastApproveOrder);
   const completeOrder = useAppStore((state) => state.completeOrder);
   const showToast = useAppStore((state) => state.showToast);
+  // v1.8：本餐「回家吃饭人数」直接挂在卡片顶部，大厨不用再去算人头
+  const attendance = useAppStore((state) =>
+    selectSlotAttendance(state, order.mealDate, order.mealType),
+  );
+  const myAttendanceStatus = useAppStore((state) =>
+    selectMyAttendanceStatus(state, order.mealDate, order.mealType),
+  );
 
   const [byPerson, setByPerson] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -912,6 +938,16 @@ function KitchenOrderCard({
         </View>
       </Pressable>
 
+      {/* v1.8 就餐确认：本餐到底几人在家吃，决定备菜份量 */}
+      <MealAttendancePanel
+        slot={attendance}
+        myStatus={myAttendanceStatus}
+        mealLabel={mealSlotLabel(order.mealDate, order.mealType)}
+        isChef
+        readOnly
+        onSetStatus={() => undefined}
+      />
+
       {/* v1.2 用餐信息：人数 / 开饭时间 / 口味忌口，一眼知道今天做几人份、几点上桌 */}
       <DiningMetaBar
         dinersCount={order.dinersCount}
@@ -973,6 +1009,17 @@ function KitchenOrderCard({
               : order.items.map(renderItem)}
           </View>
         </>
+      ) : null}
+
+      {/* v1.8：拼单中直接在卡片里加菜（从菜库选 / 新建），不再去右上角找按钮 */}
+      {canRequestAddDish ? (
+        <Button
+          label="＋ 加一道菜"
+          variant="secondary"
+          size="sm"
+          fullWidth
+          onPress={onRequestAddDish}
+        />
       ) : null}
 
       {order.note ? (
@@ -1160,8 +1207,9 @@ interface EmptyMealSlotCardProps {
   endedReason: 'COMPLETED' | 'PAST_TIME' | null;
   /** 大厨菜库里是否已经有菜 */
   hasDishes: boolean;
-  /** 大厨自己定这一餐：打开本页选菜浮层 */
-  onChefDecide: () => void;
+  /** 大厨自己定这一餐：打开本页选菜浮层（从菜库选） */
+  onPickFromLibrary: () => void;
+  /** 菜库里没有想做的：直接去新建一道 */
   onGoCreateDish: () => void;
 }
 
@@ -1177,7 +1225,7 @@ function EmptyMealSlotCard({
   ended,
   endedReason,
   hasDishes,
-  onChefDecide,
+  onPickFromLibrary,
   onGoCreateDish,
 }: EmptyMealSlotCardProps) {
   if (ended) {
@@ -1200,7 +1248,7 @@ function EmptyMealSlotCard({
         <Text style={[typography.caption, styles.emptyDesc]}>
           先录一道拿手菜，之后就能直接给{mealLabel}定菜，家人也才能点到它。
         </Text>
-        <Button label="去新建第一道菜" size="md" onPress={onGoCreateDish} />
+        <Button label="＋ 新建第一道菜品" size="md" onPress={onGoCreateDish} />
       </Card>
     );
   }
@@ -1213,12 +1261,12 @@ function EmptyMealSlotCard({
       </Text>
       <View style={styles.emptyActions}>
         <Button
-          label="＋ 大厨自己定菜"
+          label="＋ 从菜库选菜"
           size="md"
           style={styles.emptyPrimary}
-          onPress={onChefDecide}
+          onPress={onPickFromLibrary}
         />
-        <Button label="去新建一道菜" variant="ghost" size="md" onPress={onGoCreateDish} />
+        <Button label="＋ 新建菜品" variant="ghost" size="md" onPress={onGoCreateDish} />
       </View>
     </Card>
   );
@@ -1565,6 +1613,17 @@ const styles = StyleSheet.create({
   },
   sheetHint: {
     color: colors.inkMuted,
+  },
+  // 选菜浮层的快捷搜索框
+  searchInput: {
+    fontFamily: fonts.body,
+    fontSize: 14,
+    color: colors.ink,
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    minHeight: 40,
   },
   textArea: {
     fontFamily: fonts.body,

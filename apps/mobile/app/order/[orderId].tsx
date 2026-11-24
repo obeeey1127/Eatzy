@@ -242,7 +242,7 @@ export default function OrderDetailScreen() {
             variant="secondary"
             size="lg"
             fullWidth
-            onPress={() => router.replace('/(tabs)/diner')}
+            onPress={() => router.replace('/(tabs)/orders')}
           />
         ) : undefined
       }

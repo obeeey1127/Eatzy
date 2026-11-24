@@ -16,11 +16,13 @@ import { Platform } from 'react-native';
 import { create } from 'zustand';
 import {
   AUTO_REVIEW_DAYS,
+  MEAL_TYPES,
   MEAL_TYPE_LABELS,
   WS_EVENTS,
   WsChefHandoverChangedPayloadSchema,
   WsDishChangedPayloadSchema,
   WsFamilyMemberChangedPayloadSchema,
+  WsMealAttendanceUpdatedPayloadSchema,
   WsOrderApprovedPayloadSchema,
   WsOrderCancelledPayloadSchema,
   WsOrderCompletedPayloadSchema,
@@ -33,6 +35,8 @@ import {
 } from '@eatzy/shared';
 import type {
   AppleLoginRequest,
+  AttendanceDisplayStatus,
+  AttendanceStatus,
   AuthFamilySummary,
   ChefHandoverRequest,
   CookingReviewItem,
@@ -49,7 +53,9 @@ import type {
   IngredientCategory,
   InviteCodeResponse,
   LoginRequest,
+  MealAttendanceEntry,
   MealOrder,
+  MealSlotAttendance,
   MealType,
   MemberRole,
   OrderItem,
@@ -204,6 +210,12 @@ export interface CartLine {
   quantity: number;
   remark: string;
   coverUrl: string | null;
+  /**
+   * v1.8：挑菜当下就选好的快捷口味标签（少辣 / 不要香菜 / 少盐 / 清淡）。
+   * 与 `remark`（自由文本）分开存：标签要能一键点掉、也要能在向导里回显成胶囊，
+   * 混进一段字符串里就没法可靠地增删了。提交时两者拼成 OrderItem.remark。
+   */
+  remarkTags: string[];
 }
 
 export interface AuthResult {
@@ -282,7 +294,13 @@ function normalizeCartLines(lines: CartLine[]): CartLine[] {
       continue;
     }
     seen.add(line.dishId);
-    next.push({ ...line, quantity: 1 });
+    next.push({
+      ...line,
+      quantity: 1,
+      remarkTags: Array.isArray(line.remarkTags)
+        ? line.remarkTags.filter((tag): tag is string => typeof tag === 'string')
+        : [],
+    });
   }
   return next;
 }
@@ -355,6 +373,12 @@ export interface AppState {
   ordersByFamily: Record<string, MealOrder[]>;
   shoppingListByOrder: Record<string, ShoppingListResponse>;
   reviewsByDish: Record<string, CookingReviewItem[]>;
+  /**
+   * v1.8 每餐次「是否回家吃饭」：`familyId -> `${mealDate}#${mealType}` -> slot`。
+   * 用二维 Record 而不是数组，是为了让三餐看板按当前餐次 O(1) 取到，
+   * 也让 WS 增量刷新只需替换一条。
+   */
+  attendanceByFamily: Record<string, Record<string, MealSlotAttendance>>;
 
   cart: CartLine[];
   cartMealDate: string;
@@ -442,6 +466,8 @@ export interface AppActions {
   pruneCartConflicts: () => void;
   setCartQuantity: (dishId: string, quantity: number) => void;
   setCartRemark: (dishId: string, remark: string) => void;
+  /** v1.8：挑菜当下直接点选快捷口味标签（再点一次取消） */
+  toggleCartRemarkTag: (dishId: string, tag: string) => void;
   setCartNote: (note: string) => void;
   clearCart: () => void;
   applyBlindbox: (plan: BlindboxPlan) => void;
@@ -514,6 +540,14 @@ export interface AppActions {
   refreshWorkspace: () => Promise<void>;
   /** v1.5：按日期区间杬需拉订单（食客订单页 / 餐次记录页切日期时调） */
   loadOrdersByDateRange: (query: OrderDateRange) => Promise<void>;
+  /** v1.8：拉某一天的餐次出勤（一天三顿一次拉回） */
+  loadMealAttendance: (date: string) => Promise<void>;
+  /** v1.8：食客表态「这顿饭回家吃 / 不回」 */
+  setMealAttendance: (
+    mealDate: string,
+    mealType: MealType,
+    status: AttendanceStatus,
+  ) => Promise<AuthResult>;
   loadOrderDetail: (orderId: string) => Promise<void>;
   loadShoppingList: (orderId: string) => Promise<void>;
   connectRealtime: () => void;
@@ -570,6 +604,7 @@ function emptySeed(): Pick<
   | 'inviteByFamily'
   | 'reviewsByDish'
   | 'chefHandoversByFamily'
+  | 'attendanceByFamily'
 > {
   return {
     dishDetails: [],
@@ -580,6 +615,7 @@ function emptySeed(): Pick<
     inviteByFamily: {},
     reviewsByDish: {},
     chefHandoversByFamily: {},
+    attendanceByFamily: {},
   };
 }
 
@@ -594,6 +630,7 @@ function demoSeed(): Pick<
   | 'inviteByFamily'
   | 'reviewsByDish'
   | 'chefHandoversByFamily'
+  | 'attendanceByFamily'
 > {
   const details = createMockDishDetails();
   const dishes = createMockDishes();
@@ -630,6 +667,15 @@ function demoSeed(): Pick<
     },
     reviewsByDish: reviews,
     chefHandoversByFamily: { [MOCK_FAMILY_ID]: [] },
+    // 演示家庭一进来就有今天的出勤表：大厨恒在家，食客保持「未确认」，
+    // 这样用户切到食客身份能立刻体验「先确认回家吃饭才能点菜」的引导流程。
+    attendanceByFamily: {
+      [MOCK_FAMILY_ID]: buildMockAttendanceDay({
+        members,
+        userId: createMockUser().id,
+        date: todayCalendarDate(),
+      }),
+    },
   };
 }
 
@@ -675,8 +721,102 @@ function chefCount(members: FamilyMember[]): number {
   return members.filter((member) => member.role === CHEF_ROLE && member.status === 'active').length;
 }
 
+/**
+ * 购物车行 -> 订单明细备注。
+ * v1.8 起口味备注由「快捷标签 + 自由文本」两部分组成，提交时才拼成一段字符串，
+ * 后端 OrderItem.remark 仍然只是一个自由文本字段，不需要新增契约。
+ */
+function composeCartRemark(line: CartLine): string | null {
+  const tags = (line.remarkTags ?? []).join('、');
+  const note = line.remark.trim();
+  const merged = [tags, note].filter((part) => part.length > 0).join(' · ');
+  return merged.length > 0 ? merged : null;
+}
+
 function orderMealLabel(order: MealOrder): string {
   return mealSlotLabel(order.mealDate, order.mealType);
+}
+
+// ------------------------------------------------------------------ 出勤（v1.8）
+
+/** 出勤表 key：一天三顿各一条，`${mealDate}#${mealType}` 唯一定位 */
+export function attendanceKey(mealDate: string, mealType: MealType): string {
+  return `${mealDate}#${mealType}`;
+}
+
+/** 还在接受出勤变化 / 加菜的订单状态（已完结的单不该被出勤人数改动） */
+const ATTENDANCE_SYNCED_STATUSES: MealOrder['status'][] = ['OPEN', 'LOCKED', 'APPROVED'];
+
+interface BuildAttendanceDayInput {
+  members: FamilyMember[];
+  userId: string | null;
+  date: string;
+  /** 上一版出勤表：保留大家已经表过的态，只补新成员 */
+  previous?: Record<string, MealSlotAttendance>;
+}
+
+/**
+ * Mock 模式下生成某一天三顿饭的出勤表。
+ * 大厨恒为 DINING（他做的饭自己总要吃，也保证 diningCount >= 1）；
+ * 食客初始为 UNCONFIRMED，让「先确认回家吃饭再点菜」的引导真的能跑通。
+ */
+function buildMockAttendanceDay({
+  members,
+  userId,
+  date,
+  previous,
+}: BuildAttendanceDayInput): Record<string, MealSlotAttendance> {
+  const activeMembers = members.filter((member) => member.status === 'active');
+  const day: Record<string, MealSlotAttendance> = {};
+  for (const mealType of MEAL_TYPES) {
+    const key = attendanceKey(date, mealType);
+    const prev = previous?.[key];
+    const prevByUser = new Map((prev?.members ?? []).map((entry) => [entry.userId, entry]));
+    const entries: MealAttendanceEntry[] = activeMembers.map((member) => {
+      const prevEntry = prevByUser.get(member.userId);
+      const status: AttendanceDisplayStatus =
+        member.role === CHEF_ROLE ? 'DINING' : prevEntry?.status ?? 'UNCONFIRMED';
+      return {
+        userId: member.userId,
+        nickname: member.nickname,
+        avatarUrl: member.avatarUrl ?? null,
+        role: member.role,
+        status,
+        updatedAt: prevEntry?.updatedAt ?? null,
+      };
+    });
+    day[key] = {
+      mealDate: date,
+      mealType,
+      diningCount: Math.max(1, entries.filter((entry) => entry.status === 'DINING').length),
+      myStatus: entries.find((entry) => entry.userId === userId)?.status ?? 'UNCONFIRMED',
+      members: entries,
+    };
+  }
+  return day;
+}
+
+/** 把一条出勤 slot 写进状态树，并同步同餐次活跃订单的 dinersCount */
+function withAttendanceSlot(
+  state: AppState,
+  familyId: string,
+  slot: MealSlotAttendance,
+): Pick<AppState, 'attendanceByFamily' | 'ordersByFamily'> {
+  const key = attendanceKey(slot.mealDate, slot.mealType);
+  const orders = (state.ordersByFamily[familyId] ?? []).map((order) =>
+    order.mealDate === slot.mealDate &&
+    order.mealType === slot.mealType &&
+    ATTENDANCE_SYNCED_STATUSES.includes(order.status)
+      ? { ...order, dinersCount: slot.diningCount }
+      : order,
+  );
+  return {
+    attendanceByFamily: {
+      ...state.attendanceByFamily,
+      [familyId]: { ...(state.attendanceByFamily[familyId] ?? {}), [key]: slot },
+    },
+    ordersByFamily: { ...state.ordersByFamily, [familyId]: orders },
+  };
 }
 
 /**
@@ -2237,8 +2377,11 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     set({
       cartMealDate: mealDate,
       cartMealType: mealType,
+      // v1.8：人数优先取本餐「回家吃饭人数」；出勤还没拉到时才退回旧逻辑
       cartDinersCount:
-        order?.dinersCount ?? (selectActiveMembers(state).length || null),
+        selectSlotAttendance(state, mealDate, mealType)?.diningCount ??
+        order?.dinersCount ??
+        (selectActiveMembers(state).length || null),
       // 开饭时间一律按新餐次的订单回填：新餐次没有预设就置空。
       // 不把旧餐次手动选的时间（早餐 08:00）带到晚饭里，胶囊本就按餐次分时段，
       // 串过去会出现「选中的值不在选项里」的尴尬。
@@ -2285,7 +2428,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           // 每样菜固定 1 道：份数交给「用餐人数」体现，重复选同一道没有意义
           quantity: 1,
           remark: '',
-          coverUrl: dish.coverUrl,
+          // 菜品缩略图优先：三餐看板与向导里的缩略图都要用同一张，不重复解析
+          coverUrl: dish.thumbUrl ?? dish.coverUrl ?? null,
+          remarkTags: [],
         },
       ],
     }));
@@ -2323,6 +2468,27 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   setCartRemark(dishId, remark) {
     set((state) => ({
       cart: state.cart.map((line) => (line.dishId === dishId ? { ...line, remark } : line)),
+    }));
+  },
+
+  toggleCartRemarkTag(dishId, tag) {
+    const trimmed = tag.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    set((state) => ({
+      cart: state.cart.map((line) => {
+        if (line.dishId !== dishId) {
+          return line;
+        }
+        const tags = line.remarkTags ?? [];
+        return {
+          ...line,
+          remarkTags: tags.includes(trimmed)
+            ? tags.filter((item) => item !== trimmed)
+            : [...tags, trimmed].slice(0, 6),
+        };
+      }),
     }));
   },
 
@@ -2433,7 +2599,20 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       return { ok: false, message: '购物车还是空的，先挑两道菜或留个心愿菜' };
     }
 
-    const dinersCount = state.cartDinersCount;
+    // v1.8：食客必须先确认「这顿饭回家吃」才能点菜（与后端 E4011 同一句人话）。
+    // 这里必须用 selectMyAttendanceStatus：它按当前 userId 从 members 反查，
+    // 与三餐看板的 canOrder 完全同一口径（Mock 切家庭成员后 slot.myStatus 是旧的）。
+    if (
+      selectMyRole(state) === DINER_ROLE &&
+      selectMyAttendanceStatus(state, state.cartMealDate, state.cartMealType) !== 'DINING'
+    ) {
+      return { ok: false, message: '请先确认本餐回家吃饭后再点菜' };
+    }
+
+    // v1.8：用餐人数不再由用户填，完全取本餐实时「回家吃饭人数」（大厨默认计入，恒 >= 1）
+    const slotKey = attendanceKey(state.cartMealDate, state.cartMealType);
+    const slotAttendance = state.attendanceByFamily[familyId]?.[slotKey] ?? null;
+    const dinersCount = slotAttendance?.diningCount ?? state.cartDinersCount;
     const expectedServeTime = state.cartExpectedServeTime;
     const tasteTags = state.cartTasteTags;
     const wishes = state.cartWishes;
@@ -2454,7 +2633,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
             dishId: line.dishId,
             // 契约已把 quantity 锁成 1（OrderItemInputSchema max(1)），本地不再传任何累加值
             quantity: 1,
-            remark: line.remark.trim().length > 0 ? line.remark.trim() : null,
+            remark: composeCartRemark(line),
           })),
           wishes: wishes.length > 0 ? wishes : undefined,
         });
@@ -3892,6 +4071,21 @@ export const useAppStore = create<AppStore>()((set, get) => ({
             ...state.chefHandoversByFamily,
             [familyId]: handovers,
           },
+          // v1.8：出勤表跟着工作区一起校正（今天 / 明天两天的三餐）
+          attendanceByFamily: workspace.attendance.length
+            ? {
+                ...state.attendanceByFamily,
+                [familyId]: {
+                  ...(state.attendanceByFamily[familyId] ?? {}),
+                  ...Object.fromEntries(
+                    workspace.attendance.map((slot) => [
+                      attendanceKey(slot.mealDate, slot.mealType),
+                      slot,
+                    ]),
+                  ),
+                },
+              }
+            : state.attendanceByFamily,
           workspaceLoading: false,
         };
       });
@@ -3943,6 +4137,110 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       set({ workspaceLoading: false });
       get().showToast(errorMessage(error, '历史订单没拉下来，稍后再试'), 'warn');
     }
+  },
+
+  async loadMealAttendance(date) {
+    const familyId = get().activeFamilyId;
+    if (!familyId) {
+      return;
+    }
+    if (!realMode()) {
+      set((state) => {
+        const current = state.attendanceByFamily[familyId] ?? {};
+        const merged = buildMockAttendanceDay({
+          members: (state.membersByFamily[familyId] ?? []).length
+            ? state.membersByFamily[familyId] ?? []
+            : createMockMembers(),
+          userId: state.user?.id ?? null,
+          date,
+          previous: current,
+        });
+        return {
+          attendanceByFamily: {
+            ...state.attendanceByFamily,
+            [familyId]: { ...current, ...merged },
+          },
+        };
+      });
+      return;
+    }
+    try {
+      const result = await remote.listMealAttendanceRemote(familyId, date);
+      set((state) => {
+        const current = state.attendanceByFamily[familyId] ?? {};
+        const merged = { ...current };
+        for (const slot of result.slots) {
+          merged[attendanceKey(slot.mealDate, slot.mealType)] = slot;
+        }
+        return {
+          attendanceByFamily: { ...state.attendanceByFamily, [familyId]: merged },
+        };
+      });
+    } catch {
+      // 出勤只是辅助信息：拉不到时页面仍然能看菜单与订单，不弹错打扰
+    }
+  },
+
+  async setMealAttendance(mealDate, mealType, status) {
+    const state = get();
+    const familyId = state.activeFamilyId;
+    const user = state.user;
+    if (!familyId || !user) {
+      return { ok: false, message: '请先进入一个家庭' };
+    }
+    // 大厨恒为 DINING：与服务端 setAttendance 一致，传“不回家”时幂等忽略降级，
+    // 返回 ok（“diningCount 跌破 1”这条约束由服务端保证，前端不靠报错去拦）。
+    if (selectMyRole(state) === CHEF_ROLE && status !== 'DINING') {
+      return { ok: true, message: '大厨默认在家吃饭，这一餐的状态没有改变' };
+    }
+    const label = mealSlotLabel(mealDate, mealType);
+
+    if (realMode()) {
+      try {
+        const result = await remote.setMealAttendanceRemote(familyId, {
+          mealDate,
+          mealType,
+          status,
+        });
+        set((current) => withAttendanceSlot(current, familyId, result.slot));
+        return {
+          ok: true,
+          message:
+            status === 'DINING' ? `已确认${label}回家吃饭` : `已标记${label}不回家吃饭`,
+        };
+      } catch (error) {
+        return { ok: false, message: errorMessage(error, '出勤没更新成功，稍后再试') };
+      }
+    }
+
+    const key = attendanceKey(mealDate, mealType);
+    const previous = state.attendanceByFamily[familyId]?.[key] ?? null;
+    const stamp = nowIso();
+    const base =
+      previous ??
+      buildMockAttendanceDay({
+        members: (state.membersByFamily[familyId] ?? []).length
+          ? state.membersByFamily[familyId] ?? []
+          : createMockMembers(),
+        userId: user.id,
+        date: mealDate,
+      })[key];
+    const members: MealAttendanceEntry[] = (base?.members ?? []).map((entry) =>
+      entry.userId === user.id ? { ...entry, status, updatedAt: stamp } : entry,
+    );
+    const slot: MealSlotAttendance = {
+      mealDate,
+      mealType,
+      diningCount: Math.max(1, members.filter((entry) => entry.status === 'DINING').length),
+      myStatus: status,
+      members,
+    };
+    set((current) => withAttendanceSlot(current, familyId, slot));
+    void persistSession(get());
+    return {
+      ok: true,
+      message: status === 'DINING' ? `已确认${label}回家吃饭` : `已标记${label}不回家吃饭`,
+    };
   },
 
   async loadOrderDetail(orderId) {
@@ -4184,6 +4482,25 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         }
         break;
       }
+      case WS_EVENTS.MEAL_ATTENDANCE_UPDATED: {
+        const parsed = WsMealAttendanceUpdatedPayloadSchema.safeParse(payload);
+        if (parsed.success && parsed.data.familyId === familyId) {
+          const p = parsed.data;
+          const label = mealSlotLabel(p.mealDate, p.mealType);
+          // 自己刚点的已经在本地立刻生效，WS 回声不该再夸自己一遍
+          if (p.userId !== get().user?.id) {
+            get().showToast(
+              p.status === 'DINING'
+                ? `${p.userName}确认${label}回家吃饭 · 当前 ${p.diningCount} 人`
+                : `${p.userName}说${label}不回家吃 · 当前 ${p.diningCount} 人`,
+              'info',
+            );
+          }
+          // 事件只带单人状态，人数与名单要准就整日重拉一次
+          void get().loadMealAttendance(p.mealDate);
+        }
+        break;
+      }
       default:
         break;
     }
@@ -4209,7 +4526,9 @@ function makeOrderItem(
     dishName: line.dishName,
     // 一顿里每样菜只能选一次：不信任持久化/旧页面传进来的份数
     quantity: 1,
-    remark: line.remark.trim().length > 0 ? line.remark.trim() : null,
+    remark: composeCartRemark(line),
+    // v1.8：Mock 也把菜品封面带进明细，食客三餐看板直接就能渲染食物图片
+    dishCoverUrl: line.coverUrl ?? null,
     status: 'PENDING',
     rejectReason: null,
     adjustment: null,
@@ -4284,6 +4603,49 @@ export function selectMyRole(state: AppState): MemberRole | null {
  * 当前家庭唯一活跃厨师（成员对象）。
  * 单厨师制下这个选择器就是「今日掌勺」的唯一真相，页面不再自己 filter 角色。
  */
+/**
+ * 本餐出勤 slot（v1.8）。没拉到时返回 null，页面用「未确认」兑底。
+ */
+export function selectSlotAttendance(
+  state: AppState,
+  mealDate: string,
+  mealType: MealType,
+): MealSlotAttendance | null {
+  const familyId = state.activeFamilyId;
+  if (!familyId) {
+    return null;
+  }
+  return state.attendanceByFamily[familyId]?.[attendanceKey(mealDate, mealType)] ?? null;
+}
+
+/** 本餐回家吃饭人数（大厨默认计入，永远 >= 1） */
+export function selectDiningCount(
+  state: AppState,
+  mealDate: string,
+  mealType: MealType,
+): number {
+  return selectSlotAttendance(state, mealDate, mealType)?.diningCount ?? 1;
+}
+
+/**
+ * 我本人对本餐的态。
+ * 不直接读 `slot.myStatus`：Mock 演示模式会切成员身份，而 slot 是切之前生成的，
+ * 以 members 里的当前 userId 为准才不会「切成李慧后仍显示大厨的已确认」。
+ */
+export function selectMyAttendanceStatus(
+  state: AppState,
+  mealDate: string,
+  mealType: MealType,
+): AttendanceDisplayStatus {
+  const slot = selectSlotAttendance(state, mealDate, mealType);
+  if (!slot) {
+    return 'UNCONFIRMED';
+  }
+  const myUserId = state.user?.id ?? null;
+  const mine = slot.members.find((entry) => entry.userId === myUserId);
+  return mine?.status ?? slot.myStatus;
+}
+
 export function selectCurrentChef(state: AppState): FamilyMember | null {
   return selectActiveMembersStable(state).find((member) => member.role === CHEF_ROLE) ?? null;
 }

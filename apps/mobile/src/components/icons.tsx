@@ -104,6 +104,22 @@ export function ReceiptIcon({ color, size = 24, focused }: TabIconProps): ReactE
   );
 }
 
+/** 记录：一只时钟（餐次记录按日期区间查） */
+export function HistoryIcon({ color, size = 24, focused }: TabIconProps): ReactElement {
+  return (
+    <Svg width={size} height={size} viewBox={VIEW_BOX} fill="none">
+      <Circle cx="12" cy="12" r="8.2" stroke={color} strokeWidth={strokeWidth(focused)} />
+      <Path
+        d="M12 7.4v4.9l3.3 1.9"
+        stroke={color}
+        strokeWidth={strokeWidth(focused)}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
 /** 我的：一个人 */
 export function PersonIcon({ color, size = 24, focused }: TabIconProps): ReactElement {
   return (
