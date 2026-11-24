@@ -110,7 +110,9 @@ export default function OrdersScreen() {
                         <View style={styles.itemMain}>
                           <Text style={styles.itemName}>
                             {item.dishName}
-                            <Text style={styles.itemQty}> ×{item.quantity}</Text>
+                            {item.quantity > 1 ? (
+                              <Text style={styles.itemQty}> ×{item.quantity}</Text>
+                            ) : null}
                           </Text>
                           {item.remark ? (
                             <Text style={[typography.caption, styles.itemRemark]}>
@@ -124,7 +126,10 @@ export default function OrdersScreen() {
                           ) : null}
                           {item.status === 'ADJUSTED' ? (
                             <Text style={[typography.caption, styles.adjusted]}>
-                              大厨微调成 ×{item.adjustment?.newQuantity ?? item.quantity}
+                              大厨微调：
+                              {(item.adjustment?.newQuantity ?? item.quantity) > 1
+                                ? `份数改为 ×${item.adjustment?.newQuantity ?? item.quantity}`
+                                : '口味备注更新了'}
                               {item.adjustment?.newRemark ? ` · ${item.adjustment.newRemark}` : ''}
                             </Text>
                           ) : null}
@@ -163,7 +168,7 @@ export default function OrdersScreen() {
 
               {order.status === 'APPROVED' ? (
                 <Text style={[typography.caption, styles.approvedHint]}>
-                  开火啦，今晚等着吃就好。
+                  开火啦，等着开饭就好。
                 </Text>
               ) : null}
 

@@ -60,6 +60,7 @@ export default function OrderDetailScreen() {
   const myRole = useAppStore(selectMyRole);
   const userId = useAppStore((state) => state.user?.id ?? null);
   const fastApproveOrder = useAppStore((state) => state.fastApproveOrder);
+  const cancelOrder = useAppStore((state) => state.cancelOrder);
   const loadOrderDetail = useAppStore((state) => state.loadOrderDetail);
   const updateOrderItem = useAppStore((state) => state.updateOrderItem);
   const withdrawOrderItem = useAppStore((state) => state.withdrawOrderItem);
@@ -134,7 +135,7 @@ export default function OrderDetailScreen() {
     }
     setBusy(true);
     const result = await updateOrderItem(order.id, draft.itemId, {
-      quantity: draft.quantity,
+      // v1.4 一顿里每样菜只能选一次，只提交口味备注，不再提交份数
       remark: draft.remark.trim().length > 0 ? draft.remark.trim() : null,
     });
     setBusy(false);
@@ -177,6 +178,27 @@ export default function OrderDetailScreen() {
     }
   };
 
+  /** 取消这单：不可逆，先问一遍再动手 */
+  const handleCancelOrder = () => {
+    Alert.alert('取消这一单？', '取消后家人都不能再在这餐点菜，想吃得重新开一单。', [
+      { text: '先不取消', style: 'cancel' },
+      {
+        text: '取消这单',
+        style: 'destructive',
+        onPress: async () => {
+          setBusy(true);
+          const result = await cancelOrder(order.id);
+          setBusy(false);
+          if (!result.ok) {
+            showToast(result.message, 'warn');
+            return;
+          }
+          showToast('这一单已经取消了', 'info');
+        },
+      },
+    ]);
+  };
+
   return (
     <StackScaffold
       title={mealSlotLabel(order.mealDate, order.mealType)}
@@ -194,8 +216,8 @@ export default function OrderDetailScreen() {
             <Button
               label={
                 pendingItemCount > 0 || pendingWishCount > 0
-                  ? '🔥 全部同意并开火（生成买菜清单）'
-                  : '🔥 直接开火（生成买菜清单）'
+                  ? '🔥 全部同意并开火'
+                  : '🔥 直接开火'
               }
               size="lg"
               fullWidth
@@ -309,7 +331,7 @@ export default function OrderDetailScreen() {
                   <View style={styles.itemMain}>
                     <Text style={styles.itemName}>
                       {item.dishName}
-                      <Text style={styles.itemQty}> ×{item.quantity}</Text>
+                      {item.quantity > 1 ? <Text style={styles.itemQty}> ×{item.quantity}</Text> : null}
                     </Text>
                     {item.remark ? (
                       <Text style={[typography.caption, styles.itemRemark]}>
@@ -323,7 +345,10 @@ export default function OrderDetailScreen() {
                     ) : null}
                     {item.status === 'ADJUSTED' ? (
                       <Text style={[typography.caption, styles.adjusted]}>
-                        大厨微调成 ×{item.adjustment?.newQuantity ?? item.quantity}
+                        大厨微调：
+                        {(item.adjustment?.newQuantity ?? item.quantity) > 1
+                          ? `份数改为 ×${item.adjustment?.newQuantity ?? item.quantity}`
+                          : '口味备注更新了'}
                         {item.adjustment?.newRemark ? ` · ${item.adjustment.newRemark}` : ''}
                       </Text>
                     ) : null}
@@ -334,7 +359,7 @@ export default function OrderDetailScreen() {
                 {isMe && canEdit && item.status === 'PENDING' ? (
                   <View style={styles.itemActions}>
                     <Button
-                      label="改份数 / 备注"
+                      label="改口味备注"
                       variant="secondary"
                       size="sm"
                       onPress={() =>
@@ -383,11 +408,29 @@ export default function OrderDetailScreen() {
         </Text>
       ) : null}
 
+      {/* 大厨的取消入口：卡片内完结，不用再退回厨房看板找按钮 */}
+      {myRole === 'CHEF' &&
+      (order.status === 'OPEN' || order.status === 'LOCKED' || order.status === 'APPROVED') ? (
+        <Card tone="wash" padding={space.md} style={styles.dangerCard}>
+          <Text style={[typography.caption, styles.dangerHint]}>
+            这餐不做了？取消后家人都不能再在这餐点菜，想吃得重新开一单。
+          </Text>
+          <Button
+            label="取消这单"
+            variant="danger"
+            size="md"
+            fullWidth
+            loading={busy}
+            onPress={handleCancelOrder}
+          />
+        </Card>
+      ) : null}
+
       <BottomSheet
         visible={draft !== null}
         onClose={() => setDraft(null)}
         title={draft ? `改「${draft.dishName}」` : '改这道菜'}
-        subtitle="份数和口味备注都能改，大厨还没处理时都来得及"
+        subtitle="一顿里每样菜只能选一次，这里只能改口味备注"
         footer={
           <>
             <Button
@@ -405,34 +448,7 @@ export default function OrderDetailScreen() {
       >
         {draft ? (
           <>
-            <View style={styles.stepperRow}>
-              <Text style={[typography.body, styles.stepperLabel]}>份数</Text>
-              <View style={styles.stepper}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="减少份数"
-                  onPress={() =>
-                    setDraft({ ...draft, quantity: Math.max(1, draft.quantity - 1) })
-                  }
-                  hitSlop={8}
-                  style={styles.stepButton}
-                >
-                  <Text style={styles.stepText}>−</Text>
-                </Pressable>
-                <Text style={styles.stepValue}>{draft.quantity}</Text>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="增加份数"
-                  onPress={() =>
-                    setDraft({ ...draft, quantity: Math.min(20, draft.quantity + 1) })
-                  }
-                  hitSlop={8}
-                  style={styles.stepButton}
-                >
-                  <Text style={styles.stepText}>＋</Text>
-                </Pressable>
-              </View>
-            </View>
+            {/* v1.4：份数步进器已移除（一顿里每样菜只能选一次），食客只能改口味备注 */}
             <Text style={[typography.caption, styles.draftLabel]}>口味备注</Text>
             <TextInput
               value={draft.remark}
@@ -654,5 +670,11 @@ const styles = StyleSheet.create({
     paddingVertical: space.sm,
     minHeight: 64,
     textAlignVertical: 'top',
+  },
+  dangerCard: {
+    gap: space.xs,
+  },
+  dangerHint: {
+    color: colors.cinnabar,
   },
 });

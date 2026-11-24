@@ -4,10 +4,13 @@
  * 布局顺序（首屏就能看到菜品卡片，不用滑动）：
  *   单行「今日掌勺」轻胶囊 → 紧凑餐次双短行 → 本餐家人已点汇总卡 → 分类条 → 菜品网格
  *
- * 三件 v1.2 新增的事：
+ * 三件要紧的事：
  *  1) 「本餐家人已点」汇总卡：人数 / 开饭时间 / 口味标签 / 每道菜谁点的 / 心愿菜，一眼看清；
- *  2) 菜品卡片上的「已有家人点 ×N」防撞徽标：点 `+` 仍可加份，但不会不知道自己撞了菜；
- *  3) 购物车面板里的用餐信息（人数 / 开饭时间 / 口味忌口）+ 临时心愿菜。
+ *  2) 一菜一餐只能选一次（v1.4）：被家人选过的菜标「{点菜人}已选」并置灰不可加，
+ *     已在待选的标 ✓ 可一键移出，提交时不会再碰 E4009；
+ *  3) 购物车面板里的用餐信息（人数 / 开饭时间 / 口味忌口）+ 临时心愿菜，没有份数步进器。
+ *
+ * 页面标题与开饭时间胶囊都跟随早/午/晚餐餐次：早餐不再显示「今晚吃什么」。
  *
  * v1.1 单厨师制仍然生效：数据源是 `selectChefMenu`（只展示当前活跃厨师的菜），
  * 购物车会被裁到当前厨师菜单内——后端 O2 强校验归属，前端不能让人选了又报 E3004。
@@ -28,7 +31,7 @@ import {
   DISH_CATEGORY_LABELS,
   MEAL_TYPES,
   MEAL_TYPE_LABELS,
-  QUICK_SERVE_TIMES,
+  QUICK_SERVE_TIMES_BY_MEAL,
   QUICK_TASTE_TAGS,
   WISH_STATUS_LABELS,
   type DishCategory,
@@ -52,6 +55,7 @@ import {
 } from '../../src/components';
 import {
   addDaysToCalendarDate,
+  mealHeadline,
   mealSlotLabel,
   todayCalendarDate,
 } from '../../src/services/mock-data';
@@ -94,7 +98,7 @@ export default function DinerScreen() {
 
   const setMealSlot = useAppStore((state) => state.setMealSlot);
   const addToCart = useAppStore((state) => state.addToCart);
-  const setCartQuantity = useAppStore((state) => state.setCartQuantity);
+  const removeFromCart = useAppStore((state) => state.removeFromCart);
   const setCartRemark = useAppStore((state) => state.setCartRemark);
   const setCartNote = useAppStore((state) => state.setCartNote);
   const setCartDinersCount = useAppStore((state) => state.setCartDinersCount);
@@ -206,7 +210,9 @@ export default function DinerScreen() {
     return Array.from(buckets.values());
   }, [dishes, existingOrder]);
 
-  /** 菜品卡片防撞徽标：dishId → { 份数, 点菜人 } */
+  /** 菜品卡片防撞徽标：dishId → { 点菜人 }
+   *  v1.4 一顿里每样菜只能被一个人选一次，所以这里只剩「谁点的」，不再有份数含义。
+   */
   const orderedByFamily = useMemo(() => {
     const map = new Map<string, { quantity: number; requesters: string[] }>();
     for (const row of existingDishes) {
@@ -214,6 +220,9 @@ export default function DinerScreen() {
     }
     return map;
   }, [existingDishes]);
+
+  /** 已在本人待选购物车里的菜 */
+  const cartDishIds = useMemo(() => new Set(cart.map((line) => line.dishId)), [cart]);
 
   const categoryCounts = useMemo(() => {
     const counts = { MEAT: 0, VEGETABLE: 0, SOUP: 0 };
@@ -295,7 +304,7 @@ export default function DinerScreen() {
 
   return (
     <TabScaffold
-      title="今晚吃什么"
+      title={mealHeadline(cartMealDate, cartMealType)}
       subtitle={`${mealSlotLabel(cartMealDate, cartMealType)} · ${dishes.length} 道菜`}
       headerRight={
         <View style={styles.headerActions}>
@@ -469,11 +478,13 @@ export default function DinerScreen() {
               key={dish.id}
               dish={dish}
               ordered={orderedByFamily.get(dish.id) ?? null}
+              inCart={cartDishIds.has(dish.id)}
               onPress={() => router.push({ pathname: '/dish/[dishId]', params: { dishId: dish.id } })}
-              onAdd={() => {
-                addToCart(dish, 1);
-                showToast(`「${dish.name}」进购物车了`, 'success');
-              }}
+              onAdd={() => addToCart(dish)}
+              onRemove={() => removeFromCart(dish.id)}
+              onBlocked={(taker) =>
+                showToast(`「${dish.name}」这顿已经被${taker}点过了，换一道吧`, 'warn')
+              }
             />
           ))}
         </View>
@@ -511,25 +522,16 @@ export default function DinerScreen() {
                       <Text style={styles.cartLineName} numberOfLines={1}>
                         {line.dishName}
                       </Text>
-                      <View style={styles.stepper}>
-                        <Pressable
-                          accessibilityLabel={`减少一份 ${line.dishName}`}
-                          onPress={() => setCartQuantity(line.dishId, line.quantity - 1)}
-                          hitSlop={6}
-                          style={styles.stepButton}
-                        >
-                          <Text style={styles.stepText}>−</Text>
-                        </Pressable>
-                        <Text style={styles.stepValue}>{line.quantity}</Text>
-                        <Pressable
-                          accessibilityLabel={`增加一份 ${line.dishName}`}
-                          onPress={() => setCartQuantity(line.dishId, line.quantity + 1)}
-                          hitSlop={6}
-                          style={styles.stepButton}
-                        >
-                          <Text style={styles.stepText}>＋</Text>
-                        </Pressable>
-                      </View>
+                      {/* v1.4：一顿里每样菜只能选一次，份数步进器彻底去掉，只留「移除」 */}
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`将 ${line.dishName} 移出待选`}
+                        onPress={() => removeFromCart(line.dishId)}
+                        hitSlop={6}
+                        style={styles.cartRemove}
+                      >
+                        <Text style={styles.cartRemoveText}>移除</Text>
+                      </Pressable>
                     </View>
                     <TextInput
                       value={line.remark}
@@ -621,7 +623,7 @@ export default function DinerScreen() {
               <View style={styles.metaBlock}>
                 <Text style={styles.metaLabel}>预计开饭</Text>
                 <View style={styles.chipRow}>
-                  {QUICK_SERVE_TIMES.map((time) => {
+                  {QUICK_SERVE_TIMES_BY_MEAL[cartMealType].map((time) => {
                     const active = cartExpectedServeTime === time;
                     return (
                       <Pressable
@@ -800,7 +802,7 @@ function ExistingOrderCard({
   onOpenDetail: () => void;
 }) {
   const wishes = order.wishRequests ?? [];
-  // 「有效菜数」= 去重后的道数（同一道菜多人点算一道），份数在下面的芯片里体现
+  // 「有效菜数」= 去重后的道数；v1.4 起一道菜只会有一位点菜人（E4009）
   const dishCount = dishRows.length;
 
   return (
@@ -829,7 +831,9 @@ function ExistingOrderCard({
           {dishRows.map((row) => (
             <View key={row.dishId} style={styles.dishChip}>
               <Text style={styles.dishChipText} numberOfLines={1}>
-                {row.requesters.join('、')}：{row.dishName}×{row.totalQuantity}
+                {row.requesters.join('、')}：{row.dishName}
+                {/* v1.4 一顿只能选一次，历史数据里偶然还有 >1 的份数，只在那种时候才补 ×N */}
+                {row.totalQuantity > 1 ? `×${row.totalQuantity}` : ''}
               </Text>
             </View>
           ))}
@@ -864,15 +868,24 @@ function ExistingOrderCard({
 function DishCard({
   dish,
   ordered,
+  inCart,
   onPress,
   onAdd,
+  onRemove,
+  onBlocked,
 }: {
   dish: DishSummary;
-  /** 家人已点的份数与点菜人；null = 没人点过 */
+  /** 本餐已被家人选中的点菜人；null = 没人点过 */
   ordered: { quantity: number; requesters: string[] } | null;
+  /** 是否已在本人待选购物车里 */
+  inCart: boolean;
   onPress: () => void;
   onAdd: () => void;
+  onRemove: () => void;
+  onBlocked: (takerName: string) => void;
 }) {
+  const taker = ordered?.requesters[0] ?? '家人';
+  const takenByFamily = ordered !== null;
   return (
     <Card padding={0} style={styles.dishCard} onPress={onPress}>
       <View style={styles.dishCover}>
@@ -884,11 +897,17 @@ function DishCard({
         <Text style={styles.dishName} numberOfLines={1}>
           {dish.name}
         </Text>
-        {/* 防撞菜徽标：家人点过就直接标出来，避免两个人点同一道 */}
-        {ordered ? (
+        {/* v1.4 防撞菜徽标：一顿里每样菜只能选一次，所以只说「谁已选」，不再带 ×N */}
+        {takenByFamily ? (
           <View style={styles.orderedBadge}>
             <Text style={styles.orderedBadgeText} numberOfLines={1}>
-              {ordered.requesters[0] ?? '家人'}已点 ×{ordered.quantity}
+              {taker}已选
+            </Text>
+          </View>
+        ) : inCart ? (
+          <View style={[styles.orderedBadge, styles.cartBadge]}>
+            <Text style={[styles.orderedBadgeText, styles.cartBadgeText]} numberOfLines={1}>
+              已在待选
             </Text>
           </View>
         ) : null}
@@ -900,15 +919,37 @@ function DishCard({
         </View>
         <View style={styles.dishFooter}>
           <TagBadge label={DISH_CATEGORY_LABELS[dish.category]} tone="muted" />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`把 ${dish.name} 加进购物车`}
-            onPress={onAdd}
-            hitSlop={6}
-            style={styles.addButton}
-          >
-            <Text style={styles.addButtonText}>＋</Text>
-          </Pressable>
+          {takenByFamily ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${dish.name} 已被${taker}点过`}
+              onPress={() => onBlocked(taker)}
+              hitSlop={6}
+              style={[styles.addButton, styles.addButtonDone]}
+            >
+              <Text style={[styles.addButtonText, styles.addButtonTextDone]}>已点</Text>
+            </Pressable>
+          ) : inCart ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`从待选移出 ${dish.name}`}
+              onPress={onRemove}
+              hitSlop={6}
+              style={[styles.addButton, styles.addButtonOn]}
+            >
+              <Text style={[styles.addButtonText, styles.addButtonTextOn]}>✓</Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`把 ${dish.name} 加进本餐待选`}
+              onPress={onAdd}
+              hitSlop={6}
+              style={styles.addButton}
+            >
+              <Text style={styles.addButtonText}>＋</Text>
+            </Pressable>
+          )}
         </View>
       </View>
     </Card>
@@ -1190,6 +1231,37 @@ const styles = StyleSheet.create({
     color: colors.onCinnabar,
     fontWeight: '700',
   },
+  // 已在待选：选中态（✓ 可点掉）
+  addButtonOn: {
+    width: 44,
+    borderRadius: 15,
+    backgroundColor: colors.cinnabarWash,
+    borderWidth: hairline,
+    borderColor: colors.cinnabar,
+  },
+  addButtonTextOn: {
+    fontSize: 14,
+    color: colors.cinnabar,
+  },
+  // 已被家人点过：置灰不可加，点了只会轻提示一声
+  addButtonDone: {
+    width: 44,
+    backgroundColor: colors.bgSunken,
+    borderWidth: hairline,
+    borderColor: colors.line,
+  },
+  addButtonTextDone: {
+    fontSize: 12,
+    color: colors.inkMuted,
+    fontWeight: '600',
+  },
+  cartBadge: {
+    backgroundColor: colors.bgSunken,
+    borderColor: colors.line,
+  },
+  cartBadgeText: {
+    color: colors.inkSoft,
+  },
 
   // 浮层
   scrim: {
@@ -1266,6 +1338,21 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     color: colors.ink,
+  },
+  // 购物车行尾的「移除」：比份数步进器干净，也不会诱使人为同一道菜加份
+  cartRemove: {
+    paddingHorizontal: space.sm,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgSunken,
+  },
+  cartRemoveText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.inkSoft,
   },
   stepper: {
     flexDirection: 'row',

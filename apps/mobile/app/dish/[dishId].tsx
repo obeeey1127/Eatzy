@@ -7,7 +7,8 @@
  * 信息优先级按「此刻要不要做这道菜」排：
  *   大图 → 菜名与关键属性 → 上次踩坑（朱砂淡染框）→ 配料（按主/辅/佐分栏）→ 做法笔记
  *   → 教学外链 → 复盘时间线。
- * 底部行动条恒为「加入购物车」：无论谁打开，加购动作都成立。
+ * 底部行动条感知本餐状态：本餐已被家人选过 → 置灰告知；已在待选 → 可一键移出；
+ * 否则才显示「加入本餐待选」（v1.4 一顿里每样菜只能选一次）。
  */
 import { useEffect, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -39,7 +40,8 @@ import {
   TagBadge,
 } from '../../src/components';
 import { resolveImageUrl } from '../../src/services/remote';
-import { selectDishDetail, useAppStore } from '../../src/store/useAppStore';
+import { selectDishDetail, takenDishesInSlot, useAppStore } from '../../src/store/useAppStore';
+import { mealSlotLabel } from '../../src/services/mock-data';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
 const CATEGORY_EMOJI: Record<IngredientCategory, string> = {
@@ -68,8 +70,14 @@ export default function DishDetailScreen() {
   const detail = useAppStore((state) => selectDishDetail(state, dishId));
   const userId = useAppStore((state) => state.user?.id ?? null);
   const addToCart = useAppStore((state) => state.addToCart);
+  const removeFromCart = useAppStore((state) => state.removeFromCart);
   const loadDishDetail = useAppStore((state) => state.loadDishDetail);
   const showToast = useAppStore((state) => state.showToast);
+  const cartMealDate = useAppStore((state) => state.cartMealDate);
+  const cartMealType = useAppStore((state) => state.cartMealType);
+  const activeFamilyId = useAppStore((state) => state.activeFamilyId);
+  const ordersByFamily = useAppStore((state) => state.ordersByFamily);
+  const cart = useAppStore((state) => state.cart);
 
   const [loading, setLoading] = useState(true);
 
@@ -88,6 +96,17 @@ export default function DishDetailScreen() {
 
   // 属主校验取代旧的 isChef：看家人的菜只能只读，自己的菜才能改
   const isOwner = detail !== null && detail.createdBy === userId;
+
+  // v1.4 一菜一餐只能选一人：本餐已有人选过就不能再加，已在待选则变成可移出
+  const slotLabel = mealSlotLabel(cartMealDate, cartMealType);
+  const takenBy = detail
+    ? (takenDishesInSlot(
+        activeFamilyId ? (ordersByFamily[activeFamilyId] ?? []) : [],
+        cartMealDate,
+        cartMealType,
+      ).get(detail.id) ?? null)
+    : null;
+  const inCart = detail !== null && cart.some((line) => line.dishId === detail.id);
 
   if (!detail) {
     return (
@@ -146,15 +165,37 @@ export default function DishDetailScreen() {
       }
       footer={
         <View style={styles.footerRow}>
-          <Button
-            label="加入购物车"
-            size="lg"
-            fullWidth
-            onPress={() => {
-              addToCart(detailToSummary(detail), 1);
-              showToast(`「${detail.name}」进购物车了`, 'success');
-            }}
-          />
+          {takenBy ? (
+            <Button
+              label={`这顿已被 ${takenBy.requesterName} 点过了`}
+              size="lg"
+              fullWidth
+              variant="secondary"
+              disabled
+              onPress={() => undefined}
+            />
+          ) : inCart ? (
+            <Button
+              label="已在待选（点此移出）"
+              size="lg"
+              fullWidth
+              variant="secondary"
+              onPress={() => removeFromCart(detail.id)}
+            />
+          ) : (
+            <Button
+              label="加入本餐待选"
+              size="lg"
+              fullWidth
+              onPress={() => {
+                addToCart(detailToSummary(detail));
+                showToast(`「${detail.name}」已加入${slotLabel}待选`, 'success');
+              }}
+            />
+          )}
+          <Text style={[typography.caption, styles.footerHint]}>
+            一顿饭里每样菜只能选一次，有人选了就换一道。
+          </Text>
         </View>
       }
     >
@@ -477,5 +518,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.xs,
+    flexWrap: 'wrap',
+  },
+  footerHint: {
+    width: '100%',
+    textAlign: 'center',
+    color: colors.inkMuted,
   },
 });

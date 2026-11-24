@@ -582,6 +582,23 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         fail('E4003', '这餐已经锁单或开火了，先解锁再追加');
       }
 
+      // v1.4 O2：一顿饭里每样菜只能选一次。
+      // 两层校验：同一次请求内不能重复提交，也不能与本餐已有（非驳回）明细撞菜。
+      const seenDishIds = new Set<string>();
+      for (const raw of items) {
+        const dishId = (raw as { dishId?: string }).dishId ?? '';
+        if (seenDishIds.has(dishId)) {
+          fail('E4009', '同一顿饭每样菜只能选一次');
+        }
+        seenDishIds.add(dishId);
+        const taken = (existing?.items ?? []).find(
+          (item) => item.dishId === dishId && item.status !== 'REJECTED',
+        );
+        if (taken) {
+          fail('E4009', '这道菜本餐已经有人点过了，换一道试试吧');
+        }
+      }
+
       const stamp = new Date().toISOString();
       const newItems = items.map((raw, index) => {
         const input = raw as { dishId: string; quantity?: number; remark?: string | null };
@@ -594,7 +611,8 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
           requesterName: user.nickname,
           dishId: dish.id,
           dishName: dish.name,
-          quantity: input.quantity ?? 1,
+          // 契约锁死 1 道：前端不再传份数，这里也不再读 input.quantity
+          quantity: 1,
           remark: typeof input.remark === 'string' ? input.remark : null,
           status: 'PENDING' as const,
           rejectReason: null,

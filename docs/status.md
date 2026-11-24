@@ -5,12 +5,12 @@
 
 ## 1. 当前阶段
 
-- **当前状态**：`✅ v1.3 大厨接单开火、智能买菜清单、常亮厨房模式与食客餐后反馈升级（模块 3）全部验收放行`
+- **当前状态**：`✅ v1.4 点餐防重（每餐每菜限选一次）+ 早中晚餐全链路完善 + 厨房看板聚焦减负（去冗余/最近一餐/取消按钮入卡）全部验收放行`
 - **交付成果总览**：
   - **架构与设计文档**：`docs/requirements.md`、`docs/01-architecture.md` ~ `docs/05-single-chef-handover-spec.md`、`docs/phase3-review.md`、`docs/retrospective-mvp.md` ✅
-  - **共享契约（`@eatzy/shared`）**：20+ 组枚举、36 错误码、全部 REST 路由（含 F9~F13 厨师交接、O15 取消订单、O16 大厨回复心愿菜、O17 一键同意并开火）与 Zod Schema（含用餐人数/开饭时间/口味标签、心愿菜、盲盒套餐预设、O12 常备调料切换、O14 食客夸菜与快捷标签）、WebSocket 协议（含 `ORDER_REVIEW_ADDED`，**8/8 单测通过**）✅
-  - **后端服务（`@eatzy/server`）**：16 表 Drizzle Schema + PG16 `0000_init.sql` ~ `0003_kitchen_and_feedback.sql` 增量迁移、单厨师部分唯一索引与原子交接状态机、全员私房菜库属主隔离、用餐信息并集去重合并、纯心愿菜点单与 O16/O17 一键开火、食材智能合并（重开火保留常备覆盖）与食客夸菜反馈（隔离大厨 `myNotes` + `likeCount` 聚合）、实时广播与推送（**17 文件 / 301 单测全绿**）✅
-  - **移动端 App（`@eatzy/mobile` · Expo SDK 58 / RN 0.88.1 / React 19.3）**：严格按真实角色锁定底部 Tab、紧凑点餐首屏与防撞菜、盲盒套餐与心愿菜闭环、大厨一键同意并开火、买菜清单纯文本复制发微信与常备调料双向切换、常亮厨房多路并发倒计时与一键出锅自动推进、食客餐后夸菜/快捷标签反馈闭环、Mock 单机多成员体验（**`tsc` 0 错 + `expo-doctor` 20/20 + Android / iOS / Web 三端真实打包通过**）✅
+  - **共享契约（`@eatzy/shared`）**：20+ 组枚举、37 错误码（含 `E4009` 同餐菜品已选冲突）、全部 REST 路由（含 F9~F13、O15~O17）与 Zod Schema（含同餐每菜限选 1 次约束、早/中/晚餐开饭时间与餐次锚点预设）、WebSocket 协议（**9/9 单测通过**）✅
+  - **后端服务（`@eatzy/server`）**：16 表 Drizzle Schema + PG16 `0000_init.sql` ~ `0004_single_dish_per_meal.sql` 增量迁移（含 `uq_order_active_dish` 部分唯一索引）、单厨师部分唯一索引与原子交接状态机、全员私房菜库属主隔离、同餐每菜限选一次与 `E4009` 并发防撞、早/中/晚餐推送对齐、食材智能合并与食客夸菜反馈（**17 文件 / 313 单测全绿**）✅
+  - **移动端 App（`@eatzy/mobile` · Expo SDK 58 / RN 0.88.1 / React 19.3）**：严格按真实角色锁定底部 Tab、早/中/晚餐动态标题与分餐次开饭时间、同餐每菜限选一次（已选置灰不可再点 + 撞菜自动剔除）、厨房看板去冗余并聚焦离当前时刻最近的一餐、取消这单收进卡片内部、买菜清单复制发微信与常备切换、常亮厨房多路倒计时与食客夸菜反馈（**`tsc` 0 错 + `expo-doctor` 20/20 + Android / iOS / Web 三端真实打包通过**）✅
   - **合规静态页与运维部署**：零外链响应式《隐私政策》《用户协议》（`legal/`）、上架与保活文案（`assets/`）、4GB 腾讯云 + Tailscale + Cloudflare 灰云 8443/443 一键部署套件与 10 项上架前替换清单（`deploy/`）✅
 
 ---
@@ -27,7 +27,8 @@
 | Phase 4 | 多 Agent 协作复盘与经验沉淀 | Antigravity | ✅ 已完成 | [retrospective-mvp.md](./retrospective-mvp.md) |
 | v1.1-角色重构 | 单厨师制 + 双向交接 + 个人私房菜库 + 严格视角隔离 | Antigravity + Claude + Pi | ✅ **已验收放行** | [05-single-chef-handover-spec.md](./05-single-chef-handover-spec.md) + `@eatzy/shared`（`302e8c5`）+ 后端 252 单测（`2ac9a69`）+ 移动端全套 UI 与 Mock 单机体验全绿（`a73d045`、`c383031` 补齐三端门禁） |
 | v1.2-点餐升级 | 模块 2：紧凑点餐首屏 + 家人已点防撞菜 + 几菜一汤盲盒 + 用餐人数/开饭时间/口味标签 + 临时心愿菜 | Antigravity + Claude + Pi | ✅ **已验收放行** | `@eatzy/shared`（`50a839c`，7/7）+ `@eatzy/server`（`391470d`，270/270）+ `@eatzy/mobile`（三端打包全绿） |
-| v1.3-厨房与反馈升级 | 模块 3：一键同意开火（O17）+ 买菜清单复制发微信与常备调料切换 + 常亮厨房多路倒计时与出锅进度 + 食客夸菜反馈 | Antigravity + Claude + Pi | ✅ **已验收放行** | `@eatzy/shared`（`8e05a85`，8/8）+ `@eatzy/server`（301/301）+ `@eatzy/mobile`（`expo-doctor` 20/20 + Android / iOS / Web 三端真实打包全绿） |
+| v1.3-厨房与反馈升级 | 模块 3：一键同意开火（O17）+ 买菜清单复制发微信与常备调料切换 + 常亮厨房多路倒计时与出锅进度 + 食客夸菜反馈 | Antigravity + Claude + Pi | ✅ **已验收放行** | `@eatzy/shared`（`8e05a85`，8/8）+ `@eatzy/server`（`ca7d272`，301/301）+ `@eatzy/mobile`（`fa2329e`，三端打包全绿） |
+| v1.4-防重与厨房聚焦 | 点餐同餐每菜限选一次（E4009）+ 早中晚餐全链路适配 + 厨房聚焦最近一餐去冗余 + 取消按钮入卡 | Antigravity + Claude + Pi | ✅ **已验收放行** | `@eatzy/shared`（`5478806`，9/9）+ `@eatzy/server`（0004 迁移 + 313/313）+ `@eatzy/mobile`（`expo-doctor` 20/20 + Android / iOS / Web 三端打包全绿） |
 | Phase 5 | 腾讯云 4G 实机部署、真机联调与 APK 分发 | 用户 + Antigravity | ⏳ 待启动 | 尚未部署至服务器，待本轮体验优化完成后部署 |
 
 ---
@@ -65,3 +66,5 @@
 | T-014 | Pi（移动端主力 · DeepSeek V4.1 Flash） | v1.2 移动端实现（紧凑首屏/家人已点防撞菜/几菜一汤盲盒/用餐信息与心愿菜闭环） | ✅ 已验收 | 补齐纯心愿单展示、接单锁单开火及 `AnySchema` 类型修复后，`tsc` / `expo-doctor` 20/20 / Android & iOS & Web 三端真实打包全绿；见 [T-014 Pi: v1.2 移动端实现 (紧凑点餐首屏/家人已点防撞菜/几菜一汤盲盒/用餐信息与心愿菜)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A1cd23fa5-b5d4-40c3-8c49-ec0b6216e1cc%3Adelegate-task%3Aeatzy-v12-pi-mobile-ordering-enhancements) |
 | T-015 | Claude（核心攻坚 · DeepSeek V4.1 Flash） | v1.3 后端实现（0003 迁移/O17 一键开火/O12 常备调料切换/O14 食客夸菜与快捷标签） | ✅ 已验收 | `nest build` / `tsc` 0 错，**17 文件 301 单测全绿**；核验 `shoppingListSummary` 统计口径、纯心愿单 CAS 回滚及 `myNotes` 隔离；见 [T-015 Claude: v1.3 后端实现 (0003迁移/O17一键同意开火/O12常备调料切换/O14食客夸菜反馈+单测)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A1cd23fa5-b5d4-40c3-8c49-ec0b6216e1cc%3Adelegate-task%3Aeatzy-v13-claude-backend-kitchen-and-feedback) |
 | T-016 | Pi（移动端主力 · DeepSeek V4.1 Flash） | v1.3 移动端实现（一键开火/清单发微信与常备切换/厨房多路倒计时/食客夸菜反馈） | ✅ 已验收 | Mock 全契约自测与 `tsc` / `expo-doctor` 20/20 / Android & iOS & Web 三端真实打包全绿；指挥官复核对齐 Mock `O12/O17/O14` 边界；见 [T-016 Pi: v1.3 移动端实现 (一键接单开火/买菜清单复制发微信与常备切换/厨房倒计时与出锅进度/食客夸菜反馈)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A1cd23fa5-b5d4-40c3-8c49-ec0b6216e1cc%3Adelegate-task%3Aeatzy-v13-pi-mobile-kitchen-and-feedback) |
+| T-017 | Claude（核心攻坚 · DeepSeek V4.1 Flash） | v1.4 后端实现（0004 同餐单菜部分唯一索引/E4009 防撞菜/早中晚餐推送修复） | ✅ 已验收 | `nest build` / `tsc` 0 错，**17 文件 313 单测全绿**；拆分 `isUniqueSlotConflict` 与 `isUniqueOrderDishConflict` 防止并发撞菜误走槽位回退；见 [T-017 Claude: v1.4 后端实现 (0004同餐菜品唯一约束/E4009防重/早中晚餐文案对齐+单测)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A1b740151-b1d1-4676-ac11-0dbc826f8700%3Adelegate-task%3Aeatzy-v14-claude-backend-single-dish-per-meal) |
+| T-018 | Pi（移动端主力 · DeepSeek V4.1 Flash） | v1.4 移动端实现（同餐每菜限选一次/早中晚餐适配/厨房聚焦最近一餐去冗余/取消按钮入卡） | ✅ 已验收 | 已完成全部 9 处改动及三端门禁（末尾上游队列超时未影响产出）；指挥官交叉复核统一详情页开火按钮文案与 `setCartQuantity` 封顶 1；见 [T-018 Pi: v1.4 移动端实现 (同餐每菜限选一次/早中晚餐适配/厨房聚焦最近一餐去冗余/取消按钮入卡)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A1b740151-b1d1-4676-ac11-0dbc826f8700%3Adelegate-task%3Aeatzy-v14-pi-mobile-meal-ux-and-kitchen-focus) |

@@ -30,6 +30,7 @@ import type {
 } from '@eatzy/shared';
 import {
   BLINDBOX_PRESET_LABELS,
+  MEAL_DEFAULT_ANCHOR_TIMES,
   MEAL_TYPE_LABELS,
   ORDER_STATUS_LABELS,
 } from '@eatzy/shared';
@@ -123,6 +124,44 @@ export function defaultMealSlot(): { mealDate: string; mealType: MealType } {
   const hour = new Date().getHours();
   const mealType: MealType = hour < 10 ? 'BREAKFAST' : hour < 15 ? 'LUNCH' : 'DINNER';
   return { mealDate: todayCalendarDate(), mealType };
+}
+
+/**
+ * 餐次锚点：把「哪天的哪一餐」折算成本地毫秒时间戳。
+ * 优先用订单自己写的开饭时间，缺省回落到该餐次的默认锚点（早 08:00 / 午 12:00 / 晚 18:30）。
+ * 厨房看板靠它挑「离此刻最近的一餐」，不然一屏堆着三餐，大厨根本不知道先动哪锅。
+ */
+export function getOrderAnchorTimestamp(
+  order: Pick<MealOrder, 'mealDate' | 'mealType' | 'expectedServeTime'>,
+): number {
+  const anchor = order.expectedServeTime ?? MEAL_DEFAULT_ANCHOR_TIMES[order.mealType];
+  const [yearPart, monthPart, dayPart] = order.mealDate.split('-');
+  const [hourPart, minutePart] = anchor.split(':');
+  return new Date(
+    Number(yearPart ?? '2026'),
+    Number(monthPart ?? '01') - 1,
+    Number(dayPart ?? '01'),
+    Number(hourPart ?? '12'),
+    Number(minutePart ?? '00'),
+  ).getTime();
+}
+
+/**
+ * 点餐页主标题：不再写死「今晚吃什么」。
+ * 今天用口语「今晚」，明天用「明晚」，早/午统一说「早餐 / 午餐」。
+ */
+export function mealHeadline(mealDate: string, mealType: MealType): string {
+  const today = todayCalendarDate();
+  const tomorrow = addDaysToCalendarDate(today, 1);
+  const mealLabel = MEAL_TYPE_LABELS[mealType];
+  if (mealDate === today) {
+    // 今天用最口语的说法：今晚 / 今天早餐 / 今天午餐
+    return mealType === 'DINNER' ? '今晚吃什么' : `今天${mealLabel}吃什么`;
+  }
+  if (mealDate === tomorrow) {
+    return mealType === 'DINNER' ? '明晚吃什么' : `明天${mealLabel}吃什么`;
+  }
+  return `${mealDate.slice(5).replace('-', '/')} ${mealLabel}吃什么`;
 }
 
 // ---------------------------------------------------------------- 用户与家庭
@@ -683,7 +722,8 @@ export function createMockOrders(): MealOrder[] {
       requesterName: '李慧',
       dishId: DISH_IDS.ribs,
       dishName: '红烧排骨',
-      quantity: 2,
+      // v1.4：一顿饭里每样菜只能选一次（后端 E4009），种子数据也不能出现 quantity: 2
+      quantity: 1,
       remark: '少辣，小宝也吃',
       status: 'PENDING',
       createdAt: iso(23, 17, 20),
@@ -739,54 +779,12 @@ export function createMockOrders(): MealOrder[] {
       orderId: ORDER_APPROVED_ID,
       requesterId: DINER_WIFE_ID,
       requesterName: '李慧',
-      dishId: DISH_IDS.bass,
-      dishName: '清蒸鲈鱼',
-      quantity: 1,
-      remark: '鱼买大一点的',
-      status: 'CONFIRMED',
-      createdAt: iso(21, 9, 16),
-      decidedBy: CHEF_ID,
-      decidedAt: iso(21, 9, 30),
-    }),
-    orderItem({
-      id: '44444444-4444-4444-8444-000000000014',
-      orderId: ORDER_APPROVED_ID,
-      requesterId: DINER_KID_ID,
-      requesterName: '王小宝',
-      dishId: DISH_IDS.cola,
-      dishName: '可乐鸡翅',
-      quantity: 1,
-      remark: null,
-      status: 'CONFIRMED',
-      createdAt: iso(21, 9, 18),
-      decidedBy: CHEF_ID,
-      decidedAt: iso(21, 9, 30),
-    }),
-    orderItem({
-      id: '44444444-4444-4444-8444-000000000015',
-      orderId: ORDER_APPROVED_ID,
-      requesterId: DINER_WIFE_ID,
-      requesterName: '李慧',
       dishId: DISH_IDS.cola,
       dishName: '可乐鸡翅',
       quantity: 1,
       remark: '收汁多一点',
       status: 'CONFIRMED',
       createdAt: iso(21, 9, 19),
-      decidedBy: CHEF_ID,
-      decidedAt: iso(21, 9, 30),
-    }),
-    orderItem({
-      id: '44444444-4444-4444-8444-000000000016',
-      orderId: ORDER_APPROVED_ID,
-      requesterId: DINER_KID_ID,
-      requesterName: '王小宝',
-      dishId: DISH_IDS.ribs,
-      dishName: '红烧排骨',
-      quantity: 1,
-      remark: null,
-      status: 'CONFIRMED',
-      createdAt: iso(21, 9, 20),
       decidedBy: CHEF_ID,
       decidedAt: iso(21, 9, 30),
     }),
@@ -807,7 +805,7 @@ export function createMockOrders(): MealOrder[] {
       dishId: DISH_IDS.ribs,
       dishName: '红烧排骨',
       quantity: 1,
-      remark: null,
+      remark: '多留点汤汁拌饭',
       status: 'CONFIRMED',
       createdAt: iso(22, 9, 12),
       decidedBy: CHEF_ID,
@@ -815,20 +813,6 @@ export function createMockOrders(): MealOrder[] {
     }),
     orderItem({
       id: '44444444-4444-4444-8444-000000000022',
-      orderId: ORDER_COMPLETED_ID,
-      requesterId: DINER_KID_ID,
-      requesterName: '王小宝',
-      dishId: DISH_IDS.ribs,
-      dishName: '红烧排骨',
-      quantity: 1,
-      remark: '多留点汤汁拌饭',
-      status: 'CONFIRMED',
-      createdAt: iso(22, 9, 15),
-      decidedBy: CHEF_ID,
-      decidedAt: iso(22, 9, 20),
-    }),
-    orderItem({
-      id: '44444444-4444-4444-8444-000000000023',
       orderId: ORDER_COMPLETED_ID,
       requesterId: DINER_WIFE_ID,
       requesterName: '李慧',
@@ -838,6 +822,20 @@ export function createMockOrders(): MealOrder[] {
       remark: null,
       status: 'CONFIRMED',
       createdAt: iso(22, 9, 16),
+      decidedBy: CHEF_ID,
+      decidedAt: iso(22, 9, 20),
+    }),
+    orderItem({
+      id: '44444444-4444-4444-8444-000000000023',
+      orderId: ORDER_COMPLETED_ID,
+      requesterId: DINER_KID_ID,
+      requesterName: '王小宝',
+      dishId: DISH_IDS.broccoli,
+      dishName: '蒜蓉西兰花',
+      quantity: 1,
+      remark: '蒜末多放一点',
+      status: 'CONFIRMED',
+      createdAt: iso(22, 9, 18),
       decidedBy: CHEF_ID,
       decidedAt: iso(22, 9, 20),
     }),

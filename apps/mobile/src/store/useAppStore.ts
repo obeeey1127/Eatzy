@@ -84,6 +84,7 @@ import {
   createMockUser,
   defaultMealSlot,
   mealSlotLabel,
+  getOrderAnchorTimestamp,
   todayCalendarDate,
   type BlindboxPlan,
 } from '../services/mock-data';
@@ -250,6 +251,24 @@ interface PersistedSession {
 }
 
 /**
+ * 旧缓存里的购物车可能是 v1.3 的「能加份」版本（quantity 2~20）。
+ * v1.4 一顿只能选一次，恢复时统一压回 1 道并按 dishId 去重，
+ * 否则提交时会被 OrderItemInputSchema 的 max(1) 直接打回。
+ */
+function normalizeCartLines(lines: CartLine[]): CartLine[] {
+  const seen = new Set<string>();
+  const next: CartLine[] = [];
+  for (const line of lines) {
+    if (!line || typeof line.dishId !== 'string' || seen.has(line.dishId)) {
+      continue;
+    }
+    seen.add(line.dishId);
+    next.push({ ...line, quantity: 1 });
+  }
+  return next;
+}
+
+/**
  * 旧版本（v1.0）的缓存里可能残留「本地视角开关」这类已经删掉的字段。
  * 恢复时只拷白名单字段：直接 `{...parsed}` 展开会把旧字段原样带进状态树，
  * 升级安装包后就会出现「类型上没有、运行时却存在」的幽灵字段。
@@ -269,7 +288,7 @@ function sanitizePersisted(parsed: unknown): PersistedSession | null {
     tokens: (raw.tokens ?? null) as TokenPair | null,
     families: asArray<Family>(raw.families),
     activeFamilyId: typeof raw.activeFamilyId === 'string' ? raw.activeFamilyId : null,
-    cart: asArray<CartLine>(raw.cart),
+    cart: normalizeCartLines(asArray<CartLine>(raw.cart)),
     cartMealDate: asString(raw.cartMealDate, todayCalendarDate()),
     cartMealType: (typeof raw.cartMealType === 'string' ? raw.cartMealType : 'DINNER') as MealType,
     cartNote: asString(raw.cartNote, ''),
@@ -390,7 +409,18 @@ export interface AppActions {
 
   // ---------------------------------------------------------------- 购物车
   setMealSlot: (mealDate: string, mealType: MealType) => void;
-  addToCart: (dish: DishSummary, quantity?: number) => void;
+  /**
+   * 加入本餐待选。v1.4 起每样菜在顾饭里只能选一次（后端 E4009），
+   * 所以不再接受份数参数，恒定 quantity = 1。
+   */
+  addToCart: (dish: DishSummary) => void;
+  /** 从待选里移出某道菜（卡片上的 ✓ 与购物车面板的「移除」都走它） */
+  removeFromCart: (dishId: string) => void;
+  /**
+   * 把「本餐已被家人选中」的菜剔出购物车。
+   * 切餐次、收 WS 订单更新后都要跑一遍，避开了「能加进购物车、提交才碰 E4009」。
+   */
+  pruneCartConflicts: () => void;
   setCartQuantity: (dishId: string, quantity: number) => void;
   setCartRemark: (dishId: string, remark: string) => void;
   setCartNote: (note: string) => void;
@@ -622,18 +652,96 @@ function orderMealLabel(order: MealOrder): string {
 }
 
 /**
- * 演示家庭的默认餐次：优先落在有未完结订单的那一餐（种子数据里是今天的晚餐）。
- * 不这样做的话，白天启动会默认落到「午餐」，演示订单在「晚餐」里看不见。
+ * 演示家庭的默认餐次：
+ *  1) 优先「离此刻最近」且还能点菜（OPEN）的餐次——进演示就是能动手点的状态；
+ *  2) 没 OPEN 单就退而取最近的未完结餐次；
+ *  3) 都没有就跟 `defaultMealSlot()` 走。
+ * v1.4 起不再写死晚餐：早上进演示就是早餐，中午就是午餐。
  */
-function demoOrderSlot(): { cartMealDate: string; cartMealType: MealType } {
-  const open = createMockOrders().find(
-    (order) => order.status === 'OPEN' || order.status === 'LOCKED' || order.status === 'APPROVED',
-  );
-  if (open) {
-    return { cartMealDate: open.mealDate, cartMealType: open.mealType };
+function demoOrderSlot(): {
+  cartMealDate: string;
+  cartMealType: MealType;
+  order: MealOrder | null;
+} {
+  const now = Date.now();
+  const byDistance = createMockOrders()
+    .filter(
+      (order) =>
+        order.status === 'OPEN' || order.status === 'LOCKED' || order.status === 'APPROVED',
+    )
+    .sort(
+      (a, b) => Math.abs(getOrderAnchorTimestamp(a) - now) - Math.abs(getOrderAnchorTimestamp(b) - now),
+    );
+  const nearest = byDistance.find((order) => order.status === 'OPEN') ?? byDistance[0];
+  if (nearest) {
+    return {
+      cartMealDate: nearest.mealDate,
+      cartMealType: nearest.mealType,
+      order: nearest,
+    };
   }
   const fallback = defaultMealSlot();
-  return { cartMealDate: fallback.mealDate, cartMealType: fallback.mealType };
+  return { cartMealDate: fallback.mealDate, cartMealType: fallback.mealType, order: null };
+}
+
+/**
+ * 本餐已被家人选中的菜：dishId → 点菜人。
+ * 只算未完结餐次（OPEN / LOCKED / APPROVED）里 status !== 'REJECTED' 的明细：
+ * 驳回的菜大厨明确不做，不该再拦着家人重点；已完结/已取消的单也不拦。
+ * 与后端 O2 的 E4009 完全同源，前端提前拦截只是为了少一次失败往返。
+ */
+export function takenDishesInSlot(
+  orders: MealOrder[],
+  mealDate: string,
+  mealType: MealType,
+): Map<string, { requesterId: string; requesterName: string }> {
+  const taken = new Map<string, { requesterId: string; requesterName: string }>();
+  const order = orders.find(
+    (candidate) =>
+      candidate.mealDate === mealDate &&
+      candidate.mealType === mealType &&
+      (candidate.status === 'OPEN' ||
+        candidate.status === 'LOCKED' ||
+        candidate.status === 'APPROVED'),
+  );
+  if (!order) {
+    return taken;
+  }
+  for (const item of order.items) {
+    if (item.status === 'REJECTED' || taken.has(item.dishId)) {
+      continue;
+    }
+    taken.set(item.dishId, {
+      requesterId: item.requesterId,
+      requesterName: item.requesterName,
+    });
+  }
+  return taken;
+}
+
+/** store 内部用：从给定 state 算出撞菜的购物车行 */
+function conflictedCartLines(
+  state: AppState,
+): { kept: CartLine[]; removed: CartLine[] } {
+  const familyId = state.activeFamilyId;
+  if (!familyId || state.cart.length === 0) {
+    return { kept: state.cart, removed: [] };
+  }
+  const taken = takenDishesInSlot(
+    state.ordersByFamily[familyId] ?? [],
+    state.cartMealDate,
+    state.cartMealType,
+  );
+  const kept: CartLine[] = [];
+  const removed: CartLine[] = [];
+  for (const line of state.cart) {
+    if (taken.has(line.dishId)) {
+      removed.push(line);
+    } else {
+      kept.push(line);
+    }
+  }
+  return { kept, removed };
 }
 
 /** 列表页要「先看到最新」：按餐次日期倒序，同日按更新先后倒序 */
@@ -1030,9 +1138,10 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       };
     }
     const user = createMockUser();
-    // 演示家庭里那张「已填好用餐信息 + 有心愿菜」的订单是今天的晚餐，
-    // 餐次跟着它走，用户进来第一眼就能看到 v1.2 的完整效果，而不是空购物车。
-    const demoSlot = demoOrderSlot();
+    // 餐次不再写死晚餐：选离此刻最近的那一顿未完结餐次，用餐元数据也直接跟着那张单走，
+    // 这样早上进演示看到的是早餐、中午是午餐，不会出现「进来先看一顿晚饭」的错位。
+    const { order: demoOrder, cartMealDate, cartMealType } = demoOrderSlot();
+    const activeMembers = createMockMembers().filter((member) => member.status === 'active');
     set({
       user,
       tokens: createMockTokens(),
@@ -1041,10 +1150,11 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       authError: null,
       families: [createMockFamily()],
       activeFamilyId: MOCK_FAMILY_ID,
-      ...demoSlot,
-      cartDinersCount: 3,
-      cartExpectedServeTime: '18:30',
-      cartTasteTags: ['少辣', '不要香菜'],
+      cartMealDate,
+      cartMealType,
+      cartDinersCount: demoOrder?.dinersCount ?? (activeMembers.length || null),
+      cartExpectedServeTime: demoOrder?.expectedServeTime ?? null,
+      cartTasteTags: demoOrder?.tasteTags ?? [],
     });
     await persistSession(get());
     get().showToast('已进入演示家庭「王家小馆」', 'success');
@@ -1880,40 +1990,75 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       cartMealType: mealType,
       cartDinersCount:
         order?.dinersCount ?? (selectActiveMembers(state).length || null),
+      // 开饭时间一律按新餐次的订单回填：新餐次没有预设就置空。
+      // 不把旧餐次手动选的时间（早餐 08:00）带到晚饭里，胶囊本就按餐次分时段，
+      // 串过去会出现「选中的值不在选项里」的尴尬。
       cartExpectedServeTime: order?.expectedServeTime ?? null,
       cartTasteTags: order?.tasteTags ?? [],
     });
+    // 切过去的那一餐如果已经有人点过购物车里的菜，先剔掉，别等提交才碰 E4009
+    get().pruneCartConflicts();
   },
 
-  addToCart(dish, quantity = 1) {
+  addToCart(dish) {
+    const state = get();
+    const familyId = state.activeFamilyId;
+    const taken = takenDishesInSlot(
+      familyId ? (state.ordersByFamily[familyId] ?? []) : [],
+      state.cartMealDate,
+      state.cartMealType,
+    );
+    const taker = taken.get(dish.id);
+    if (taker) {
+      // v1.4：一份菜一顿只能选一次（后端 E4009），提交前就把人拦下来，不让它进购物车
+      get().showToast(
+        taker.requesterId === state.user?.id
+          ? `「${dish.name}」这顿你已经点过了，换一道吧`
+          : `「${dish.name}」这顿已经被${taker.requesterName}点过了，换一道吧`,
+        'warn',
+      );
+      return;
+    }
+    if (state.cart.some((line) => line.dishId === dish.id)) {
+      get().showToast(`「${dish.name}」已经在待选里了，点右下角 ✓ 可以移出`, 'info');
+      return;
+    }
     if (dish.status === 'WANT_TO_TRY') {
       // 心愿单也能点：大厨正好借这次试菜
       get().showToast(`「${dish.name}」还是心愿单，大厨可能要现学一次`, 'warn');
     }
-    set((state) => {
-      const existing = state.cart.find((line) => line.dishId === dish.id);
-      if (existing) {
-        return {
-          cart: state.cart.map((line) =>
-            line.dishId === dish.id
-              ? { ...line, quantity: Math.min(20, line.quantity + quantity) }
-              : line,
-          ),
-        };
-      }
-      return {
-        cart: [
-          ...state.cart,
-          {
-            dishId: dish.id,
-            dishName: dish.name,
-            quantity: Math.min(20, quantity),
-            remark: '',
-            coverUrl: dish.coverUrl,
-          },
-        ],
-      };
-    });
+    set((current) => ({
+      cart: [
+        ...current.cart,
+        {
+          dishId: dish.id,
+          dishName: dish.name,
+          // 每样菜固定 1 道：份数交给「用餐人数」体现，重复选同一道没有意义
+          quantity: 1,
+          remark: '',
+          coverUrl: dish.coverUrl,
+        },
+      ],
+    }));
+  },
+
+  removeFromCart(dishId) {
+    const line = get().cart.find((row) => row.dishId === dishId);
+    if (!line) {
+      return;
+    }
+    set((state) => ({ cart: state.cart.filter((row) => row.dishId !== dishId) }));
+    get().showToast(`「${line.dishName}」已移出待选`, 'info');
+  },
+
+  pruneCartConflicts() {
+    const { kept, removed } = conflictedCartLines(get());
+    if (removed.length === 0) {
+      return;
+    }
+    set({ cart: kept });
+    const names = removed.map((line) => `「${line.dishName}」`).join('、');
+    get().showToast(`${names}这一餐已经有家人点过了，已从待选里移出`, 'warn');
   },
 
   setCartQuantity(dishId, quantity) {
@@ -1922,9 +2067,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       return;
     }
     set((state) => ({
-      cart: state.cart.map((line) =>
-        line.dishId === dishId ? { ...line, quantity: Math.min(20, quantity) } : line,
-      ),
+      cart: state.cart.map((line) => (line.dishId === dishId ? { ...line, quantity: 1 } : line)),
     }));
   },
 
@@ -1993,20 +2136,38 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     const state = get();
     // 只能加当前厨师菜单里的菜：盲盒 UI 已经从 selectChefMenu 摇，这里再兜一层
     const dishes = selectChefMenu(state);
+    // v1.4：本餐已经有人点过的菜不能再摇进来（后端 E4009），先把它们排除掉
+    const familyId = state.activeFamilyId;
+    const taken = takenDishesInSlot(
+      familyId ? (state.ordersByFamily[familyId] ?? []) : [],
+      state.cartMealDate,
+      state.cartMealType,
+    );
     let added = 0;
+    let skipped = 0;
     for (const dishId of plan.dishIds) {
       const dish = dishes.find((candidate) => candidate.id === dishId);
       if (!dish) {
         continue;
       }
-      get().addToCart(dish, 1);
+      if (taken.has(dish.id) || get().cart.some((line) => line.dishId === dish.id)) {
+        skipped += 1;
+        continue;
+      }
+      get().addToCart(dish);
       added += 1;
     }
     if (added === 0) {
-      get().showToast('拿手菜太少了，盲盒不够摇 🎲', 'warn');
+      get().showToast(
+        skipped > 0 ? '摇出来的都被家人点过了，再摇一次 🎲' : '拿手菜太少了，盲盒不够摇 🎲',
+        'warn',
+      );
       return;
     }
-    get().showToast(`摇出 ${added} 道，可以再摇一次`, 'success');
+    get().showToast(
+      skipped > 0 ? `摇出 ${added} 道（${skipped} 道已被家人点过），可以再摇一次` : `摇出 ${added} 道，可以再摇一次`,
+      'success',
+    );
   },
 
   // ---------------------------------------------------------------- 点单
@@ -2040,7 +2201,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           tasteTags,
           items: state.cart.map((line) => ({
             dishId: line.dishId,
-            quantity: line.quantity,
+            // 契约已把 quantity 锁成 1（OrderItemInputSchema max(1)），本地不再传任何累加值
+            quantity: 1,
             remark: line.remark.trim().length > 0 ? line.remark.trim() : null,
           })),
           wishes: wishes.length > 0 ? wishes : undefined,
@@ -2085,23 +2247,21 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       if (existing.status === 'LOCKED') {
         return { ok: false, message: '这餐大厨已经锁单在备菜了，下一餐再点吧' };
       }
+      // v1.4 一菜一餐只能选一次：与后端 O2 严格对齐，撞菜直接回 E4009 文案，
+      // 不再把两个人点的同一道菜默默合并成 quantity: 2。
+      const alreadyTaken = state.cart.find((line) =>
+        existing.items.some(
+          (item) => item.dishId === line.dishId && item.status !== 'REJECTED',
+        ),
+      );
+      if (alreadyTaken) {
+        return {
+          ok: false,
+          message: `「${alreadyTaken.dishName}」这道菜本餐已经有人点过了，换一道试试吧`,
+        };
+      }
       const nextItems: OrderItem[] = [...existing.items];
       for (const line of state.cart) {
-        const sameRequesterDish = nextItems.find(
-          (item) => item.requesterId === user.id && item.dishId === line.dishId,
-        );
-        if (sameRequesterDish) {
-          const index = nextItems.findIndex((item) => item.id === sameRequesterDish.id);
-          if (index >= 0) {
-            nextItems[index] = {
-              ...sameRequesterDish,
-              quantity: Math.min(20, sameRequesterDish.quantity + line.quantity),
-              remark: line.remark.trim().length > 0 ? line.remark : sameRequesterDish.remark,
-              updatedAt: stamp,
-            };
-          }
-          continue;
-        }
         nextItems.push(makeOrderItem(familyId, existing.id, user, line, stamp));
       }
 
@@ -3402,6 +3562,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           workspaceLoading: false,
         };
       });
+      // 拉完最新订单后必须再校一次购物车：家人在这段时间里可能已经把我们待选的菜提交了。
+      // 所有 WS 事件最终都走这里，所以这一行同时覆盖了 ORDER_SUBMITTED 的撞菜剔除。
+      get().pruneCartConflicts();
     } catch (error) {
       set({ workspaceLoading: false });
       get().showToast(errorMessage(error, '数据没拉下来，下拉再试一次'), 'warn');
@@ -3663,7 +3826,8 @@ function makeOrderItem(
     requesterName: user.nickname,
     dishId: line.dishId,
     dishName: line.dishName,
-    quantity: line.quantity,
+    // 一顿里每样菜只能选一次：不信任持久化/旧页面传进来的份数
+    quantity: 1,
     remark: line.remark.trim().length > 0 ? line.remark.trim() : null,
     status: 'PENDING',
     rejectReason: null,

@@ -156,7 +156,9 @@ export default function OrderResultScreen() {
             <View key={item.id} style={styles.adjustRow}>
               <Text style={styles.adjustDish}>{item.dishName}</Text>
               <Text style={[typography.caption, styles.adjustDetail]}>
-                改成 ×{item.adjustment?.newQuantity ?? item.quantity}
+                {(item.adjustment?.newQuantity ?? item.quantity) > 1
+                  ? `份数改为 ×${item.adjustment?.newQuantity ?? item.quantity}`
+                  : '口味备注更新了'}
                 {item.adjustment?.newRemark ? ` · ${item.adjustment.newRemark}` : ''}
               </Text>
             </View>
