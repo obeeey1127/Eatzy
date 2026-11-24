@@ -5,6 +5,7 @@ import {
   MealTypeSchema,
   OrderItemActionSchema,
   OrderStatusSchema,
+  ReviewRatingSchema,
   ReviewReactionSchema,
   UnitGroupSchema,
   WishStatusSchema,
@@ -69,6 +70,20 @@ export const OrderItemSchema = z.object({
 });
 export type OrderItem = z.infer<typeof OrderItemSchema>;
 
+export const OrderDishReviewSchema = z.object({
+  id: UuidSchema,
+  dishId: UuidSchema,
+  authorId: UuidSchema,
+  authorName: z.string(),
+  rating: ReviewRatingSchema.nullable().optional(),
+  reaction: ReviewReactionSchema.default('NOTE'),
+  quickTags: z.array(z.string().trim().min(1).max(16)).default([]),
+  content: z.string(),
+  isAutoDefault: z.boolean().default(false),
+  createdAt: IsoDateTimeSchema,
+});
+export type OrderDishReview = z.infer<typeof OrderDishReviewSchema>;
+
 export const MealOrderSchema = z.object({
   id: UuidSchema,
   familyId: UuidSchema,
@@ -92,6 +107,8 @@ export const MealOrderSchema = z.object({
   cancelReason: z.string().nullable().optional(),
   version: z.number().int().nonnegative(),
   items: z.array(OrderItemSchema),
+  /** 本单内已提交的评价（含 15 天自动默认好评），前端直接用于渲染「待评价 / 已评价」 */
+  reviews: z.array(OrderDishReviewSchema).optional().default([]),
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
 });
@@ -100,7 +117,12 @@ export type MealOrder = z.infer<typeof MealOrderSchema>;
 // O1: GET /v1/families/:fid/orders
 export const OrderQuerySchema = z.object({
   date: CalendarDateSchema.optional(),
+  fromDate: CalendarDateSchema.optional(),
+  toDate: CalendarDateSchema.optional(),
   mealType: MealTypeSchema.optional(),
+  status: OrderStatusSchema.optional(),
+  /** 是否顺带包含其他日期的未完结单（OPEN/LOCKED/APPROVED），默认 false */
+  includeActive: z.coerce.boolean().optional(),
 });
 export type OrderQuery = z.infer<typeof OrderQuerySchema>;
 
@@ -298,10 +320,16 @@ export const CreateCookingReviewRequestSchema = z
   .object({
     dishId: UuidSchema,
     reaction: ReviewReactionSchema.optional(),
+    /** v1.5 食客餐品三档评价：优(EXCELLENT) / 良(GOOD) / 中(AVERAGE) */
+    rating: ReviewRatingSchema.optional(),
     quickTags: z.array(z.string().trim().min(1).max(16)).max(6).optional(),
     content: z.string().trim().max(2000).optional(),
   })
   .superRefine((val, ctx) => {
+    // 带了三档评价（优/良/中）时可一键提交，文字与标签均可选
+    if (val.rating !== undefined) {
+      return;
+    }
     const reaction = val.reaction ?? 'NOTE';
     const hasContent = (val.content ?? '').length > 0;
     const hasTags = (val.quickTags?.length ?? 0) > 0;

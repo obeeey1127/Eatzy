@@ -44,6 +44,7 @@ export const ERROR_CODES = {
   ORDER_CANCEL_NOT_ALLOWED: 'E4007',
   ORDER_WISH_NOT_FOUND: 'E4008',
   ORDER_DISH_ALREADY_SELECTED: 'E4009',
+  ORDER_ITEM_ALREADY_RATED: 'E4010',
 
   // 文件/推送 E500x
   UPLOAD_FILE_TOO_LARGE: 'E5001',
@@ -86,7 +87,7 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   E3003: '只能修改自己菜库里的菜',
   E3004: '这道菜不在当前大厨的菜单里，刷新后重选',
 
-  E4001: '该餐次订单已完结，不可重复创建',
+  E4001: '该餐次已结束，不可再创建或加菜',
   E4002: '该菜品已被其他大厨处理',
   E4003: '该餐次已锁定审批，暂不可修改点单',
   E4004: '订单状态已被他人变更，请刷新查看最新状态',
@@ -95,6 +96,7 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   E4007: '当前状态的订单不能取消',
   E4008: '这条心愿菜不存在或已被移除',
   E4009: '这道菜本餐已经有人点过了，换一道试试吧',
+  E4010: '这道菜你已经评价过了',
 
   E5001: '图片超过 5MB 大小限制',
   E5002: '不支持的图片格式',
@@ -140,6 +142,7 @@ export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
   E4007: 409,
   E4008: 404,
   E4009: 409,
+  E4010: 409,
 
   E5001: 413,
   E5002: 415,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   API_ROUTES,
+  AUTO_REVIEW_DAYS,
   BLINDBOX_PRESET_LABELS,
   CancelOrderRequestSchema,
   ChefHandoverRequestSchema,
@@ -15,13 +16,17 @@ import {
   FastApproveOrderRequestSchema,
   JoinFamilyRequestSchema,
   KITCHEN_TIMER_PRESET_MINUTES,
+  MEAL_CUTOFF_TIMES,
   MEAL_DEFAULT_ANCHOR_TIMES,
   MEAL_TYPES,
   OrderItemDecisionRequestSchema,
   OrderItemInputSchema,
+  OrderQuerySchema,
   QUICK_FEEDBACK_TAGS,
   QUICK_SERVE_TIMES_BY_MEAL,
   QUICK_TASTE_TAGS,
+  REVIEW_RATING_LABELS,
+  REVIEW_RATINGS,
   RegisterRequestSchema,
   ReplyOrderWishRequestSchema,
   ToggleShoppingItemRequestSchema,
@@ -29,6 +34,7 @@ import {
   WS_EVENTS,
   WsChefHandoverChangedPayloadSchema,
   WsOrderCancelledPayloadSchema,
+  WsOrderCompletedPayloadSchema,
   WsOrderReviewAddedPayloadSchema,
   WsOrderSubmittedPayloadSchema,
   WsOrderWishRepliedPayloadSchema,
@@ -37,7 +43,7 @@ import {
 describe('@eatzy/shared contracts', () => {
   it('defines matching messages and HTTP statuses for every error code', () => {
     const codes = Object.values(ERROR_CODES);
-    expect(codes.length).toBe(37);
+    expect(codes.length).toBe(38);
     for (const code of codes) {
       expect(ERROR_MESSAGES[code]).toBeTruthy();
       expect(ERROR_HTTP_STATUS[code]).toBeGreaterThanOrEqual(400);
@@ -332,5 +338,42 @@ describe('@eatzy/shared contracts', () => {
       expect(QUICK_SERVE_TIMES_BY_MEAL[mealType].length).toBeGreaterThanOrEqual(4);
       expect(MEAL_DEFAULT_ANCHOR_TIMES[mealType]).toMatch(/^([01]\d|2[0-3]):[0-5]\d$/);
     }
+  });
+
+  it('validates v1.5 3-tier dish ratings, date-range order queries, meal cutoffs, and completion WS', () => {
+    expect(ERROR_CODES.ORDER_ITEM_ALREADY_RATED).toBe('E4010');
+    expect(ERROR_HTTP_STATUS.E4010).toBe(409);
+    expect(AUTO_REVIEW_DAYS).toBe(15);
+    expect(REVIEW_RATINGS).toEqual(['EXCELLENT', 'GOOD', 'AVERAGE']);
+    for (const rating of REVIEW_RATINGS) {
+      expect(REVIEW_RATING_LABELS[rating]).toBeTruthy();
+    }
+    for (const mealType of MEAL_TYPES) {
+      expect(MEAL_CUTOFF_TIMES[mealType]).toMatch(/^([01]\d|2[0-3]):[0-5]\d$/);
+    }
+
+    const ratedOnly = CreateCookingReviewRequestSchema.parse({
+      dishId: '11111111-1111-4111-8111-111111111111',
+      rating: 'GOOD',
+    });
+    expect(ratedOnly.rating).toBe('GOOD');
+
+    const query = OrderQuerySchema.parse({
+      fromDate: '2026-11-18',
+      toDate: '2026-11-24',
+      includeActive: 'true',
+    });
+    expect(query.fromDate).toBe('2026-11-18');
+    expect(query.includeActive).toBe(true);
+
+    const wsCompleted = WsOrderCompletedPayloadSchema.parse({
+      familyId: '11111111-1111-4111-8111-111111111111',
+      orderId: '22222222-2222-4222-8222-222222222222',
+      mealDate: '2026-11-24',
+      mealType: 'DINNER',
+      chefName: '王建国',
+      dishCount: 3,
+    });
+    expect(wsCompleted.dishCount).toBe(3);
   });
 });

@@ -7,6 +7,7 @@ import {
   ExternalLinkPlatformSchema,
   IngredientCategorySchema,
   MemberRoleSchema,
+  ReviewRatingSchema,
   ReviewReactionSchema,
   UnitGroupSchema,
 } from '../enums';
@@ -51,11 +52,20 @@ export const CookingReviewItemSchema = z.object({
   authorName: z.string(),
   authorRole: MemberRoleSchema.optional(),
   reaction: ReviewReactionSchema.default('NOTE'),
+  rating: ReviewRatingSchema.nullable().optional(),
+  isAutoDefault: z.boolean().optional(),
   quickTags: z.array(z.string().trim().min(1).max(16)).default([]),
   content: z.string().min(1).max(2000),
   createdAt: IsoDateTimeSchema,
 });
 export type CookingReviewItem = z.infer<typeof CookingReviewItemSchema>;
+
+export const DishRatingSummarySchema = z.object({
+  EXCELLENT: z.number().int().nonnegative(),
+  GOOD: z.number().int().nonnegative(),
+  AVERAGE: z.number().int().nonnegative(),
+});
+export type DishRatingSummary = z.infer<typeof DishRatingSummarySchema>;
 
 export const DishSummarySchema = z.object({
   id: UuidSchema,
@@ -71,6 +81,7 @@ export const DishSummarySchema = z.object({
   sourceType: DishSourceTypeSchema,
   successCookCount: z.number().int().nonnegative(),
   likeCount: z.number().int().nonnegative().optional(),
+  ratingSummary: DishRatingSummarySchema.optional(),
   createdBy: UuidSchema,
   ownerNickname: z.string().nullable().optional(),
   createdAt: IsoDateTimeSchema,

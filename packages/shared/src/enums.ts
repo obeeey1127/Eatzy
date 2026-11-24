@@ -122,6 +122,14 @@ export const REVIEW_REACTIONS = ['LIKE', 'NOTE'] as const;
 export const ReviewReactionSchema = z.enum(REVIEW_REACTIONS);
 export type ReviewReaction = z.infer<typeof ReviewReactionSchema>;
 
+/** 食客餐品评价等级（电商式三档：优 / 良 / 中） */
+export const REVIEW_RATINGS = ['EXCELLENT', 'GOOD', 'AVERAGE'] as const;
+export const ReviewRatingSchema = z.enum(REVIEW_RATINGS);
+export type ReviewRating = z.infer<typeof ReviewRatingSchema>;
+
+/** 订单完结后未评价自动默认好评的天数 */
+export const AUTO_REVIEW_DAYS = 15;
+
 export const QUICK_FEEDBACK_TAGS = [
   '超下饭',
   '咸淡刚好',
@@ -169,6 +177,13 @@ export const MEAL_DEFAULT_ANCHOR_TIMES: Record<MealType, string> = {
   DINNER: '18:30',
 } as const;
 
+/** 各餐次当天截止时刻（HH:mm，超过该时刻视为本餐已结束，不可再新建或加菜） */
+export const MEAL_CUTOFF_TIMES: Record<MealType, string> = {
+  BREAKFAST: '10:30',
+  LUNCH: '14:30',
+  DINNER: '21:30',
+} as const;
+
 export const HANDOVER_DIRECTIONS = ['CHEF_INVITE', 'DINER_APPLY'] as const;
 export const HandoverDirectionSchema = z.enum(HANDOVER_DIRECTIONS);
 export type HandoverDirection = z.infer<typeof HandoverDirectionSchema>;
@@ -199,7 +214,7 @@ export const DISH_CATEGORY_LABELS: Record<DishCategory, string> = {
 
 export const DISH_STATUS_LABELS: Record<DishStatus, string> = {
   CAN_COOK: '拿手菜',
-  WANT_TO_TRY: '心愿单',
+  WANT_TO_TRY: '待解锁',
 };
 
 export const MEAL_TYPE_LABELS: Record<MealType, string> = {
@@ -272,4 +287,10 @@ export const WISH_STATUS_LABELS: Record<WishStatus, string> = {
 export const REVIEW_REACTION_LABELS: Record<ReviewReaction, string> = {
   LIKE: '好吃再做',
   NOTE: '口味反馈',
+};
+
+export const REVIEW_RATING_LABELS: Record<ReviewRating, string> = {
+  EXCELLENT: '优 · 超赞',
+  GOOD: '良 · 不错',
+  AVERAGE: '中 · 一般',
 };

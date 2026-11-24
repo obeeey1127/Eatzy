@@ -4,6 +4,7 @@ import {
   HandoverStatusSchema,
   ItemStatusSchema,
   MealTypeSchema,
+  ReviewRatingSchema,
   ReviewReactionSchema,
 } from '../enums';
 import { CalendarDateSchema, UuidSchema } from './auth';
@@ -69,6 +70,10 @@ export const WsOrderApprovedPayloadSchema = z.object({
 export const WsOrderCompletedPayloadSchema = z.object({
   familyId: UuidSchema,
   orderId: UuidSchema,
+  mealDate: CalendarDateSchema.optional(),
+  mealType: MealTypeSchema.optional(),
+  chefName: z.string().optional(),
+  dishCount: z.number().int().nonnegative().optional(),
 });
 
 export const WsShoppingItemBoughtPayloadSchema = z.object({
@@ -129,6 +134,7 @@ export const WsOrderReviewAddedPayloadSchema = z.object({
   dishName: z.string(),
   authorName: z.string(),
   reaction: ReviewReactionSchema,
+  rating: ReviewRatingSchema.nullable().optional(),
 });
 
 export type WsOrderSubmittedPayload = z.infer<typeof WsOrderSubmittedPayloadSchema>;
