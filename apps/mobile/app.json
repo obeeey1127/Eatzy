@@ -6,12 +6,7 @@
     "version": "0.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
-    "icon": "./assets/brand-logo.jpeg",
-    "splash": {
-      "image": "./assets/brand-logo.jpeg",
-      "resizeMode": "contain",
-      "backgroundColor": "#F6F0E2"
-    },
+    "icon": "./assets/brand-logo.png",
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.eatzy.app",
@@ -25,7 +20,7 @@
     "android": {
       "package": "com.eatzy.app",
       "adaptiveIcon": {
-        "foregroundImage": "./assets/brand-logo.jpeg",
+        "foregroundImage": "./assets/brand-logo.png",
         "backgroundColor": "#F6F0E2"
       },
       "permissions": [
@@ -35,6 +30,14 @@
     },
     "plugins": [
       "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/brand-logo.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#F6F0E2"
+        }
+      ],
       "expo-apple-authentication",
       "expo-secure-store",
       [
