@@ -837,10 +837,17 @@ export function createInMemoryRepositories(
       if (limit !== undefined) rows = rows.slice(0, limit);
       return rows.map((review) => {
         const user = state.users.find((u) => u.id === review.authorId);
+        const member = state.familyMembers.find(
+          (m) =>
+            m.familyId === familyId &&
+            m.userId === review.authorId &&
+            m.status === 'active',
+        );
         return {
           review: clone(review),
           authorName:
             user && user.status === 'active' ? user.nickname : '已注销用户',
+          ...(member ? { authorRole: member.role } : {}),
         };
       });
     },
@@ -851,11 +858,29 @@ export function createInMemoryRepositories(
         dishId: input.dishId,
         orderId: input.orderId,
         authorId: input.authorId,
+        reaction: input.reaction ?? 'NOTE',
+        quickTags: [...(input.quickTags ?? [])],
         content: input.content,
         createdAt: now(),
       };
       state.cookingReviews.push(row);
       return clone(row);
+    },
+    async countLikesByDishIds(familyId, dishIds) {
+      const result = new Map<string, number>();
+      if (dishIds.length === 0) return result;
+      const wanted = new Set(dishIds);
+      for (const review of state.cookingReviews) {
+        if (
+          review.familyId !== familyId ||
+          review.reaction !== 'LIKE' ||
+          !wanted.has(review.dishId)
+        ) {
+          continue;
+        }
+        result.set(review.dishId, (result.get(review.dishId) ?? 0) + 1);
+      }
+      return result;
     },
   };
 
@@ -1109,6 +1134,23 @@ export function createInMemoryRepositories(
           (i.status === 'CONFIRMED' || i.status === 'ADJUSTED'),
       ).length;
     },
+    async confirmAllPending(input) {
+      let n = 0;
+      for (const row of state.orderItems) {
+        if (
+          row.familyId === input.familyId &&
+          row.orderId === input.orderId &&
+          row.status === 'PENDING'
+        ) {
+          row.status = 'CONFIRMED';
+          row.decidedBy = input.decidedBy;
+          row.decidedAt = input.decidedAt;
+          row.updatedAt = now();
+          n += 1;
+        }
+      }
+      return n;
+    },
   };
 
   const shoppingList: ShoppingListRepository = {
@@ -1156,12 +1198,18 @@ export function createInMemoryRepositories(
       return created.map(clone);
     },
     async setBought(familyId, orderId, itemId, isBought) {
+      return shoppingList.updateItem(familyId, orderId, itemId, { isBought });
+    },
+    async updateItem(familyId, orderId, itemId, patch) {
       const row = state.shoppingListItems.find(
         (i) =>
           i.familyId === familyId && i.orderId === orderId && i.id === itemId,
       );
       if (!row) return null;
-      row.isBought = isBought;
+      if (patch.isBought !== undefined) row.isBought = patch.isBought;
+      if (patch.isPantryStaple !== undefined) {
+        row.isPantryStaple = patch.isPantryStaple;
+      }
       row.updatedAt = now();
       return clone(row);
     },

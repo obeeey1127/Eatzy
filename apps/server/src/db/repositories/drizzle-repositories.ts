@@ -204,6 +204,8 @@ function toReviewRecord(
     dishId: row.dishId,
     orderId: row.orderId ?? null,
     authorId: row.authorId,
+    reaction: row.reaction === 'LIKE' ? 'LIKE' : 'NOTE',
+    quickTags: toStringArray(row.quickTags),
     content: row.content,
     createdAt: row.createdAt,
   };
@@ -1261,9 +1263,18 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           review: cookingReviews,
           nickname: users.nickname,
           userStatus: users.status,
+          memberRole: familyMembers.role,
+          memberStatus: familyMembers.status,
         })
         .from(cookingReviews)
         .leftJoin(users, eq(cookingReviews.authorId, users.id))
+        .leftJoin(
+          familyMembers,
+          and(
+            eq(familyMembers.familyId, cookingReviews.familyId),
+            eq(familyMembers.userId, cookingReviews.authorId),
+          ),
+        )
         .where(
           and(
             eq(cookingReviews.familyId, familyId),
@@ -1276,6 +1287,9 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         review: toReviewRecord(r.review),
         authorName:
           r.userStatus === 'active' ? (r.nickname ?? '已注销用户') : '已注销用户',
+        ...(r.memberStatus === 'active' && r.memberRole
+          ? { authorRole: r.memberRole }
+          : {}),
       }));
     },
     async create(input) {
@@ -1286,11 +1300,35 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           dishId: input.dishId,
           orderId: input.orderId,
           authorId: input.authorId,
+          reaction: input.reaction ?? 'NOTE',
+          quickTags: input.quickTags ?? [],
           content: input.content,
         })
         .returning();
       if (!row) throw new Error('cooking_reviews.create 未返回行');
       return toReviewRecord(row);
+    },
+    async countLikesByDishIds(familyId, dishIds) {
+      const result = new Map<string, number>();
+      if (dishIds.length === 0) return result;
+      const rows = await db
+        .select({
+          dishId: cookingReviews.dishId,
+          value: count(),
+        })
+        .from(cookingReviews)
+        .where(
+          and(
+            eq(cookingReviews.familyId, familyId),
+            inArray(cookingReviews.dishId, dishIds),
+            eq(cookingReviews.reaction, 'LIKE'),
+          ),
+        )
+        .groupBy(cookingReviews.dishId);
+      for (const row of rows) {
+        result.set(row.dishId, Number(row.value));
+      }
+      return result;
     },
   };
 
@@ -1569,6 +1607,25 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         );
       return Number(row?.value ?? 0);
     },
+    async confirmAllPending(input) {
+      const rows = await db
+        .update(orderItems)
+        .set({
+          status: 'CONFIRMED',
+          decidedBy: input.decidedBy,
+          decidedAt: input.decidedAt,
+          updatedAt: now(),
+        })
+        .where(
+          and(
+            eq(orderItems.familyId, input.familyId),
+            eq(orderItems.orderId, input.orderId),
+            eq(orderItems.status, 'PENDING'),
+          ),
+        )
+        .returning({ id: orderItems.id });
+      return rows.length;
+    },
   };
 
   const shoppingListRepo: ShoppingListRepository = {
@@ -1628,9 +1685,20 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
       return inserted.map(toShoppingRecord);
     },
     async setBought(familyId, orderId, itemId, isBought) {
+      return shoppingListRepo.updateItem(familyId, orderId, itemId, {
+        isBought,
+      });
+    },
+    async updateItem(familyId, orderId, itemId, patch) {
       const [row] = await db
         .update(shoppingListItems)
-        .set({ isBought, updatedAt: now() })
+        .set({
+          ...(patch.isBought !== undefined ? { isBought: patch.isBought } : {}),
+          ...(patch.isPantryStaple !== undefined
+            ? { isPantryStaple: patch.isPantryStaple }
+            : {}),
+          updatedAt: now(),
+        })
         .where(
           and(
             eq(shoppingListItems.familyId, familyId),

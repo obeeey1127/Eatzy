@@ -381,3 +381,46 @@ describe('DishesService — v1.1 全员私房菜库', () => {
     expect(chefMenu.items.map((i) => i.name)).toEqual(['食客的菜']);
   });
 });
+
+describe('DishesService — v1.3 点赞统计与反馈映射', () => {
+  it('fills likeCount on list/detail and maps reaction/quickTags/authorRole', async () => {
+    const { h, chef, diner, family } = await seed();
+    const dish = await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨', body: baseDish,
+    });
+    // 默认 reaction = NOTE，不计入点赞
+    await h.repos.cookingReviews.create({
+      familyId: family.id, dishId: dish.id, orderId: null,
+      authorId: chef.user.id, content: '火候刚好',
+    });
+    await h.repos.cookingReviews.create({
+      familyId: family.id, dishId: dish.id, orderId: null,
+      authorId: diner.user.id, content: '超下饭',
+      reaction: 'LIKE', quickTags: ['超下饭', '咸淡刚好'],
+    });
+
+    const detail = await h.dishes.detail(family.id, dish.id);
+    expect(detail.likeCount).toBe(1);
+    const like = detail.recentReviews.find((r) => r.reaction === 'LIKE')!;
+    expect(like.quickTags).toEqual(['超下饭', '咸淡刚好']);
+    expect(like.authorRole).toBe('DINER');
+    const note = detail.recentReviews.find((r) => r.reaction === 'NOTE')!;
+    expect(note.quickTags).toEqual([]);
+    expect(note.authorRole).toBe('CHEF');
+
+    const list = await h.dishes.list({
+      familyId: family.id, viewerId: diner.user.id,
+      query: { scope: 'ALL', page: 1, pageSize: 20 },
+    });
+    expect(list.items.find((i) => i.id === dish.id)!.likeCount).toBe(1);
+  });
+
+  it('returns likeCount = 0 for a dish with no likes', async () => {
+    const { h, chef, family } = await seed();
+    const dish = await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨', body: baseDish,
+    });
+    const detail = await h.dishes.detail(family.id, dish.id);
+    expect(detail.likeCount).toBe(0);
+  });
+});

@@ -73,8 +73,15 @@ export class DishesService {
     });
     // 批量拿属主昵称（防 N+1）
     const authorNames = await this.repos.dishes.listAuthorNames(familyId);
+    // v1.3：批量统计点赞数（防 N+1）
+    const likeCounts = await this.repos.cookingReviews.countLikesByDishIds(
+      familyId,
+      rows.map((d) => d.id),
+    );
     return {
-      items: rows.map((d) => this.toSummary(d, authorNames)),
+      items: rows.map((d) =>
+        this.toSummary(d, authorNames, likeCounts.get(d.id) ?? 0),
+      ),
       page: query.page,
       pageSize: query.pageSize,
       total,
@@ -120,7 +127,7 @@ export class DishesService {
   // ============ D3 详情 ============
   async detail(familyId: string, dishId: string): Promise<DishDetail> {
     const dish = await this.requireDish(familyId, dishId);
-    const [ingredients, reviews, authorNames] = await Promise.all([
+    const [ingredients, reviews, authorNames, likeCounts] = await Promise.all([
       this.repos.dishIngredients.listForDish(dishId),
       this.repos.cookingReviews.listForDish(
         familyId,
@@ -128,9 +135,10 @@ export class DishesService {
         RECENT_REVIEW_LIMIT,
       ),
       this.repos.dishes.listAuthorNames(familyId),
+      this.repos.cookingReviews.countLikesByDishIds(familyId, [dishId]),
     ]);
     return {
-      ...this.toSummary(dish, authorNames),
+      ...this.toSummary(dish, authorNames, likeCounts.get(dishId) ?? 0),
       ingredients: ingredients.map(toIngredientDto),
       recentReviews: reviews.map((r) => this.toReviewDto(r)),
     };
@@ -262,6 +270,7 @@ export class DishesService {
   private toSummary(
     dish: DishRecord,
     authorNames?: Map<string, string>,
+    likeCount = 0,
   ): DishSummary {
     return {
       id: dish.id,
@@ -275,6 +284,7 @@ export class DishesService {
       externalLinks: (dish.externalLinks as ExternalLink[] | null) ?? [],
       sourceType: dish.sourceType as DishSummary['sourceType'],
       successCookCount: dish.successCookCount,
+      likeCount,
       createdBy: dish.createdBy,
       ...(authorNames
         ? { ownerNickname: authorNames.get(dish.createdBy) ?? null }
@@ -291,6 +301,9 @@ export class DishesService {
       orderId: row.review.orderId,
       authorId: row.review.authorId,
       authorName: row.authorName ?? '已注销用户',
+      ...(row.authorRole ? { authorRole: row.authorRole } : {}),
+      reaction: row.review.reaction,
+      quickTags: row.review.quickTags,
       content: row.review.content,
       createdAt: row.review.createdAt.toISOString(),
     };

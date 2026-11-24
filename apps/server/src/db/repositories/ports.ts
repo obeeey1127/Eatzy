@@ -12,6 +12,7 @@ import type {
   OrderStatus,
   OrderWish,
   PushProvider,
+  ReviewReaction,
   UnitGroup,
   UserStatus,
 } from '@eatzy/shared';
@@ -172,6 +173,10 @@ export interface CookingReviewRecord {
   dishId: string;
   orderId: string | null;
   authorId: string;
+  /** v1.3：LIKE = 食客夸菜，NOTE = 口味复盘。 */
+  reaction: ReviewReaction;
+  /** v1.3：快捷反馈标签（去重保序）。 */
+  quickTags: string[];
   content: string;
   createdAt: Date;
 }
@@ -179,6 +184,8 @@ export interface CookingReviewRecord {
 export interface CookingReviewWithAuthor {
   review: CookingReviewRecord;
   authorName: string | null;
+  /** 作者在家庭中的角色；作者已离开/注销时缺省。 */
+  authorRole?: MemberRole;
 }
 
 export interface MealOrderRecord {
@@ -571,7 +578,15 @@ export interface CookingReviewRepository {
     orderId: string | null;
     authorId: string;
     content: string;
+    /** v1.3：缺省视为 NOTE。 */
+    reaction?: ReviewReaction;
+    quickTags?: string[];
   }): Promise<CookingReviewRecord>;
+  /** v1.3：批量统计若干菜品的 LIKE 条数（key = dishId）。 */
+  countLikesByDishIds(
+    familyId: string,
+    dishIds: string[],
+  ): Promise<Map<string, number>>;
 }
 
 export interface MealOrderRepository {
@@ -702,6 +717,16 @@ export interface OrderItemRepository {
   }): Promise<boolean>;
   countPending(orderId: string): Promise<number>;
   countActive(orderId: string): Promise<number>;
+  /**
+   * v1.3（O17 一键接单）：把订单下所有 PENDING 明细原子置为 CONFIRMED。
+   * @returns 实际更新的明细条数。
+   */
+  confirmAllPending(input: {
+    familyId: string;
+    orderId: string;
+    decidedBy: string;
+    decidedAt: Date;
+  }): Promise<number>;
 }
 
 export interface ShoppingListRepository {
@@ -723,6 +748,16 @@ export interface ShoppingListRepository {
     orderId: string,
     itemId: string,
     isBought: boolean,
+  ): Promise<ShoppingListRecord | null>;
+  /**
+   * v1.3（O12）：更新采购条目的已买状态 / 常备调料分组。
+   * 两个字段均可选，未提供的字段保持原值。
+   */
+  updateItem(
+    familyId: string,
+    orderId: string,
+    itemId: string,
+    patch: { isBought?: boolean; isPantryStaple?: boolean },
   ): Promise<ShoppingListRecord | null>;
   create(input: Omit<ShoppingListRecord, 'id' | 'createdAt' | 'updatedAt'>): Promise<ShoppingListRecord>;
 }

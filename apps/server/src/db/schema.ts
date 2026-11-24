@@ -473,6 +473,10 @@ export const cookingReviews = pgTable(
     authorId: uuid('author_id')
       .notNull()
       .references(() => users.id),
+    /** v1.3：食客夸菜（LIKE）/ 口味复盘（NOTE）。 */
+    reaction: varchar('reaction', { length: 16 }).notNull().default('NOTE'),
+    /** v1.3：快捷反馈标签（去重保序，最多 6 个）。 */
+    quickTags: jsonb('quick_tags').notNull().default(sql`'[]'::jsonb`),
     content: text('content').notNull(),
     createdAt: createdAt(),
   },
@@ -480,6 +484,10 @@ export const cookingReviews = pgTable(
     check(
       'cooking_reviews_content_length',
       sql`char_length(${t.content}) BETWEEN 1 AND 2000`,
+    ),
+    check(
+      'cooking_reviews_reaction_check',
+      sql`${t.reaction} IN ('LIKE', 'NOTE')`,
     ),
     index('idx_reviews_dish').on(t.dishId, t.createdAt.desc()),
   ],

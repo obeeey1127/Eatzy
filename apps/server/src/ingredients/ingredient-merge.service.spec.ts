@@ -349,3 +349,69 @@ describe('IngredientMergeService.buildRegeneratedItems', () => {
     expect(inserts[0]!.isBought).toBe(true);
   });
 });
+
+describe('IngredientMergeService.buildRegeneratedItems — v1.3 常备调料保留', () => {
+  const baseExisting = (overrides: Partial<ShoppingListRecord>): ShoppingListRecord => ({
+    id: 'x',
+    orderId: 'o1',
+    familyId: 'f1',
+    nameNormalized: '猪排骨',
+    displayText: '500 g',
+    displayParts: [],
+    totalAmount: '500',
+    unit: 'g',
+    unitGroup: 'WEIGHT',
+    category: 'MAIN',
+    isPantryStaple: false,
+    isManual: false,
+    sources: [],
+    isBought: false,
+    createdAt: new Date('2026-01-01T00:00:00Z'),
+    updatedAt: new Date('2026-01-01T00:00:00Z'),
+    ...overrides,
+  });
+
+  it('keeps isPantryStaple=true set by the chef when regenerating', () => {
+    const merged = svc.merge([row({ displayName: '排骨', amount: 500, unit: 'g' })]);
+    expect(merged[0]!.isPantryStaple).toBe(false);
+    const inserts = svc.buildRegeneratedItems({
+      orderId: 'o1',
+      familyId: 'f1',
+      merged,
+      existing: [baseExisting({ isPantryStaple: true })],
+    });
+    expect(inserts[0]!.isPantryStaple).toBe(true);
+  });
+
+  it('keeps isPantryStaple=false chosen by the chef even if the recipe says staple', () => {
+    const merged = svc.merge([
+      row({
+        displayName: '盐', amount: 2, unit: 'g', category: 'SEASONING',
+        isPantryStaple: true,
+      }),
+    ]);
+    expect(merged[0]!.isPantryStaple).toBe(true);
+    const inserts = svc.buildRegeneratedItems({
+      orderId: 'o1',
+      familyId: 'f1',
+      merged,
+      existing: [baseExisting({
+        nameNormalized: '盐', category: 'SEASONING', isPantryStaple: false,
+      })],
+    });
+    expect(inserts[0]!.isPantryStaple).toBe(false);
+  });
+
+  it('falls back to the merged pantry flag for brand-new items', () => {
+    const merged = svc.merge([
+      row({
+        displayName: '生抽', amount: 2, unit: '勺', category: 'SEASONING',
+        isPantryStaple: true,
+      }),
+    ]);
+    const inserts = svc.buildRegeneratedItems({
+      orderId: 'o1', familyId: 'f1', merged, existing: [],
+    });
+    expect(inserts[0]!.isPantryStaple).toBe(true);
+  });
+});

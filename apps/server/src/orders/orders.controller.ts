@@ -15,6 +15,7 @@ import {
   CancelOrderRequestSchema,
   CreateCookingReviewRequestSchema,
   CreateOrAppendOrderRequestSchema,
+  FastApproveOrderRequestSchema,
   OrderItemDecisionRequestSchema,
   OrderQuerySchema,
   ReplyOrderWishRequestSchema,
@@ -27,6 +28,8 @@ import {
   type CreateCookingReviewRequest,
   type CreateOrAppendOrderRequest,
   type CreateOrAppendOrderResponse,
+  type FastApproveOrderRequest,
+  type FastApproveOrderResponse,
   type MealOrder,
   type OrderItem,
   type OrderItemDecisionRequest,
@@ -227,7 +230,7 @@ export class OrdersController {
     return this.orders.shoppingList(ctx.familyId, orderId);
   }
 
-  // O12
+  // O12 —— 勾选已买 / 常备调料分组切换
   @Patch(':orderId/shopping-list/items/:itemId')
   @UseGuards(ChefGuard)
   toggleShoppingItem(
@@ -242,6 +245,7 @@ export class OrdersController {
       orderId,
       itemId,
       isBought: body.isBought,
+      isPantryStaple: body.isPantryStaple,
     });
   }
 
@@ -258,10 +262,10 @@ export class OrdersController {
     return this.orders.addManualItem({ familyId: ctx.familyId, orderId, body });
   }
 
-  // O14
+  // O14 —— 食客夸菜 / 大厨复盘（同一家庭任何活跃成员都可写）
   @Post(':orderId/reviews')
   @HttpCode(201)
-  @UseGuards(ChefGuard)
+  @UseGuards(FamilyGuard)
   createReview(
     @CurrentFamily() ctx: FamilyMembershipContext,
     @CurrentUser() user: AuthenticatedUser,
@@ -272,6 +276,7 @@ export class OrdersController {
     return this.orders.createReview({
       familyId: ctx.familyId,
       userId: user.id,
+      userName: user.nickname,
       orderId,
       body,
     });
@@ -316,6 +321,26 @@ export class OrdersController {
       chefId: user.id,
       chefName: user.nickname,
       reason: body.reason,
+    });
+  }
+
+  // O17 —— 一键同意并开火（可空 body；默认顺带答应待回复心愿菜）
+  @Post(':orderId/fast-approve')
+  @HttpCode(200)
+  @UseGuards(ChefGuard)
+  fastApprove(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+    @Body(new ZodValidationPipe(FastApproveOrderRequestSchema.default({})))
+    body: FastApproveOrderRequest,
+  ): Promise<FastApproveOrderResponse> {
+    return this.orders.fastApprove({
+      familyId: ctx.familyId,
+      chefId: user.id,
+      chefName: user.nickname,
+      orderId,
+      acceptPendingWishes: body.acceptPendingWishes,
     });
   }
 }

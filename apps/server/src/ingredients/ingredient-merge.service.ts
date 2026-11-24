@@ -334,7 +334,8 @@ export class IngredientMergeService {
    *
    * - 自动项（isManual=false）按合并结果重新生成；
    * - `existing` 中 `is_manual=true` 的项原样保留；
-   * - 自动项按 `nameNormalized` 匹配既有行，沿用其 `isBought`。
+   * - 自动项按 `nameNormalized` 匹配既有行，沿用其 `isBought` 与大厨手动调整过的
+   *   `isPantryStaple`（「常备调料 / 今日必买」分组重新开火后不丢失）。
    */
   buildRegeneratedItems(input: {
     orderId: string;
@@ -343,30 +344,33 @@ export class IngredientMergeService {
     existing: ShoppingListRecord[];
   }): ShoppingListInsert[] {
     const manualItems = input.existing.filter((i) => i.isManual);
-    const boughtByName = new Map<string, boolean>();
+    const previousByName = new Map<string, ShoppingListRecord>();
     for (const item of input.existing) {
       if (item.isManual) continue;
-      if (!boughtByName.has(item.nameNormalized)) {
-        boughtByName.set(item.nameNormalized, item.isBought);
+      if (!previousByName.has(item.nameNormalized)) {
+        previousByName.set(item.nameNormalized, item);
       }
     }
 
-    const autoRows: ShoppingListInsert[] = input.merged.map((item) => ({
-      orderId: input.orderId,
-      familyId: input.familyId,
-      nameNormalized: item.nameNormalized,
-      displayText: item.displayText,
-      displayParts: item.displayParts,
-      totalAmount:
-        item.totalAmount === null ? null : formatNumber(item.totalAmount),
-      unit: item.unit,
-      unitGroup: item.unitGroup,
-      category: item.category,
-      isPantryStaple: item.isPantryStaple,
-      isManual: false,
-      sources: item.sources,
-      isBought: boughtByName.get(item.nameNormalized) ?? false,
-    }));
+    const autoRows: ShoppingListInsert[] = input.merged.map((item) => {
+      const prev = previousByName.get(item.nameNormalized);
+      return {
+        orderId: input.orderId,
+        familyId: input.familyId,
+        nameNormalized: item.nameNormalized,
+        displayText: item.displayText,
+        displayParts: item.displayParts,
+        totalAmount:
+          item.totalAmount === null ? null : formatNumber(item.totalAmount),
+        unit: item.unit,
+        unitGroup: item.unitGroup,
+        category: item.category,
+        isPantryStaple: prev ? prev.isPantryStaple : item.isPantryStaple,
+        isManual: false,
+        sources: item.sources,
+        isBought: prev?.isBought ?? false,
+      };
+    });
 
     const manualRows: ShoppingListInsert[] = manualItems.map((item) => ({
       orderId: item.orderId,

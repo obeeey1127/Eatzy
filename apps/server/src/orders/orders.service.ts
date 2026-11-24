@@ -7,6 +7,7 @@ import {
   type CreateCookingReviewRequest,
   type CreateOrAppendOrderRequest,
   type CreateOrAppendOrderResponse,
+  type FastApproveOrderResponse,
   type MealOrder,
   type OrderItem,
   type OrderItemAdjustment,
@@ -48,6 +49,25 @@ const TASTE_TAGS_LIMIT = 8;
 const TASTE_TAGS_MERGED_LIMIT = 12;
 /** 单餐心愿菜总量上限。 */
 const WISH_LIMIT_PER_ORDER = 20;
+/** 单条复盘的快捷标签上限（与 shared `CreateCookingReviewRequestSchema` 一致）。 */
+const QUICK_TAGS_LIMIT = 6;
+/** 食客只点「赞」时的兜底文案。 */
+const DEFAULT_LIKE_CONTENT = '好吃，下次还想吃！';
+
+/** 快捷标签：去空、去重（保序）、截断到上限。 */
+function normalizeQuickTags(tags: string[] | undefined): string[] {
+  if (!tags || tags.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of tags) {
+    const tag = raw.trim();
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    out.push(tag);
+    if (out.length >= QUICK_TAGS_LIMIT) break;
+  }
+  return out;
+}
 
 /** 口味标签：去空、去重（保序）、截断到上限。 */
 function normalizeTasteTags(
@@ -747,6 +767,9 @@ export class OrdersService {
       const autoOnly = inserts.filter((r) => !r.isManual);
       await tx.shoppingList.createMany(autoOnly);
 
+      // 统计口径：按「菜品配料合并结果」计数，与手动采购项无关；
+      // 大厨通过 O12 改过的 isPantryStaple 只影响分组展示（常备区/今日必买），
+      // 不改变配料所属分类，因此这里始终按 merged 的 category 统计。
       const summary = { MAIN: 0, AUXILIARY: 0, SEASONING: 0 };
       for (const item of merged) summary[item.category] += 1;
       return { transitioned, summary };
@@ -772,6 +795,148 @@ export class OrdersService {
       status: 'APPROVED',
       approvedAt: approved.transitioned.approvedAt!.toISOString(),
       shoppingListSummary: approved.summary,
+    };
+  }
+
+  // ============ O17 一键同意并开火 ============
+  async fastApprove(input: {
+    familyId: string;
+    chefId: string;
+    chefName: string;
+    orderId: string;
+    acceptPendingWishes?: boolean;
+  }): Promise<FastApproveOrderResponse> {
+    const order = await this.requireOrder(input.familyId, input.orderId);
+    this.assertOrderChef(order, input.chefId);
+    if (order.status !== 'OPEN' && order.status !== 'LOCKED') {
+      throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT, undefined, {
+        status: order.status,
+      });
+    }
+
+    const acceptWishes = input.acceptPendingWishes !== false;
+    const now = this.clock.now();
+
+    const result = await this.repos.transaction(async (tx) => {
+      const freshOrder =
+        (await tx.mealOrders.findByIdInFamily(input.familyId, input.orderId)) ??
+        order;
+      if (freshOrder.status !== 'OPEN' && freshOrder.status !== 'LOCKED') {
+        throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT, undefined, {
+          status: freshOrder.status,
+        });
+      }
+
+      // ① 所有待审批菜品一次性转正
+      const autoConfirmedItemCount = await tx.orderItems.confirmAllPending({
+        familyId: input.familyId,
+        orderId: input.orderId,
+        decidedBy: input.chefId,
+        decidedAt: now,
+      });
+
+      // ② 可选的「顺带答应全部待回复心愿菜」
+      let wishRequests = freshOrder.wishRequests;
+      let autoAcceptedWishCount = 0;
+      if (acceptWishes) {
+        const repliedAt = now.toISOString();
+        wishRequests = freshOrder.wishRequests.map((wish) => {
+          if (wish.status !== 'PENDING') return wish;
+          autoAcceptedWishCount += 1;
+          return {
+            ...wish,
+            status: 'ACCEPTED' as const,
+            replyNote: null,
+            repliedBy: input.chefId,
+            repliedAt,
+          };
+        });
+        if (autoAcceptedWishCount > 0) {
+          await tx.mealOrders.updateMetadataAndWishes(
+            input.familyId,
+            input.orderId,
+            { wishRequests },
+          );
+        }
+      }
+
+      // ③ 至少要有可做的内容（菜品或已答应的心愿菜）
+      const activeItemCount = await tx.orderItems.countActive(input.orderId);
+      const acceptedWishCount = wishRequests.filter(
+        (w) => w.status === 'ACCEPTED',
+      ).length;
+      if (activeItemCount + acceptedWishCount === 0) {
+        throw new AppException(ERROR_CODES.ORDER_NO_CONFIRMED_ITEMS);
+      }
+
+      // ④ CAS：OPEN / LOCKED → APPROVED
+      const transitioned = await tx.mealOrders.transition(
+        input.familyId,
+        input.orderId,
+        {
+          from: freshOrder.status,
+          to: 'APPROVED',
+          version: freshOrder.version,
+          lockedBy: freshOrder.lockedBy ?? input.chefId,
+          lockedAt: freshOrder.lockedAt ?? now,
+          approvedAt: now,
+        },
+      );
+      if (!transitioned) {
+        throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT);
+      }
+
+      // ⑤ 复用合并引擎刷新采购清单
+      const rows = await this.buildMergeRows(tx, input.familyId, input.orderId);
+      const merged = this.merge.merge(rows);
+      const existing = await tx.shoppingList.listForOrder(input.orderId);
+      const inserts = this.merge.buildRegeneratedItems({
+        orderId: input.orderId,
+        familyId: input.familyId,
+        merged,
+        existing,
+      });
+      await tx.shoppingList.deleteAutoForOrder(input.orderId);
+      const autoOnly = inserts.filter((r) => !r.isManual);
+      await tx.shoppingList.createMany(autoOnly);
+
+      // 与 O8 一致：按菜品配料合并结果统计分类计数（手动项不计入）；
+      // isPantryStaple 的覆盖值只影响展示分组，不影响分类归属。
+      const summary = { MAIN: 0, AUXILIARY: 0, SEASONING: 0 };
+      for (const item of merged) summary[item.category] += 1;
+      return {
+        transitioned,
+        summary,
+        autoConfirmedItemCount,
+        autoAcceptedWishCount,
+      };
+    });
+
+    this.realtime.orderApproved(input.familyId, {
+      orderId: input.orderId,
+      mealDate: result.transitioned.mealDate,
+      mealType: result.transitioned.mealType,
+    });
+    this.push.fire({
+      event: 'order.approved',
+      familyId: input.familyId,
+      title: '大厨已一键开火',
+      body: `${result.transitioned.mealDate} ${
+        result.transitioned.mealType === 'DINNER' ? '晚餐' : '这一餐'
+      }已确认`,
+      data: { orderId: input.orderId },
+    });
+
+    return {
+      orderId: input.orderId,
+      status: 'APPROVED',
+      approvedAt: result.transitioned.approvedAt!.toISOString(),
+      autoConfirmedItemCount: result.autoConfirmedItemCount,
+      autoAcceptedWishCount: result.autoAcceptedWishCount,
+      shoppingListSummary: result.summary,
+      order: this.toMealOrderDto(
+        await this.buildDetail(input.familyId, result.transitioned),
+      ),
     };
   }
 
@@ -861,26 +1026,39 @@ export class OrdersService {
     return this.toShoppingResponse(orderId, rows);
   }
 
-  // ============ O12 勾选已买 ============
+  // ============ O12 勾选已买 / 常备调料分组 ============
   async toggleShoppingItem(input: {
     familyId: string;
     orderId: string;
     itemId: string;
-    isBought: boolean;
+    isBought?: boolean;
+    isPantryStaple?: boolean;
   }): Promise<ShoppingListItem> {
     await this.requireOrder(input.familyId, input.orderId);
-    const updated = await this.repos.shoppingList.setBought(
+    if (input.isBought === undefined && input.isPantryStaple === undefined) {
+      throw new AppException(
+        ERROR_CODES.VALIDATION_FAILED,
+        '至少需要更新已买状态或常备调料分组',
+      );
+    }
+    const updated = await this.repos.shoppingList.updateItem(
       input.familyId,
       input.orderId,
       input.itemId,
-      input.isBought,
+      {
+        ...(input.isBought !== undefined ? { isBought: input.isBought } : {}),
+        ...(input.isPantryStaple !== undefined
+          ? { isPantryStaple: input.isPantryStaple }
+          : {}),
+      },
     );
     if (!updated) throw new AppException(ERROR_CODES.VALIDATION_FAILED, '采购项不存在');
 
     this.realtime.shoppingItemBought(input.familyId, {
       orderId: input.orderId,
       itemId: input.itemId,
-      isBought: input.isBought,
+      isBought: updated.isBought,
+      isPantryStaple: updated.isPantryStaple,
     });
     return this.toShoppingDto(updated);
   }
@@ -911,19 +1089,34 @@ export class OrdersService {
     return this.toShoppingDto(created);
   }
 
-  // ============ O14 写复盘 ============
+  // ============ O14 食客夸菜 / 大厨复盘 ============
   async createReview(input: {
     familyId: string;
     userId: string;
+    userName: string;
     orderId: string;
     body: CreateCookingReviewRequest;
   }): Promise<{ id: string; dishId: string; createdAt: string }> {
-    await this.requireOrder(input.familyId, input.orderId);
+    const order = await this.requireOrder(input.familyId, input.orderId);
+    if (order.status === 'CANCELLED') {
+      throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT, undefined, {
+        status: order.status,
+      });
+    }
     const dish = await this.repos.dishes.findByIdInFamily(
       input.familyId,
       input.body.dishId,
     );
     if (!dish) throw new AppException(ERROR_CODES.DISH_NOT_FOUND);
+
+    const reaction = input.body.reaction ?? 'NOTE';
+    const quickTags = normalizeQuickTags(input.body.quickTags);
+    const finalContent =
+      input.body.content?.trim() ||
+      (quickTags.length > 0 ? quickTags.join(' · ') : DEFAULT_LIKE_CONTENT);
+
+    // 只有菜谱作者本人（大厨）的复盘才回写菜品心得；食客夸菜不污染大厨笔记。
+    const isDishOwner = dish.createdBy === input.userId;
 
     const review = await this.repos.transaction(async (tx) => {
       const created = await tx.cookingReviews.create({
@@ -931,16 +1124,37 @@ export class OrdersService {
         dishId: input.body.dishId,
         orderId: input.orderId,
         authorId: input.userId,
-        content: input.body.content,
+        content: finalContent,
+        reaction,
+        quickTags,
       });
-      // 最新复盘置顶更新到菜品心得，便于厨房模式一眼看到踩坑记录。
-      await tx.dishes.appendNote(
-        input.familyId,
-        input.body.dishId,
-        `【复盘】${input.body.content}`,
-      );
+      if (isDishOwner) {
+        await tx.dishes.appendNote(
+          input.familyId,
+          input.body.dishId,
+          `【复盘】${finalContent}`,
+        );
+      }
       return created;
     });
+
+    this.realtime.orderReviewAdded(input.familyId, {
+      orderId: input.orderId,
+      dishId: dish.id,
+      dishName: dish.name,
+      authorName: input.userName,
+      reaction,
+    });
+    // 食客夸了大厨的菜 → 额外推送给大厨
+    if (!isDishOwner) {
+      this.push.fire({
+        event: 'order.review.added',
+        familyId: input.familyId,
+        title: '家人夸你的菜啦',
+        body: `${input.userName} 点评了「${dish.name}」：${finalContent}`,
+        data: { orderId: input.orderId, dishId: dish.id },
+      });
+    }
 
     return {
       id: review.id,

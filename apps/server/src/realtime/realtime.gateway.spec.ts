@@ -388,3 +388,65 @@ describe('RealtimeService — v1.2 order.wish.replied', () => {
     );
   });
 });
+
+describe('RealtimeService — v1.3 order.review.added / shopping.item.bought', () => {
+  it('emits order.review.added to the family room', () => {
+    const svc = new RealtimeService();
+    const emitted: { room: string; event: string; payload: Record<string, unknown> }[] = [];
+    svc.attachServer({
+      to(room: string) {
+        return {
+          emit(event: string, payload: unknown) {
+            emitted.push({ room, event, payload: payload as Record<string, unknown> });
+          },
+        };
+      },
+    });
+
+    svc.orderReviewAdded('fam-7', {
+      orderId: 'o1',
+      dishId: 'd1',
+      dishName: '红烧排骨',
+      authorName: '食客',
+      reaction: 'LIKE',
+    });
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]).toMatchObject({
+      room: 'family:fam-7',
+      event: WS_EVENTS.ORDER_REVIEW_ADDED,
+      payload: {
+        familyId: 'fam-7',
+        orderId: 'o1',
+        dishId: 'd1',
+        dishName: '红烧排骨',
+        authorName: '食客',
+        reaction: 'LIKE',
+      },
+    });
+  });
+
+  it('carries the optional isPantryStaple flag on shopping.item.bought', () => {
+    const svc = new RealtimeService();
+    const emitted: { event: string; payload: Record<string, unknown> }[] = [];
+    svc.attachServer({
+      to() {
+        return {
+          emit(event: string, payload: unknown) {
+            emitted.push({ event, payload: payload as Record<string, unknown> });
+          },
+        };
+      },
+    });
+    svc.shoppingItemBought('fam-7', {
+      orderId: 'o1',
+      itemId: 'i1',
+      isBought: true,
+      isPantryStaple: true,
+    });
+    expect(emitted[0]).toMatchObject({
+      event: WS_EVENTS.SHOPPING_ITEM_BOUGHT,
+      payload: { isBought: true, isPantryStaple: true },
+    });
+  });
+});
