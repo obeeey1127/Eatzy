@@ -16,6 +16,7 @@
     "test": "pnpm test:shared && pnpm test:server",
     "dev:server": "pnpm --filter @eatzy/server dev",
     "dev:mobile": "pnpm --filter @eatzy/mobile start",
+    "verify:mobile": "pnpm --filter @eatzy/mobile typecheck && (cd apps/mobile && npx expo install --check && npx --yes expo-doctor@latest && npx expo export --platform all --output-dir /tmp/eatzy-verify-all) && rm -rf /tmp/eatzy-verify-all",
     "db:generate": "pnpm --filter @eatzy/server db:generate",
     "db:migrate": "pnpm --filter @eatzy/server db:migrate"
   },

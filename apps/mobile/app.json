@@ -28,6 +28,9 @@
         "android.permission.POST_NOTIFICATIONS"
       ]
     },
+    "web": {
+      "bundler": "metro"
+    },
     "plugins": [
       "expo-router",
       [

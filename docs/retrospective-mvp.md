@@ -46,11 +46,12 @@ Phase 2 结束时 189 条单测全绿、双端打包全通，但 Claude 的 Phas
 4. **合规/角色接缝**：食客改头像误复用大厨专属上传口（403）；Apple-only 用户被前端必填密码框卡死注销；隐私政策文字承诺（「备份加密/7天」「账号无法再登录」「菜品照片随注销删除」）与代码/脚本实现不一致。
 - **沉淀为 Checklist**：以后每个项目的 Phase 3 Review，必查 **① 环境变量表 vs 代码读取点 ② 定时/批处理调度接线 ③ 部署脚本执行用户 vs 文件属主/sudoers ④ 隐私政策/文案承诺 vs 代码真实行为**。
 
-### 5. 移动端验收不能只信 `tsc`，必须跑一次真实打包
-- **坑点**：`apps/mobile` 的 `tsc --noEmit` 一路 0 报错，但真正跑 `npx expo export --platform android` 时连续暴露两个真机必炸问题：
-  1. pnpm v11 必须在 `pnpm-workspace.yaml` 写 `nodeLinker: hoisted`（仅写 `.npmrc` 不生效）；
-  2. `expo-router@4.0.22` 内部 `require('query-string')` 却未显式声明依赖，需手动在 `apps/mobile/package.json` 补 `query-string@^7.1.3`。
-- **沉淀规则**：React Native / Expo 项目的里程碑验收门禁，必须把 `expo export --platform android`（及 `ios`）纳入实测，不能只看类型检查。
+### 5. 移动端验收不能只信 `tsc`，必须跑「`expo-doctor` + 三端全量打包」硬门禁
+- **坑点 1（SDK 52 初版）**：`apps/mobile` 的 `tsc --noEmit` 一路 0 报错，但跑 `npx expo export --platform android` 时暴露 pnpm v11 `nodeLinker: hoisted` 与 `query-string` 缺失。
+- **坑点 2（SDK 58 升级两次翻车复盘）**：
+  1. **只改 `package.json` 没跑 `expo-doctor`**：pnpm 锁文件沿用了旧版 `@expo/metro-runtime@4.0.1`（及自动装偏 `react-dom@16.6.0`、`reanimated@4.8.0`、`worklets@0.14.0`），静态打包通过但真机运行时因 RN 0.88 `getDevServer` 改 ESM 报 `object is not a function`；
+  2. **只测了 Android + iOS 漏测 Web**：`expo start` 默认同时暴露 Web（`localhost:8081`），未装 `react-native-web` 导致打开网页或按 `w` 立刻报 `Unable to resolve "react-native-web/dist/index"`。
+- **沉淀铁律（已固化为根目录 `pnpm verify:mobile`）**：以后任何移动端依赖变更或版本交付，**必须全量跑通 `pnpm verify:mobile`** = `tsc` + `npx expo install --check`（0 过期）+ `npx expo-doctor`（20/20 全绿）+ `npx expo export --platform all`（Android + iOS + Web 三端同过），缺一不可。
 
 ### 6. 断点续传友好：一切状态落盘到 `docs/status.md` + 原子提交
 - 本次开发历经多次网络断开、模型限流（Opus 5.5）与服务端重启，之所以每次都能 10 秒无缝接着干、完全不丢进度，靠的是两条铁律：
