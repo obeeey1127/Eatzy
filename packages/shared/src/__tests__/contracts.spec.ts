@@ -15,12 +15,17 @@ import {
   FastApproveOrderRequestSchema,
   JoinFamilyRequestSchema,
   KITCHEN_TIMER_PRESET_MINUTES,
+  MEAL_DEFAULT_ANCHOR_TIMES,
+  MEAL_TYPES,
   OrderItemDecisionRequestSchema,
+  OrderItemInputSchema,
   QUICK_FEEDBACK_TAGS,
+  QUICK_SERVE_TIMES_BY_MEAL,
   QUICK_TASTE_TAGS,
   RegisterRequestSchema,
   ReplyOrderWishRequestSchema,
   ToggleShoppingItemRequestSchema,
+  UpdateOrderItemRequestSchema,
   WS_EVENTS,
   WsChefHandoverChangedPayloadSchema,
   WsOrderCancelledPayloadSchema,
@@ -32,7 +37,7 @@ import {
 describe('@eatzy/shared contracts', () => {
   it('defines matching messages and HTTP statuses for every error code', () => {
     const codes = Object.values(ERROR_CODES);
-    expect(codes.length).toBe(36);
+    expect(codes.length).toBe(37);
     for (const code of codes) {
       expect(ERROR_MESSAGES[code]).toBeTruthy();
       expect(ERROR_HTTP_STATUS[code]).toBeGreaterThanOrEqual(400);
@@ -110,12 +115,12 @@ describe('@eatzy/shared contracts', () => {
       items: [
         {
           dishId: '11111111-1111-4111-8111-111111111111',
-          quantity: 2,
+          quantity: 1,
           remark: '不要香菜',
         },
       ],
     });
-    expect(order.items[0]?.quantity).toBe(2);
+    expect(order.items[0]?.quantity).toBe(1);
 
     expect(API_ROUTES.orders.shoppingList('f1', 'o1')).toBe(
       '/v1/families/f1/orders/o1/shopping-list',
@@ -295,5 +300,37 @@ describe('@eatzy/shared contracts', () => {
       reaction: 'LIKE',
     });
     expect(wsReview.reaction).toBe('LIKE');
+  });
+
+  it('validates v1.4 single-dish-per-meal constraint, E4009, and meal serve-time presets', () => {
+    expect(ERROR_CODES.ORDER_DISH_ALREADY_SELECTED).toBe('E4009');
+    expect(ERROR_HTTP_STATUS.E4009).toBe(409);
+
+    expect(() =>
+      OrderItemInputSchema.parse({
+        dishId: '11111111-1111-4111-8111-111111111111',
+        quantity: 2,
+      }),
+    ).toThrow(/只能选一次/);
+
+    expect(() =>
+      UpdateOrderItemRequestSchema.parse({ quantity: 2 }),
+    ).toThrow(/只能选一次/);
+
+    expect(() =>
+      CreateOrAppendOrderRequestSchema.parse({
+        mealDate: '2026-11-24',
+        mealType: 'LUNCH',
+        items: [
+          { dishId: '11111111-1111-4111-8111-111111111111', quantity: 1 },
+          { dishId: '11111111-1111-4111-8111-111111111111', quantity: 1 },
+        ],
+      }),
+    ).toThrow(/只能选一次/);
+
+    for (const mealType of MEAL_TYPES) {
+      expect(QUICK_SERVE_TIMES_BY_MEAL[mealType].length).toBeGreaterThanOrEqual(4);
+      expect(MEAL_DEFAULT_ANCHOR_TIMES[mealType]).toMatch(/^([01]\d|2[0-3]):[0-5]\d$/);
+    }
   });
 });

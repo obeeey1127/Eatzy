@@ -145,7 +145,7 @@ export const QUICK_TASTE_TAGS = [
   '多放点汤',
 ] as const;
 
-/** 快捷预计开饭时间选项 */
+/** 快捷预计开饭时间选项（历史兼容） */
 export const QUICK_SERVE_TIMES = [
   '12:00',
   '12:30',
@@ -154,6 +154,20 @@ export const QUICK_SERVE_TIMES = [
   '19:00',
   '19:30',
 ] as const;
+
+/** 按早/中/晚餐区分的快捷预计开饭时间选项 */
+export const QUICK_SERVE_TIMES_BY_MEAL: Record<MealType, readonly string[]> = {
+  BREAKFAST: ['07:30', '08:00', '08:30', '09:00'],
+  LUNCH: ['11:30', '12:00', '12:30', '13:00'],
+  DINNER: ['18:00', '18:30', '19:00', '19:30'],
+} as const;
+
+/** 各餐次默认锚点时刻（HH:mm，用于厨房按当前时间匹配最近一餐） */
+export const MEAL_DEFAULT_ANCHOR_TIMES: Record<MealType, string> = {
+  BREAKFAST: '08:00',
+  LUNCH: '12:00',
+  DINNER: '18:30',
+} as const;
 
 export const HANDOVER_DIRECTIONS = ['CHEF_INVITE', 'DINER_APPLY'] as const;
 export const HandoverDirectionSchema = z.enum(HANDOVER_DIRECTIONS);

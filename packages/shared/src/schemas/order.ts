@@ -112,7 +112,7 @@ export type OrderListResponse = z.infer<typeof OrderListResponseSchema>;
 // O2: POST /v1/families/:fid/orders
 export const OrderItemInputSchema = z.object({
   dishId: UuidSchema,
-  quantity: z.number().int().min(1).max(20).default(1),
+  quantity: z.number().int().min(1).max(1, '每样菜在一顿饭中只能选一次').default(1),
   remark: z.string().trim().max(200).nullable().optional(),
 });
 export type OrderItemInput = z.infer<typeof OrderItemInputSchema>;
@@ -137,6 +137,17 @@ export const CreateOrAppendOrderRequestSchema = z
         message: '请至少选择一道菜或填写一条心愿菜',
       });
     }
+    const seen = new Set<string>();
+    val.items.forEach((item, idx) => {
+      if (seen.has(item.dishId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['items', idx, 'dishId'],
+          message: '同一顿饭每样菜只能选一次',
+        });
+      }
+      seen.add(item.dishId);
+    });
   });
 export type CreateOrAppendOrderRequest = z.infer<
   typeof CreateOrAppendOrderRequestSchema
@@ -155,7 +166,7 @@ export type CreateOrAppendOrderResponse = z.infer<
 
 // O4: PATCH /v1/families/:fid/orders/:orderId/items/:itemId
 export const UpdateOrderItemRequestSchema = z.object({
-  quantity: z.number().int().min(1).max(20).optional(),
+  quantity: z.number().int().min(1).max(1, '每样菜在一顿饭中只能选一次').optional(),
   remark: z.string().trim().max(200).nullable().optional(),
 });
 export type UpdateOrderItemRequest = z.infer<typeof UpdateOrderItemRequestSchema>;
