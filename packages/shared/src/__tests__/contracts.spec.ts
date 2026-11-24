@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   API_ROUTES,
+  BLINDBOX_PRESET_LABELS,
   CancelOrderRequestSchema,
   ChefHandoverRequestSchema,
   CreateChefHandoverRequestSchema,
@@ -12,17 +13,20 @@ import {
   ERROR_MESSAGES,
   JoinFamilyRequestSchema,
   OrderItemDecisionRequestSchema,
+  QUICK_TASTE_TAGS,
   RegisterRequestSchema,
+  ReplyOrderWishRequestSchema,
   WS_EVENTS,
   WsChefHandoverChangedPayloadSchema,
   WsOrderCancelledPayloadSchema,
   WsOrderSubmittedPayloadSchema,
+  WsOrderWishRepliedPayloadSchema,
 } from '../index';
 
 describe('@eatzy/shared contracts', () => {
   it('defines matching messages and HTTP statuses for every error code', () => {
     const codes = Object.values(ERROR_CODES);
-    expect(codes.length).toBe(35);
+    expect(codes.length).toBe(36);
     for (const code of codes) {
       expect(ERROR_MESSAGES[code]).toBeTruthy();
       expect(ERROR_HTTP_STATUS[code]).toBeGreaterThanOrEqual(400);
@@ -182,5 +186,64 @@ describe('@eatzy/shared contracts', () => {
       reason: '换大厨前先取消',
     });
     expect(wsCancel.byName).toBe('王建国');
+  });
+
+  it('validates v1.2 dining metadata, wish-only orders, and wish reply contracts', () => {
+    // 空 items 且空 wishes 拒绝
+    expect(() =>
+      CreateOrAppendOrderRequestSchema.parse({
+        mealDate: '2026-11-24',
+        mealType: 'DINNER',
+        items: [],
+      }),
+    ).toThrow(/请至少选择一道菜或填写一条心愿菜/);
+
+    // 仅提交临时心愿菜 + 人数/开饭时间/口味标签允许通过
+    const wishOnly = CreateOrAppendOrderRequestSchema.parse({
+      mealDate: '2026-11-24',
+      mealType: 'DINNER',
+      dinersCount: 4,
+      expectedServeTime: '18:30',
+      tasteTags: ['少辣', '不要香菜'],
+      items: [],
+      wishes: [{ dishName: ' 玉米排骨汤 ', remark: '想喝热汤' }],
+    });
+    expect(wishOnly.dinersCount).toBe(4);
+    expect(wishOnly.expectedServeTime).toBe('18:30');
+    expect(wishOnly.wishes?.[0]?.dishName).toBe('玉米排骨汤');
+    expect(QUICK_TASTE_TAGS).toContain('少辣');
+    expect(BLINDBOX_PRESET_LABELS.THREE_ONE).toBe('三菜一汤');
+
+    // 非法时间格式拒绝
+    expect(() =>
+      CreateOrAppendOrderRequestSchema.parse({
+        mealDate: '2026-11-24',
+        mealType: 'DINNER',
+        expectedServeTime: '25:99',
+        items: [],
+        wishes: [{ dishName: '排骨汤' }],
+      }),
+    ).toThrow(/HH:mm/);
+
+    const reply = ReplyOrderWishRequestSchema.parse({
+      status: 'ACCEPTED',
+      replyNote: '今晚就煲',
+    });
+    expect(reply.status).toBe('ACCEPTED');
+    expect(API_ROUTES.orders.wishReply('f1', 'o1', 'w1')).toBe(
+      '/v1/families/f1/orders/o1/wishes/w1/reply',
+    );
+    expect(WS_EVENTS.ORDER_WISH_REPLIED).toBe('order.wish.replied');
+
+    const wsReply = WsOrderWishRepliedPayloadSchema.parse({
+      familyId: '11111111-1111-4111-8111-111111111111',
+      orderId: '22222222-2222-4222-8222-222222222222',
+      wishId: '33333333-3333-4333-8333-333333333333',
+      dishName: '玉米排骨汤',
+      status: 'ACCEPTED',
+      byChefName: '王建国',
+      replyNote: '今晚就煲',
+    });
+    expect(wsReply.dishName).toBe('玉米排骨汤');
   });
 });

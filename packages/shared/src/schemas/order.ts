@@ -6,8 +6,37 @@ import {
   OrderItemActionSchema,
   OrderStatusSchema,
   UnitGroupSchema,
+  WishStatusSchema,
 } from '../enums';
 import { CalendarDateSchema, IsoDateTimeSchema, UuidSchema } from './auth';
+
+export const ServeTimeSchema = z
+  .string()
+  .trim()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, '开饭时间格式需为 HH:mm');
+export type ServeTime = z.infer<typeof ServeTimeSchema>;
+
+export const TasteTagSchema = z.string().trim().min(1).max(16);
+
+export const OrderWishInputSchema = z.object({
+  dishName: z.string().trim().min(1, '请写下想吃的菜名').max(40, '菜名最多 40 字'),
+  remark: z.string().trim().max(120).nullable().optional(),
+});
+export type OrderWishInput = z.infer<typeof OrderWishInputSchema>;
+
+export const OrderWishSchema = z.object({
+  id: UuidSchema,
+  requesterId: UuidSchema,
+  requesterName: z.string(),
+  dishName: z.string(),
+  remark: z.string().nullable(),
+  status: WishStatusSchema,
+  replyNote: z.string().nullable(),
+  repliedBy: UuidSchema.nullable(),
+  repliedAt: IsoDateTimeSchema.nullable(),
+  createdAt: IsoDateTimeSchema,
+});
+export type OrderWish = z.infer<typeof OrderWishSchema>;
 
 export const OrderItemAdjustmentSchema = z.object({
   newQuantity: z.number().int().min(1).max(20).optional(),
@@ -46,6 +75,10 @@ export const MealOrderSchema = z.object({
   mealType: MealTypeSchema,
   status: OrderStatusSchema,
   note: z.string().nullable(),
+  dinersCount: z.number().int().min(1).max(20).nullable().optional(),
+  expectedServeTime: ServeTimeSchema.nullable().optional(),
+  tasteTags: z.array(TasteTagSchema).default([]),
+  wishRequests: z.array(OrderWishSchema).default([]),
   chefUserId: UuidSchema.nullable().optional(),
   chefNickname: z.string().nullable().optional(),
   lockedBy: UuidSchema.nullable(),
@@ -83,12 +116,27 @@ export const OrderItemInputSchema = z.object({
 });
 export type OrderItemInput = z.infer<typeof OrderItemInputSchema>;
 
-export const CreateOrAppendOrderRequestSchema = z.object({
-  mealDate: CalendarDateSchema,
-  mealType: MealTypeSchema,
-  note: z.string().trim().max(300).nullable().optional(),
-  items: z.array(OrderItemInputSchema).min(1, '请至少选择一道菜').max(30),
-});
+export const CreateOrAppendOrderRequestSchema = z
+  .object({
+    mealDate: CalendarDateSchema,
+    mealType: MealTypeSchema,
+    note: z.string().trim().max(300).nullable().optional(),
+    dinersCount: z.number().int().min(1).max(20).nullable().optional(),
+    expectedServeTime: ServeTimeSchema.nullable().optional(),
+    tasteTags: z.array(TasteTagSchema).max(8).optional(),
+    items: z.array(OrderItemInputSchema).max(30).default([]),
+    wishes: z.array(OrderWishInputSchema).max(5).optional(),
+  })
+  .superRefine((val, ctx) => {
+    const wishCount = val.wishes?.length ?? 0;
+    if (val.items.length === 0 && wishCount === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['items'],
+        message: '请至少选择一道菜或填写一条心愿菜',
+      });
+    }
+  });
 export type CreateOrAppendOrderRequest = z.infer<
   typeof CreateOrAppendOrderRequestSchema
 >;
@@ -98,6 +146,7 @@ export const CreateOrAppendOrderResponseSchema = z.object({
   status: OrderStatusSchema,
   appendedToExisting: z.boolean(),
   items: z.array(OrderItemSchema),
+  wishRequests: z.array(OrderWishSchema).optional(),
 });
 export type CreateOrAppendOrderResponse = z.infer<
   typeof CreateOrAppendOrderResponseSchema
@@ -240,3 +289,10 @@ export const CancelOrderRequestSchema = z.object({
   reason: z.string().trim().max(200).optional(),
 });
 export type CancelOrderRequest = z.infer<typeof CancelOrderRequestSchema>;
+
+// O16: POST /v1/families/:fid/orders/:orderId/wishes/:wishId/reply
+export const ReplyOrderWishRequestSchema = z.object({
+  status: z.enum(['ACCEPTED', 'DECLINED']),
+  replyNote: z.string().trim().max(120).nullable().optional(),
+});
+export type ReplyOrderWishRequest = z.infer<typeof ReplyOrderWishRequestSchema>;

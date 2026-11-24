@@ -80,6 +80,8 @@ export const API_ROUTES = {
       `${API_PREFIX}/families/${fid}/orders/${orderId}/reviews`,
     cancel: (fid: string, orderId: string) =>
       `${API_PREFIX}/families/${fid}/orders/${orderId}/cancel`,
+    wishReply: (fid: string, orderId: string, wishId: string) =>
+      `${API_PREFIX}/families/${fid}/orders/${orderId}/wishes/${wishId}/reply`,
   },
 
   // 设备与系统 X1-X3

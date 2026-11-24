@@ -18,6 +18,7 @@ export const WS_EVENTS = {
   ORDER_APPROVED: 'order.approved',
   ORDER_COMPLETED: 'order.completed',
   ORDER_CANCELLED: 'order.cancelled',
+  ORDER_WISH_REPLIED: 'order.wish.replied',
   SHOPPING_ITEM_BOUGHT: 'shopping.item.bought',
   DISH_CREATED: 'dish.created',
   DISH_UPDATED: 'dish.updated',
@@ -108,12 +109,23 @@ export const WsOrderCancelledPayloadSchema = z.object({
   reason: z.string().nullable(),
 });
 
+export const WsOrderWishRepliedPayloadSchema = z.object({
+  familyId: UuidSchema,
+  orderId: UuidSchema,
+  wishId: UuidSchema,
+  dishName: z.string(),
+  status: z.enum(['ACCEPTED', 'DECLINED']),
+  byChefName: z.string(),
+  replyNote: z.string().nullable(),
+});
+
 export type WsOrderSubmittedPayload = z.infer<typeof WsOrderSubmittedPayloadSchema>;
 export type WsOrderItemDecidedPayload = z.infer<typeof WsOrderItemDecidedPayloadSchema>;
 export type WsOrderLockChangedPayload = z.infer<typeof WsOrderLockChangedPayloadSchema>;
 export type WsOrderApprovedPayload = z.infer<typeof WsOrderApprovedPayloadSchema>;
 export type WsOrderCompletedPayload = z.infer<typeof WsOrderCompletedPayloadSchema>;
 export type WsOrderCancelledPayload = z.infer<typeof WsOrderCancelledPayloadSchema>;
+export type WsOrderWishRepliedPayload = z.infer<typeof WsOrderWishRepliedPayloadSchema>;
 export type WsShoppingItemBoughtPayload = z.infer<typeof WsShoppingItemBoughtPayloadSchema>;
 export type WsDishChangedPayload = z.infer<typeof WsDishChangedPayloadSchema>;
 export type WsFamilyMemberChangedPayload = z.infer<typeof WsFamilyMemberChangedPayloadSchema>;

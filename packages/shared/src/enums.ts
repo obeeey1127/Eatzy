@@ -110,6 +110,36 @@ export const BLINDBOX_PREFERENCES = ['BALANCED', 'MEAT_HEAVY', 'LIGHT'] as const
 export const BlindboxPreferenceSchema = z.enum(BLINDBOX_PREFERENCES);
 export type BlindboxPreference = z.infer<typeof BlindboxPreferenceSchema>;
 
+export const BLINDBOX_PRESETS = ['TWO_ONE', 'THREE_ONE', 'FOUR_ONE', 'AUTO'] as const;
+export const BlindboxPresetSchema = z.enum(BLINDBOX_PRESETS);
+export type BlindboxPreset = z.infer<typeof BlindboxPresetSchema>;
+
+export const WISH_STATUSES = ['PENDING', 'ACCEPTED', 'DECLINED'] as const;
+export const WishStatusSchema = z.enum(WISH_STATUSES);
+export type WishStatus = z.infer<typeof WishStatusSchema>;
+
+/** 快捷口味/忌口标签（前后端共享推荐词表，亦允许用户自定义标签） */
+export const QUICK_TASTE_TAGS = [
+  '清淡',
+  '少辣',
+  '微辣',
+  '不要香菜',
+  '不要葱姜蒜',
+  '少油少盐',
+  '软烂一点',
+  '多放点汤',
+] as const;
+
+/** 快捷预计开饭时间选项 */
+export const QUICK_SERVE_TIMES = [
+  '12:00',
+  '12:30',
+  '18:00',
+  '18:30',
+  '19:00',
+  '19:30',
+] as const;
+
 export const HANDOVER_DIRECTIONS = ['CHEF_INVITE', 'DINER_APPLY'] as const;
 export const HandoverDirectionSchema = z.enum(HANDOVER_DIRECTIONS);
 export type HandoverDirection = z.infer<typeof HandoverDirectionSchema>;
@@ -195,4 +225,17 @@ export const DISH_SCOPE_LABELS: Record<DishScope, string> = {
   CHEF_MENU: '当前大厨的菜',
   MINE: '我的菜库',
   ALL: '全家菜库',
+};
+
+export const BLINDBOX_PRESET_LABELS: Record<BlindboxPreset, string> = {
+  TWO_ONE: '两菜一汤',
+  THREE_ONE: '三菜一汤',
+  FOUR_ONE: '四菜一汤',
+  AUTO: '按人数配',
+};
+
+export const WISH_STATUS_LABELS: Record<WishStatus, string> = {
+  PENDING: '待大厨回复',
+  ACCEPTED: '大厨记下了',
+  DECLINED: '下次再做',
 };

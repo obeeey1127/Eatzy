@@ -42,6 +42,7 @@ export const ERROR_CODES = {
   ORDER_REJECT_REASON_REQUIRED: 'E4005',
   ORDER_NO_CONFIRMED_ITEMS: 'E4006',
   ORDER_CANCEL_NOT_ALLOWED: 'E4007',
+  ORDER_WISH_NOT_FOUND: 'E4008',
 
   // 文件/推送 E500x
   UPLOAD_FILE_TOO_LARGE: 'E5001',
@@ -91,6 +92,7 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   E4005: '驳回菜品时必须填写理由',
   E4006: '没有可确认开火的菜品明细',
   E4007: '当前状态的订单不能取消',
+  E4008: '这条心愿菜不存在或已被移除',
 
   E5001: '图片超过 5MB 大小限制',
   E5002: '不支持的图片格式',
@@ -134,6 +136,7 @@ export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
   E4005: 400,
   E4006: 400,
   E4007: 409,
+  E4008: 404,
 
   E5001: 413,
   E5002: 415,
