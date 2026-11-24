@@ -26,7 +26,7 @@ import { REALTIME_STATUS_LABEL } from '../../src/services/realtime';
 import { useAppStore } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
-const PUSH_PREFS_KEY = '{{SECRET_ygrzhvvk}}';
+const PUSH_PREFS_KEY = 'eatzy.push.prefs.v1';
 
 type PermissionState = 'granted' | 'askable' | 'blocked' | 'unknown';
 

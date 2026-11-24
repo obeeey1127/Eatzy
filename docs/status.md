@@ -1,16 +1,16 @@
 # Eatzy（易吃）项目状态总览
 
 > **维护人**：Antigravity（🎖️ 指挥官）
-> **最后更新**：2026-11-23
+> **最后更新**：2026-11-24
 
 ## 1. 当前阶段
 
-- **当前状态**：`✅ MVP v1.0 正式验收放行（Phase 0 ~ Phase 3 全部闭环）`
+- **当前状态**：`✅ MVP v1.0 正式验收放行（Phase 0 ~ Phase 4 全部闭环，移动端已升至 Expo SDK 58）`
 - **交付成果总览**：
-  - **架构与设计文档**：`docs/requirements.md`、`docs/01-architecture.md` ~ `docs/04-compliance-and-roadmap.md`、`docs/phase3-review.md` ✅
+  - **架构与设计文档**：`docs/requirements.md`、`docs/01-architecture.md` ~ `docs/04-compliance-and-roadmap.md`、`docs/phase3-review.md`、`docs/retrospective-mvp.md` ✅
   - **共享契约（`@eatzy/shared`）**：17 组枚举、24 错误码、全部 REST 路由与 Zod Schema、WebSocket 协议（**5/5 单测通过**）✅
   - **后端服务（`@eatzy/server`）**：15 表 Drizzle Schema + 可重入 PG16 SQL 迁移、强制多家庭隔离 Guard、邮箱+SiwA+JWT 旋转复用检测+30 天冷静期自动清理（进程内定时 + 独立 cron 双保险）、家庭邀请码与最后大厨兜底、菜品库+`sharp` 三档 WebP 上传（含大厨菜品上传 + 全员头像上传）、并发拼单锁单双状态机、90+ 别名中式食材智能合并引擎、WebSocket `/ws` 实时房间广播（**15 文件 / 187 单测全绿 + 实机 `/v1/healthz` 冒烟通过**）✅
-  - **移动端 App（`@eatzy/mobile`）**：新中式 Design Token、15 个通用组件与纯矢量 SVG 插画、33 页全业务闭环（食客点餐/盲盒/购物车、大厨拼单审批/微调、智能买菜清单、大字号常亮防误触厨房模式+复盘、菜库与配料行编辑器、安卓各厂商自启动保活指引、Apple 5.1.1(v) 30 天注销向导）+ Mock/真接口/WS 自动刷新重连双模式（**`tsc` 0 错 + Android 1281 模块 & iOS 1282 模块真实 Hermes 打包通过**）✅
+  - **移动端 App（`@eatzy/mobile` · Expo SDK 58 / RN 0.88.1 / React 19.3）**：新中式 Design Token、15 个通用组件与纯矢量 SVG 插画、33 页全业务闭环（食客点餐/盲盒/购物车、大厨拼单审批/微调、智能买菜清单、大字号常亮防误触厨房模式+复盘、菜库与配料行编辑器、安卓各厂商自启动保活指引、Apple 5.1.1(v) 30 天注销向导）+ Mock/真接口/WS 自动刷新重连双模式（**`tsc` 0 错 + Android 1446 模块 & iOS 1449 模块真实 Hermes 打包通过**）✅
   - **合规静态页与运维部署**：零外链响应式《隐私政策》《用户协议》（`legal/`）、上架与保活文案（`assets/`）、4GB 腾讯云 + Tailscale + Cloudflare 灰云 8443/443 一键部署套件与 10 项上架前替换清单（`deploy/`）✅
 
 ---

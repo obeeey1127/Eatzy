@@ -12,6 +12,9 @@ import { BowlIcon, BookIcon, FlameIcon, PersonIcon, ReceiptIcon } from '../../sr
 import { useAppStore } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, typography } from '../../src/theme/tokens';
 
+const toStroke = (value: unknown): string =>
+  typeof value === 'string' ? value : colors.inkMuted;
+
 export default function TabsLayout() {
   const isHydrated = useAppStore((state) => state.isHydrated);
   const hasSeenOnboarding = useAppStore((state) => state.hasSeenOnboarding);
@@ -62,7 +65,7 @@ export default function TabsLayout() {
         name="diner"
         options={{
           title: '点餐',
-          tabBarIcon: ({ color, focused }) => <BowlIcon color={color} focused={focused} />,
+          tabBarIcon: ({ color, focused }) => <BowlIcon color={toStroke(color)} focused={focused} />,
         }}
       />
       <Tabs.Screen
@@ -70,7 +73,7 @@ export default function TabsLayout() {
         options={{
           title: '厨房',
           href: isChefView ? undefined : null,
-          tabBarIcon: ({ color, focused }) => <FlameIcon color={color} focused={focused} />,
+          tabBarIcon: ({ color, focused }) => <FlameIcon color={toStroke(color)} focused={focused} />,
         }}
       />
       <Tabs.Screen
@@ -78,7 +81,7 @@ export default function TabsLayout() {
         options={{
           title: '订单',
           href: isChefView ? null : undefined,
-          tabBarIcon: ({ color, focused }) => <ReceiptIcon color={color} focused={focused} />,
+          tabBarIcon: ({ color, focused }) => <ReceiptIcon color={toStroke(color)} focused={focused} />,
         }}
       />
       <Tabs.Screen
@@ -86,14 +89,14 @@ export default function TabsLayout() {
         options={{
           title: '菜库',
           href: isChefView ? undefined : null,
-          tabBarIcon: ({ color, focused }) => <BookIcon color={color} focused={focused} />,
+          tabBarIcon: ({ color, focused }) => <BookIcon color={toStroke(color)} focused={focused} />,
         }}
       />
       <Tabs.Screen
         name="profile"
         options={{
           title: '我的',
-          tabBarIcon: ({ color, focused }) => <PersonIcon color={color} focused={focused} />,
+          tabBarIcon: ({ color, focused }) => <PersonIcon color={toStroke(color)} focused={focused} />,
         }}
       />
     </Tabs>

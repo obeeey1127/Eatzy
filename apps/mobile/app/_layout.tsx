@@ -8,6 +8,11 @@ import { OfflineBanner, ToastHost } from '../src/components';
 import { useAppStore } from '../src/store/useAppStore';
 import { colors } from '../src/theme/tokens';
 
+// Expo Router 58 通过 unstable_settings 指定冷启动首屏落在 index 跳转闸门
+export const unstable_settings = {
+  initialRouteName: 'index',
+};
+
 export default function RootLayout() {
   const bootstrap = useAppStore((state) => state.bootstrap);
   const isOffline = useAppStore((state) => state.isOffline);
@@ -23,8 +28,6 @@ export default function RootLayout() {
         {/* 断网横幅常驻在最上沿：数据继续用本地缓存，不打断点菜（§7） */}
         <OfflineBanner visible={isOffline} />
         <Stack
-          // 冷启动时首屏直接落在 index 的跳转闸门上，不能有动画闪一下
-          initialRouteName="index"
           screenOptions={{
             headerShown: false,
             contentStyle: { backgroundColor: colors.bg },
