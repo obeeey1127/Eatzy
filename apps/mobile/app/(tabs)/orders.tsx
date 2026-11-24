@@ -12,6 +12,7 @@ import {
   Button,
   Card,
   DiningMetaBar,
+  DishFeedbackBar,
   EmptyState,
   ItemStatusTag,
   OrderStatusTag,
@@ -104,30 +105,40 @@ export default function OrdersScreen() {
               {myItems.length > 0 ? (
                 <View style={styles.items}>
                   {myItems.map((item) => (
-                    <View key={item.id} style={styles.itemRow}>
-                      <View style={styles.itemMain}>
-                        <Text style={styles.itemName}>
-                          {item.dishName}
-                          <Text style={styles.itemQty}> ×{item.quantity}</Text>
-                        </Text>
-                        {item.remark ? (
-                          <Text style={[typography.caption, styles.itemRemark]}>
-                            备注：{item.remark}
+                    <View key={item.id} style={styles.itemWrap}>
+                      <View style={styles.itemRow}>
+                        <View style={styles.itemMain}>
+                          <Text style={styles.itemName}>
+                            {item.dishName}
+                            <Text style={styles.itemQty}> ×{item.quantity}</Text>
                           </Text>
-                        ) : null}
-                        {item.status === 'REJECTED' && item.rejectReason ? (
-                          <Text style={[typography.caption, styles.rejectReason]}>
-                            大厨说：{item.rejectReason}
-                          </Text>
-                        ) : null}
-                        {item.status === 'ADJUSTED' ? (
-                          <Text style={[typography.caption, styles.adjusted]}>
-                            大厨微调成 ×{item.adjustment?.newQuantity ?? item.quantity}
-                            {item.adjustment?.newRemark ? ` · ${item.adjustment.newRemark}` : ''}
-                          </Text>
-                        ) : null}
+                          {item.remark ? (
+                            <Text style={[typography.caption, styles.itemRemark]}>
+                              备注：{item.remark}
+                            </Text>
+                          ) : null}
+                          {item.status === 'REJECTED' && item.rejectReason ? (
+                            <Text style={[typography.caption, styles.rejectReason]}>
+                              大厨说：{item.rejectReason}
+                            </Text>
+                          ) : null}
+                          {item.status === 'ADJUSTED' ? (
+                            <Text style={[typography.caption, styles.adjusted]}>
+                              大厨微调成 ×{item.adjustment?.newQuantity ?? item.quantity}
+                              {item.adjustment?.newRemark ? ` · ${item.adjustment.newRemark}` : ''}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <ItemStatusTag status={item.status} />
                       </View>
-                      <ItemStatusTag status={item.status} />
+                      {(order.status === 'APPROVED' || order.status === 'COMPLETED') &&
+                      (item.status === 'CONFIRMED' || item.status === 'ADJUSTED') ? (
+                        <DishFeedbackBar
+                          orderId={order.id}
+                          dishId={item.dishId}
+                          dishName={item.dishName}
+                        />
+                      ) : null}
                     </View>
                   ))}
                 </View>
@@ -201,6 +212,9 @@ const styles = StyleSheet.create({
     borderTopWidth: hairline,
     borderTopColor: colors.line,
     paddingTop: space.sm,
+  },
+  itemWrap: {
+    gap: 4,
   },
   itemRow: {
     flexDirection: 'row',

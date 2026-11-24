@@ -9,7 +9,16 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Animated, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Animated,
+  Platform,
+  Pressable,
+  Share,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import {
   INGREDIENT_CATEGORY_LABELS,
   type IngredientCategory,
@@ -20,6 +29,7 @@ import {
   BottomSheet,
   Button,
   Card,
+  DiningMetaBar,
   EmptyState,
   StackScaffold,
   TagBadge,
@@ -53,9 +63,13 @@ export default function ShoppingListScreen() {
   const orderId = params.orderId ?? '';
 
   const order = useAppStore((state) => selectOrderById(state, orderId));
+  const familyName = useAppStore(
+    (state) => state.families.find((family) => family.id === state.activeFamilyId)?.name ?? '家里',
+  );
   const list = useAppStore((state) => state.shoppingListByOrder[orderId] ?? null);
   const loadShoppingList = useAppStore((state) => state.loadShoppingList);
   const toggleShoppingItem = useAppStore((state) => state.toggleShoppingItem);
+  const toggleShoppingItemPantry = useAppStore((state) => state.toggleShoppingItemPantry);
   const markAllShoppingBought = useAppStore((state) => state.markAllShoppingBought);
   const addManualShoppingItem = useAppStore((state) => state.addManualShoppingItem);
   const showToast = useAppStore((state) => state.showToast);
@@ -67,6 +81,9 @@ export default function ShoppingListScreen() {
   const [manualAmount, setManualAmount] = useState('');
   const [manualCategory, setManualCategory] = useState<IngredientCategory>('AUXILIARY');
   const [saving, setSaving] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [includeBought, setIncludeBought] = useState(false);
+  const [includePantry, setIncludePantry] = useState(false);
 
   const pantryOpacity = useRef(new Animated.Value(0)).current;
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -98,6 +115,98 @@ export default function ShoppingListScreen() {
   );
   const boughtCount = allItems.filter((item) => item.isBought).length;
   const allBought = allItems.length > 0 && boughtCount === allItems.length;
+
+  /** 按微信易读格式生成纯文本清单，方便直接复制或分享给家人顺路采购 */
+  const shareText = useMemo(() => {
+    if (!list) {
+      return '';
+    }
+    const header = order
+      ? `🛒 ${familyName} · ${mealSlotLabel(order.mealDate, order.mealType)}买菜清单`
+      : `🛒 ${familyName} 买菜清单`;
+    const metaParts: string[] = [];
+    if (order?.dinersCount) metaParts.push(`${order.dinersCount}人`);
+    if (order?.expectedServeTime) metaParts.push(`${order.expectedServeTime}开饭`);
+    if ((order?.tasteTags ?? []).length > 0) metaParts.push(order!.tasteTags.join(' '));
+
+    const lines: string[] = [header];
+    if (metaParts.length > 0) {
+      lines.push(metaParts.join(' · '));
+    }
+
+    let itemTotal = 0;
+    for (const group of list.groups) {
+      const picked = group.items.filter((item) => includeBought || !item.isBought);
+      if (picked.length === 0) {
+        continue;
+      }
+      lines.push('');
+      lines.push(`${CATEGORY_EMOJI[group.category]} ${INGREDIENT_CATEGORY_LABELS[group.category]}`);
+      for (const item of picked) {
+        const sources = Array.from(new Set(item.sources.map((source) => source.dishName)));
+        const mark = item.isBought ? '☑' : '□';
+        const name = item.displayName ?? item.nameNormalized;
+        const srcText = sources.length > 0 ? `（${sources.join('、')}）` : '';
+        lines.push(`${mark} ${name} ${item.displayText}${srcText}`);
+        itemTotal += 1;
+      }
+    }
+
+    if (includePantry) {
+      const pantryPicked = list.pantryItems.filter((item) => includeBought || !item.isBought);
+      if (pantryPicked.length > 0) {
+        lines.push('');
+        lines.push('🧂 常备调料');
+        for (const item of pantryPicked) {
+          const mark = item.isBought ? '☑' : '□';
+          lines.push(`${mark} ${item.displayName ?? item.nameNormalized} ${item.displayText}`);
+          itemTotal += 1;
+        }
+      }
+    }
+
+    if (itemTotal === 0) {
+      lines.push('');
+      lines.push('当前勾选条件下的食材已经全部买齐啦 🎉');
+    } else {
+      lines.push('');
+      // 微信里「待买」比「共 N 项」更像一句人话，收尾时对方不需要再问一句
+      lines.push(includeBought ? `合计 ${itemTotal} 项（含已买）` : `合计 ${itemTotal} 项待买`);
+      if (includePantry) {
+        lines.push('（带 🧂 的是家里还着的常备调料，顺手看看缺不缺）');
+      }
+    }
+    return lines.join('\n');
+  }, [familyName, includeBought, includePantry, list, order]);
+
+  async function handleShare() {
+    if (!shareText) {
+      return;
+    }
+    if (Platform.OS === 'web') {
+      try {
+        const clip = (
+          globalThis as {
+            navigator?: { clipboard?: { writeText?: (value: string) => Promise<void> } };
+          }
+        ).navigator?.clipboard;
+        if (clip?.writeText) {
+          await clip.writeText(shareText);
+          showToast('清单已复制，直接粘贴发给家人吧', 'success');
+        } else {
+          showToast('请长按或全选下方清单文本复制', 'info');
+        }
+      } catch {
+        showToast('请长按或全选下方清单文本复制', 'info');
+      }
+      return;
+    }
+    try {
+      await Share.share({ message: shareText, title: '买菜清单' });
+    } catch {
+      showToast('没能调起系统分享，可以长按下方文本复制', 'warn');
+    }
+  }
 
   function handleToggle(item: ShoppingListItem) {
     toggleShoppingItem(orderId, item.id);
@@ -167,9 +276,19 @@ export default function ShoppingListScreen() {
           : `${allItems.length} 项 · 已买 ${boughtCount}`
       }
       headerRight={
-        <Pressable onPress={() => markAllShoppingBought(orderId)} hitSlop={8}>
-          <Text style={styles.markAll}>全部已买</Text>
-        </Pressable>
+        <View style={styles.headerActions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="复制或发给家人买"
+            onPress={() => setShareOpen(true)}
+            hitSlop={8}
+          >
+            <Text style={styles.shareAction}>📋 发家人</Text>
+          </Pressable>
+          <Pressable onPress={() => markAllShoppingBought(orderId)} hitSlop={8}>
+            <Text style={styles.markAll}>全部已买</Text>
+          </Pressable>
+        </View>
       }
       footer={
         <>
@@ -190,6 +309,13 @@ export default function ShoppingListScreen() {
             />
           )}
           <View style={styles.footerRow}>
+            <Button
+              label="📋 发给家人买"
+              variant="secondary"
+              size="md"
+              onPress={() => setShareOpen(true)}
+              style={styles.footerButton}
+            />
             <Button
               label="+ 手动增补"
               variant="secondary"
@@ -218,6 +344,15 @@ export default function ShoppingListScreen() {
         />
       ) : (
         <>
+          {order ? (
+            <DiningMetaBar
+              dinersCount={order.dinersCount}
+              expectedServeTime={order.expectedServeTime}
+              tasteTags={order.tasteTags}
+              compact
+            />
+          ) : null}
+
           {list.groups.map((group) => (
             <Card key={group.category} padding={space.md} style={styles.groupCard}>
               <View style={styles.groupHeader}>
@@ -234,6 +369,8 @@ export default function ShoppingListScreen() {
                   key={item.id}
                   item={item}
                   onToggle={() => handleToggle(item)}
+                  pantryActionLabel="家里有"
+                  onTogglePantry={() => toggleShoppingItemPantry(orderId, item.id)}
                 />
               ))}
             </Card>
@@ -253,7 +390,7 @@ export default function ShoppingListScreen() {
                 <Text style={styles.pantryChevron}>{pantryOpen ? '▴' : '▾'}</Text>
               </Pressable>
               <Text style={[typography.caption, styles.pantryHint]}>
-                这些默认不算进采购，缺了再点开勾一下。
+                默认不计入待买；某样家里缺了点「缺了必买」立刻挪回上方清单。
               </Text>
               {pantryOpen ? (
                 <Animated.View style={{ opacity: pantryOpacity }}>
@@ -262,6 +399,8 @@ export default function ShoppingListScreen() {
                       key={item.id}
                       item={item}
                       onToggle={() => handleToggle(item)}
+                      pantryActionLabel="缺了，必买"
+                      onTogglePantry={() => toggleShoppingItemPantry(orderId, item.id)}
                     />
                   ))}
                 </Animated.View>
@@ -341,44 +480,126 @@ export default function ShoppingListScreen() {
           })}
         </View>
       </BottomSheet>
+
+      <BottomSheet
+        visible={shareOpen}
+        onClose={() => setShareOpen(false)}
+        title="发给家人买菜"
+        subtitle="已自动排版好主料、辅料与对应菜品，可直接复制或发微信"
+        footer={
+          <>
+            <Button
+              label={Platform.OS === 'web' ? '📋 一键复制清单' : '📤 分享给微信 / 家人'}
+              size="lg"
+              fullWidth
+              onPress={() => {
+                void handleShare();
+              }}
+            />
+            <Button label="关掉" variant="ghost" size="sm" onPress={() => setShareOpen(false)} />
+          </>
+        }
+      >
+        <View style={styles.chipRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: includeBought }}
+            onPress={() => setIncludeBought((value) => !value)}
+            style={[styles.chip, includeBought ? styles.chipActive : null]}
+          >
+            <Text style={[styles.chipText, includeBought ? styles.chipTextActive : null]}>
+              {includeBought ? '✓ 包含已买项' : '包含已买项'}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: includePantry }}
+            onPress={() => setIncludePantry((value) => !value)}
+            style={[styles.chip, includePantry ? styles.chipActive : null]}
+          >
+            <Text style={[styles.chipText, includePantry ? styles.chipTextActive : null]}>
+              {includePantry ? '✓ 包含常备调料' : '包含常备调料'}
+            </Text>
+          </Pressable>
+        </View>
+        <View style={styles.shareBox}>
+          <Text selectable style={styles.sharePreview}>
+            {shareText}
+          </Text>
+        </View>
+      </BottomSheet>
     </StackScaffold>
   );
 }
 
-function ShoppingRow({ item, onToggle }: { item: ShoppingListItem; onToggle: () => void }) {
+function ShoppingRow({
+  item,
+  onToggle,
+  pantryActionLabel,
+  onTogglePantry,
+}: {
+  item: ShoppingListItem;
+  onToggle: () => void;
+  pantryActionLabel?: string;
+  onTogglePantry?: () => void;
+}) {
   const sources = Array.from(new Set(item.sources.map((source) => source.dishName)));
   return (
-    <Pressable
-      accessibilityRole="checkbox"
-      accessibilityState={{ checked: item.isBought }}
-      accessibilityLabel={`${item.displayName ?? item.nameNormalized} ${item.displayText}`}
-      onPress={onToggle}
-      style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
-    >
-      <View style={[styles.checkbox, item.isBought ? styles.checkboxDone : null]}>
-        {item.isBought ? <Text style={styles.checkMark}>✓</Text> : null}
-      </View>
-      <View style={styles.rowMain}>
-        <View style={styles.rowTitleLine}>
-          <Text style={[styles.rowName, item.isBought ? styles.rowDone : null]}>
-            {item.displayName ?? item.nameNormalized}
-          </Text>
-          {item.isManual ? <TagBadge label="手动" tone="muted" /> : null}
+    <View style={styles.row}>
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: item.isBought }}
+        accessibilityLabel={`${item.displayName ?? item.nameNormalized} ${item.displayText}`}
+        onPress={onToggle}
+        style={({ pressed }) => [styles.rowTapArea, pressed ? styles.rowPressed : null]}
+      >
+        <View style={[styles.checkbox, item.isBought ? styles.checkboxDone : null]}>
+          {item.isBought ? <Text style={styles.checkMark}>✓</Text> : null}
         </View>
-        {sources.length > 0 ? (
-          <Text style={styles.rowSources} numberOfLines={1}>
-            来源：{sources.join('、')}
-          </Text>
-        ) : null}
-      </View>
-      <Text style={[styles.rowAmount, item.isBought ? styles.rowDone : null]}>
-        {item.displayText}
-      </Text>
-    </Pressable>
+        <View style={styles.rowMain}>
+          <View style={styles.rowTitleLine}>
+            <Text style={[styles.rowName, item.isBought ? styles.rowDone : null]}>
+              {item.displayName ?? item.nameNormalized}
+            </Text>
+            {item.isManual ? <TagBadge label="手动" tone="muted" /> : null}
+          </View>
+          {sources.length > 0 ? (
+            <Text style={styles.rowSources} numberOfLines={1}>
+              来源：{sources.join('、')}
+            </Text>
+          ) : null}
+        </View>
+        <Text style={[styles.rowAmount, item.isBought ? styles.rowDone : null]}>
+          {item.displayText}
+        </Text>
+      </Pressable>
+      {pantryActionLabel && onTogglePantry ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${item.displayName ?? item.nameNormalized} ${pantryActionLabel}`}
+          onPress={onTogglePantry}
+          hitSlop={6}
+          style={styles.pantryPill}
+        >
+          <Text style={styles.pantryPillText}>{pantryActionLabel}</Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+  },
+  shareAction: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.cinnabar,
+  },
   markAll: {
     fontFamily: fonts.body,
     fontSize: 13,
@@ -410,11 +631,43 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.sm,
+    gap: space.xs,
     minHeight: 52,
-    paddingVertical: 6,
     borderBottomWidth: hairline,
     borderBottomColor: colors.line,
+  },
+  rowTapArea: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    paddingVertical: 6,
+  },
+  pantryPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgSunken,
+  },
+  pantryPillText: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    color: colors.inkSoft,
+  },
+  shareBox: {
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.md,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    padding: space.sm,
+  },
+  sharePreview: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    lineHeight: 20,
+    color: colors.ink,
   },
   rowPressed: {
     backgroundColor: colors.bgSunken,

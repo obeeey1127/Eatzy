@@ -24,6 +24,7 @@ export {
   type TagBadgeProps,
 } from './TagBadge';
 export { OrderWishes, type OrderWishesProps } from './OrderWishes';
+export { DishFeedbackBar, type DishFeedbackBarProps } from './DishFeedbackBar';
 export { EmptyState, type EmptyStateProps } from './EmptyState';
 export {
   Skeleton,

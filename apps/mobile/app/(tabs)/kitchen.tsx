@@ -529,7 +529,7 @@ function KitchenOrderCard({
   const router = useRouter();
   const decideItem = useAppStore((state) => state.decideItem);
   const lockOrder = useAppStore((state) => state.lockOrder);
-  const approveOrder = useAppStore((state) => state.approveOrder);
+  const fastApproveOrder = useAppStore((state) => state.fastApproveOrder);
   const completeOrder = useAppStore((state) => state.completeOrder);
   const showToast = useAppStore((state) => state.showToast);
 
@@ -563,9 +563,15 @@ function KitchenOrderCard({
     (item) => item.status === 'CONFIRMED' || item.status === 'ADJUSTED',
   ).length;
   const wishCount = (order.wishRequests ?? []).length;
+  const pendingWishCount = (order.wishRequests ?? []).filter(
+    (wish) => wish.status === 'PENDING',
+  ).length;
   const acceptedWishCount = (order.wishRequests ?? []).filter(
     (wish) => wish.status === 'ACCEPTED',
   ).length;
+  const canFastApprove =
+    order.items.some((item) => item.status !== 'REJECTED') ||
+    (order.wishRequests ?? []).some((wish) => wish.status !== 'DECLINED');
   const requesters = Array.from(
     new Set([
       ...order.items.map((item) => item.requesterName),
@@ -747,28 +753,54 @@ function KitchenOrderCard({
       ) : null}
 
       {order.status === 'OPEN' ? (
-        <Button
-          label={pendingCount > 0 ? `还有 ${pendingCount} 道没处理` : '锁单并确认开火'}
-          size="lg"
-          fullWidth
-          loading={busy}
-          disabled={pendingCount > 0 || (confirmedCount === 0 && acceptedWishCount === 0)}
-          onPress={() => {
-            void run(lockOrder(order.id));
-          }}
-        />
+        <View style={styles.openActions}>
+          <Button
+            label={
+              pendingCount > 0 || pendingWishCount > 0
+                ? '🔥 全部同意并开火（生成买菜清单）'
+                : '🔥 直接开火（生成买菜清单）'
+            }
+            size="lg"
+            fullWidth
+            loading={busy}
+            disabled={!canFastApprove}
+            onPress={() => {
+              void run(fastApproveOrder(order.id, true));
+            }}
+          />
+          {pendingCount === 0 && (confirmedCount > 0 || acceptedWishCount > 0) ? (
+            <Button
+              label="先仅锁单（暂不生成清单）"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onPress={() => {
+                void run(lockOrder(order.id));
+              }}
+            />
+          ) : null}
+        </View>
       ) : null}
 
       {order.status === 'LOCKED' ? (
-        <Button
-          label="开火（生成买菜清单）"
-          size="lg"
-          fullWidth
-          loading={busy}
-          onPress={() => {
-            void run(approveOrder(order.id));
-          }}
-        />
+        <View style={styles.openActions}>
+          {/* 锁单后开火同样走 O17：锁单时可能还帖着几条没回的心愿菜，一键开火顺手接上，
+              免得大厨在「开火」和「回心愿菜」之间来回切页面。 */}
+          <Button
+            label={
+              pendingWishCount > 0
+                ? `🔥 开火并答应 ${pendingWishCount} 道心愿菜`
+                : '🔥 直接开火（生成买菜清单）'
+            }
+            size="lg"
+            fullWidth
+            loading={busy}
+            disabled={!canFastApprove}
+            onPress={() => {
+              void run(fastApproveOrder(order.id, true));
+            }}
+          />
+        </View>
       ) : null}
 
       {order.status === 'APPROVED' ? (
@@ -1058,6 +1090,13 @@ const styles = StyleSheet.create({
   },
   noteText: {
     color: colors.inkSoft,
+  },
+  openActions: {
+    gap: space.xxs,
+  },
+  fastApproveHint: {
+    textAlign: 'center',
+    color: colors.inkMuted,
   },
   approvedBlock: {
     gap: space.sm,

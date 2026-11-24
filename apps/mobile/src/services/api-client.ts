@@ -32,6 +32,7 @@ import {
   OrderListResponseSchema,
   CreateOrAppendOrderResponseSchema,
   ApproveOrderResponseSchema,
+  FastApproveOrderResponseSchema,
   ShoppingListResponseSchema,
   ShoppingListItemSchema,
   TokenPairSchema,
@@ -40,6 +41,7 @@ import {
   type DishScope,
   type ErrorCode,
   type InviteCodeResponse,
+  type ReviewReaction,
   type TokenPair,
 } from '@eatzy/shared';
 import { z } from 'zod';
@@ -464,11 +466,21 @@ export const orderApi = {
     api.post(API_ROUTES.orders.complete(familyId, orderId), MealOrderSchema),
   shoppingList: (familyId: string, orderId: string) =>
     api.get(API_ROUTES.orders.shoppingList(familyId, orderId), ShoppingListResponseSchema),
-  toggleShoppingItem: (familyId: string, orderId: string, itemId: string, isBought: boolean) =>
+  /**
+   * O12：已买 / 常备调料分组二选一或同时更新。
+   * v1.3 起参数从「裸 isBought」升级成对象，shared 的 ToggleShoppingItemRequestSchema
+   * 要求两者至少给一个，所以这里不做默认值填充，由调用方决定传哪个。
+   */
+  toggleShoppingItem: (
+    familyId: string,
+    orderId: string,
+    itemId: string,
+    patch: { isBought?: boolean; isPantryStaple?: boolean },
+  ) =>
     api.patch(
       API_ROUTES.orders.shoppingListItem(familyId, orderId, itemId),
       ShoppingListItemSchema,
-      { isBought },
+      patch,
     ),
   addManualShoppingItem: (
     familyId: string,
@@ -480,11 +492,35 @@ export const orderApi = {
       ShoppingListItemSchema,
       body,
     ),
-  createReview: (familyId: string, orderId: string, body: { dishId: string; content: string }) =>
+  /**
+   * O14 复盘 / 夸菜：reaction=LIKE 时 content 可省（一键夸），NOTE 需要文字或标签。
+   * 响应体契约未固化（shared 里只有请求 schema），继续用 z.unknown() 接住。
+   */
+  createReview: (
+    familyId: string,
+    orderId: string,
+    body: {
+      dishId: string;
+      reaction?: ReviewReaction;
+      quickTags?: string[];
+      content?: string;
+    },
+  ) =>
     request(API_ROUTES.orders.reviews(familyId, orderId), z.unknown(), {
       method: 'POST',
       body,
     }),
+  /** O17 一键接单开火：把所有待审批菜品置为已同意、待回复心愿菜置为已答应，并生成买菜清单 */
+  fastApprove: (
+    familyId: string,
+    orderId: string,
+    body?: { acceptPendingWishes?: boolean },
+  ) =>
+    api.post(
+      API_ROUTES.orders.fastApprove(familyId, orderId),
+      FastApproveOrderResponseSchema,
+      body ?? {},
+    ),
   /** O15 取消未完结订单（OPEN / LOCKED / APPROVED） */
   cancel: (familyId: string, orderId: string, body?: { reason?: string }) =>
     api.post(API_ROUTES.orders.cancel(familyId, orderId), MealOrderSchema, body ?? {}),

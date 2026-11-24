@@ -26,6 +26,8 @@ export const REALTIME_EVENTS: WsEventName[] = [
   WS_EVENTS.ORDER_CANCELLED,
   // v1.2：大厨回复临时心愿菜（记下了 / 下次吧），食客侧要实时收到
   WS_EVENTS.ORDER_WISH_REPLIED,
+  // v1.3：食客夸菜 / 留反馈，大厨与家人实时收到
+  WS_EVENTS.ORDER_REVIEW_ADDED,
   WS_EVENTS.SHOPPING_ITEM_BOUGHT,
   WS_EVENTS.DISH_CREATED,
   WS_EVENTS.DISH_UPDATED,

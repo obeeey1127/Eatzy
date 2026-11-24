@@ -68,6 +68,8 @@ const MEMBER_KID_ID = '66666666-6666-4666-8666-000000000003';
 
 const ORDER_OPEN_ID = '33333333-3333-4333-8333-000000000001';
 const ORDER_APPROVED_ID = '33333333-3333-4333-8333-000000000002';
+/** v1.3 新增：昨天的已完结餐次，用来直接体验「夸菜 / 写复盘」 */
+export const ORDER_COMPLETED_ID = '33333333-3333-4333-8333-000000000003';
 
 function iso(day: number, hour: number, minute = 0): string {
   const dd = day.toString().padStart(2, '0');
@@ -321,6 +323,9 @@ const REVIEW_RIBS: CookingReviewItem = {
   orderId: ORDER_APPROVED_ID,
   authorId: CHEF_ID,
   authorName: '王建国',
+  authorRole: 'CHEF',
+  reaction: 'NOTE',
+  quickTags: [],
   content: '这次糖色刚好，排骨收得亮。冰糖下锅后一直小火，闻到焦糖香就下排骨。',
   createdAt: iso(21, 12, 40),
 };
@@ -331,8 +336,56 @@ const REVIEW_TOMATO: CookingReviewItem = {
   orderId: ORDER_APPROVED_ID,
   authorId: CHEF_ID,
   authorName: '王建国',
+  authorRole: 'CHEF',
+  reaction: 'NOTE',
+  quickTags: [],
   content: '番茄先炒出沙再回鸡蛋，汤汁才挂得住饭。小宝说这次比上次好吃。',
   createdAt: iso(21, 12, 35),
+};
+
+/**
+ * v1.3 食客夸菜反馈：红烧排骨是家里口碑最好的一道，预置两条真实形状的 DINER 评价。
+ * 字段严格对齐 CookingReviewItemSchema——reaction 必须是 LIKE/NOTE，quickTags 每条 1~16 字，
+ * content 不能为空串（食客只点赞时也要落一句人话，后端 O14 同样这么写）。
+ */
+const REVIEW_RIBS_LIKE_WIFE: CookingReviewItem = {
+  id: '99999999-9999-4999-8999-000000000011',
+  dishId: DISH_IDS.ribs,
+  orderId: ORDER_COMPLETED_ID,
+  authorId: DINER_WIFE_ID,
+  authorName: '李慧',
+  authorRole: 'DINER',
+  reaction: 'LIKE',
+  quickTags: ['超下饭', '咸淡刚好'],
+  content: '👍 好吃再做',
+  createdAt: iso(22, 19, 20),
+};
+
+const REVIEW_RIBS_LIKE_KID: CookingReviewItem = {
+  id: '99999999-9999-4999-8999-000000000012',
+  dishId: DISH_IDS.ribs,
+  orderId: ORDER_COMPLETED_ID,
+  authorId: DINER_KID_ID,
+  authorName: '王小宝',
+  authorRole: 'DINER',
+  reaction: 'LIKE',
+  quickTags: ['火候绝了'],
+  content: '排骨好嫩，下次还要吃！',
+  createdAt: iso(22, 19, 26),
+};
+
+/** 番茄炒蛋一条带建议标签的食客反馈，方便演示「下次少盐」这类口味调整 */
+const REVIEW_TOMATO_FEEDBACK: CookingReviewItem = {
+  id: '99999999-9999-4999-8999-000000000013',
+  dishId: DISH_IDS.tomatoEgg,
+  orderId: ORDER_COMPLETED_ID,
+  authorId: DINER_WIFE_ID,
+  authorName: '李慧',
+  authorRole: 'DINER',
+  reaction: 'NOTE',
+  quickTags: ['下次少盐'],
+  content: '今天番茄偏酸，糖可以多一点点。',
+  createdAt: iso(22, 19, 32),
 };
 
 export function createMockDishDetails(): DishDetail[] {
@@ -352,9 +405,11 @@ export function createMockDishDetails(): DishDetail[] {
       externalLinks: [BILIBILI_LINK],
       sourceType: 'MANUAL',
       successCookCount: 12,
+      // v1.3 口碑：家里两位食客都夸过这道菜，厨房模式要能一眼看到「夸过 N 次」
+      likeCount: 12,
       createdBy: CHEF_ID,
       createdAt: iso(1, 10),
-      updatedAt: iso(21, 13),
+      updatedAt: iso(22, 19, 26),
       ingredients: [
         ingredient(DISH_IDS.ribs, '猪排骨', 600, 'g', 'MAIN', false, 'WEIGHT'),
         ingredient(DISH_IDS.ribs, '冰糖', 30, 'g', 'SEASONING', true, 'WEIGHT'),
@@ -363,7 +418,7 @@ export function createMockDishDetails(): DishDetail[] {
         ingredient(DISH_IDS.ribs, '姜', 3, '片', 'AUXILIARY', false, 'COUNT'),
         ingredient(DISH_IDS.ribs, '八角', 2, '颗', 'SEASONING', true, 'COUNT'),
       ],
-      recentReviews: [REVIEW_RIBS],
+      recentReviews: [REVIEW_RIBS_LIKE_KID, REVIEW_RIBS_LIKE_WIFE, REVIEW_RIBS],
     },
     {
       id: DISH_IDS.tomatoEgg,
@@ -378,9 +433,10 @@ export function createMockDishDetails(): DishDetail[] {
       externalLinks: [],
       sourceType: 'MANUAL',
       successCookCount: 26,
+      likeCount: 8,
       createdBy: CHEF_ID,
       createdAt: iso(1, 10),
-      updatedAt: iso(21, 13),
+      updatedAt: iso(22, 19, 32),
       ingredients: [
         ingredient(DISH_IDS.tomatoEgg, '番茄', 2, '个', 'MAIN', false, 'COUNT'),
         ingredient(DISH_IDS.tomatoEgg, '鸡蛋', 150, 'g', 'MAIN', false, 'WEIGHT'),
@@ -388,7 +444,7 @@ export function createMockDishDetails(): DishDetail[] {
         ingredient(DISH_IDS.tomatoEgg, '白糖', 5, 'g', 'SEASONING', true, 'WEIGHT'),
         ingredient(DISH_IDS.tomatoEgg, '盐', null, '适量', 'SEASONING', true, 'FUZZY'),
       ],
-      recentReviews: [REVIEW_TOMATO],
+      recentReviews: [REVIEW_TOMATO_FEEDBACK, REVIEW_TOMATO],
     },
     {
       id: DISH_IDS.tomatoSoup,
@@ -403,6 +459,7 @@ export function createMockDishDetails(): DishDetail[] {
       externalLinks: [],
       sourceType: 'MANUAL',
       successCookCount: 9,
+      likeCount: 3,
       createdBy: CHEF_ID,
       createdAt: iso(2, 8),
       updatedAt: iso(20, 19),
@@ -429,6 +486,7 @@ export function createMockDishDetails(): DishDetail[] {
       externalLinks: [XIACHUFANG_LINK],
       sourceType: 'MANUAL',
       successCookCount: 7,
+      likeCount: 5,
       createdBy: CHEF_ID,
       createdAt: iso(4, 11),
       updatedAt: iso(19, 18),
@@ -454,6 +512,7 @@ export function createMockDishDetails(): DishDetail[] {
       externalLinks: [],
       sourceType: 'MANUAL',
       successCookCount: 4,
+      likeCount: 2,
       createdBy: CHEF_ID,
       createdAt: iso(5, 9),
       updatedAt: iso(18, 19),
@@ -733,6 +792,57 @@ export function createMockOrders(): MealOrder[] {
     }),
   ];
 
+  /**
+   * v1.3 演示用已完结餐次（昨天晚餐）。
+   * 不能动今天晚餐那单（OPEN，模块 2 的审批演示靠它），所以另开一单：
+   * 食客可以在「我的订单」里直接体验「👍 好吃再做 / 💬 留反馈」，
+   * 大厨也能在厨房看到已完成餐次的口碑沉淀。
+   */
+  const completedItems: OrderItem[] = [
+    orderItem({
+      id: '44444444-4444-4444-8444-000000000021',
+      orderId: ORDER_COMPLETED_ID,
+      requesterId: DINER_WIFE_ID,
+      requesterName: '李慧',
+      dishId: DISH_IDS.ribs,
+      dishName: '红烧排骨',
+      quantity: 1,
+      remark: null,
+      status: 'CONFIRMED',
+      createdAt: iso(22, 9, 12),
+      decidedBy: CHEF_ID,
+      decidedAt: iso(22, 9, 20),
+    }),
+    orderItem({
+      id: '44444444-4444-4444-8444-000000000022',
+      orderId: ORDER_COMPLETED_ID,
+      requesterId: DINER_KID_ID,
+      requesterName: '王小宝',
+      dishId: DISH_IDS.ribs,
+      dishName: '红烧排骨',
+      quantity: 1,
+      remark: '多留点汤汁拌饭',
+      status: 'CONFIRMED',
+      createdAt: iso(22, 9, 15),
+      decidedBy: CHEF_ID,
+      decidedAt: iso(22, 9, 20),
+    }),
+    orderItem({
+      id: '44444444-4444-4444-8444-000000000023',
+      orderId: ORDER_COMPLETED_ID,
+      requesterId: DINER_WIFE_ID,
+      requesterName: '李慧',
+      dishId: DISH_IDS.tomatoEgg,
+      dishName: '番茄炒蛋',
+      quantity: 1,
+      remark: null,
+      status: 'CONFIRMED',
+      createdAt: iso(22, 9, 16),
+      decidedBy: CHEF_ID,
+      decidedAt: iso(22, 9, 20),
+    }),
+  ];
+
   return [
     {
       id: ORDER_OPEN_ID,
@@ -787,6 +897,32 @@ export function createMockOrders(): MealOrder[] {
       items: approvedItems,
       createdAt: iso(21, 9, 12),
       updatedAt: iso(21, 9, 35),
+    },
+    {
+      id: ORDER_COMPLETED_ID,
+      familyId: MOCK_FAMILY_ID,
+      mealDate: addDaysToCalendarDate(todayCalendarDate(), -1),
+      mealType: 'DINNER',
+      status: 'COMPLETED',
+      note: '昨天这顿吃得干净，排骨汤汁都拌饭了',
+      dinersCount: 3,
+      expectedServeTime: '18:30',
+      tasteTags: ['清淡'],
+      wishRequests: [],
+      chefUserId: CHEF_ID,
+      chefNickname: '王建国',
+      lockedBy: CHEF_ID,
+      lockedByName: '王建国',
+      lockedAt: iso(22, 9, 22),
+      approvedAt: iso(22, 9, 25),
+      completedAt: iso(22, 19, 40),
+      cancelledBy: null,
+      cancelledAt: null,
+      cancelReason: null,
+      version: 6,
+      items: completedItems,
+      createdAt: iso(22, 9, 12),
+      updatedAt: iso(22, 19, 40),
     },
   ];
 }

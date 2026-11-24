@@ -15,21 +15,31 @@ import {
   Alert,
   BackHandler,
   Linking,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  Vibration,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   EXTERNAL_LINK_PLATFORM_LABELS,
+  KITCHEN_TIMER_PRESET_MINUTES,
   type DishDetail,
   type OrderItem,
 } from '@eatzy/shared';
 
-import { BottomSheet, Button, Card, EmptyState } from '../../../src/components';
+import {
+  BottomSheet,
+  Button,
+  Card,
+  DiningMetaBar,
+  EmptyState,
+  TagBadge,
+} from '../../../src/components';
 import { mealSlotLabel } from '../../../src/services/mock-data';
 import { selectOrderById, useAppStore } from '../../../src/store/useAppStore';
 import {
@@ -41,6 +51,20 @@ import {
   radius,
   space,
 } from '../../../src/theme/tokens';
+
+interface CookTimer {
+  id: string;
+  label: string;
+  totalSec: number;
+  remainingSec: number;
+  running: boolean;
+  finished: boolean;
+}
+
+let cookTimerSeq = 0;
+
+/** 灶台上同时开 3 个已经够用（炖锅 / 汤 / 电饭煲），再多反而容易看错 */
+const MAX_COOK_TIMERS = 3;
 
 function formatClock(totalSeconds: number): string {
   const minutes = Math.floor(totalSeconds / 60)
@@ -85,6 +109,11 @@ export default function KitchenCookScreen() {
   const [elapsed, setElapsed] = useState(0);
   const [running, setRunning] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [timers, setTimers] = useState<CookTimer[]>([]);
+  const [customTimerOpen, setCustomTimerOpen] = useState(false);
+  const [customMinutes, setCustomMinutes] = useState('15');
+  const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const vibratedTimerIdsRef = useRef<Set<string>>(new Set());
 
   /** 只有「已同意 / 已微调」的菜才会进厨房，驳回的不做 */
   const cookItems = useMemo<OrderItem[]>(() => {
@@ -96,7 +125,13 @@ export default function KitchenCookScreen() {
     );
   }, [order]);
 
-  const current = cookItems[index] ?? null;
+  const acceptedWishes = useMemo(
+    () => (order?.wishRequests ?? []).filter((wish) => wish.status === 'ACCEPTED'),
+    [order],
+  );
+  const wishOnlyMode = cookItems.length === 0 && acceptedWishes.length > 0;
+  const safeIndex = cookItems.length === 0 ? 0 : Math.min(index, cookItems.length - 1);
+  const current = cookItems[safeIndex] ?? null;
 
   const detailById = useMemo(() => {
     const map = new Map<string, DishDetail>();
@@ -137,8 +172,72 @@ export default function KitchenCookScreen() {
     };
   }, [running]);
 
+  const hasRunningCountdown = timers.some((timer) => timer.running && timer.remainingSec > 0);
+  useEffect(() => {
+    if (!hasRunningCountdown) {
+      if (countdownRef.current) {
+        clearInterval(countdownRef.current);
+        countdownRef.current = null;
+      }
+      return;
+    }
+    countdownRef.current = setInterval(() => {
+      setTimers((prev) =>
+        prev.map((timer) => {
+          if (!timer.running) {
+            return timer;
+          }
+          if (timer.remainingSec <= 1) {
+            return { ...timer, remainingSec: 0, running: false, finished: true };
+          }
+          return { ...timer, remainingSec: timer.remainingSec - 1 };
+        }),
+      );
+    }, 1000);
+    return () => {
+      if (countdownRef.current) {
+        clearInterval(countdownRef.current);
+        countdownRef.current = null;
+      }
+    };
+  }, [hasRunningCountdown]);
+
+  // 倒计时走完时震动一次提醒大厨看锅（Web 不调 Vibration）
+  useEffect(() => {
+    for (const timer of timers) {
+      if (timer.finished && !vibratedTimerIdsRef.current.has(timer.id)) {
+        vibratedTimerIdsRef.current.add(timer.id);
+        if (Platform.OS !== 'web') {
+          Vibration.vibrate([0, 400, 200, 400, 200, 600]);
+        }
+      }
+    }
+  }, [timers]);
+
+  const addCountdownTimer = (minutes: number) => {
+    const clamped = Math.max(1, Math.min(120, Math.round(minutes)));
+    if (timers.length >= MAX_COOK_TIMERS) {
+      showToast(`最多同时开 ${MAX_COOK_TIMERS} 个倒计时，先关掉一个不用的`, 'warn');
+      return;
+    }
+    cookTimerSeq += 1;
+    const totalSec = clamped * 60;
+    const label = current?.dishName ?? acceptedWishes[0]?.dishName ?? '炖煮计时';
+    setTimers((prev) => [
+      ...prev,
+      {
+        id: `timer-${cookTimerSeq}`,
+        label,
+        totalSec,
+        remainingSec: totalSec,
+        running: true,
+        finished: false,
+      },
+    ]);
+  };
+
   const confirmLeave = () => {
-    Alert.alert('离开厨房模式？', '计时会暂停，已勾选的配料会保留在这一页。', [
+    Alert.alert('离开厨房模式？', '已开的倒计时会全部停掉，已勾选的配料也会回到未勾状态。', [
       { text: '继续做菜', style: 'cancel' },
       {
         text: '先离开',
@@ -177,13 +276,43 @@ export default function KitchenCookScreen() {
     });
   };
 
-  const markDone = () => {
+  /**
+   * 「✓ 标为已出锅」：1 键标绿 + 自动跳到下一道还没出锅的菜。
+   * 写复盘走单独的「📝 顺手记心得」，两件事解耦——炖手菜出锅时绝不能被弹窗硬卡住。
+   */
+  const markDoneAndAdvance = (announce: boolean) => {
+    if (!current || doneItemIds.includes(current.id)) {
+      return;
+    }
+    const nextDone = [...doneItemIds, current.id];
+    setDoneItemIds(nextDone);
+    if (announce) {
+      showToast(`✓ 「${current.dishName}」已出锅`, 'success');
+    }
+    // 优先往后找，到尾了再回头找前面漏掉的，最后一道也不强跳
+    const nextUnfinished = cookItems.findIndex(
+      (item, idx) => idx > safeIndex && !nextDone.includes(item.id),
+    );
+    const fallbackUnfinished =
+      nextUnfinished >= 0
+        ? nextUnfinished
+        : cookItems.findIndex((item) => !nextDone.includes(item.id));
+    if (fallbackUnfinished >= 0) {
+      setIndex(fallbackUnfinished);
+    }
+  };
+
+  const toggleDoneCurrent = () => {
     if (!current) {
       return;
     }
-    setDoneItemIds((state) =>
-      state.includes(current.id) ? state : [...state, current.id],
-    );
+    // 再点一次 = 撤销出锅，留在原地让人看清楚撤的是哪道
+    if (doneItemIds.includes(current.id)) {
+      setDoneItemIds((state) => state.filter((id) => id !== current.id));
+      showToast(`已撤销「${current.dishName}」的出锅标记`, 'info');
+      return;
+    }
+    markDoneAndAdvance(true);
   };
 
   const finishReview = async (content: string | null) => {
@@ -191,8 +320,8 @@ export default function KitchenCookScreen() {
       return;
     }
     if (content === null) {
-      // 跳过也要把这道理标记完成：不能因为不想写字就卡住整餐
-      markDone();
+      // 跳过也要把这道理标为出锅：不能因为不想写字就卡住整餐
+      markDoneAndAdvance(false);
       setReviewOpen(false);
       setReviewText('');
       return;
@@ -204,7 +333,7 @@ export default function KitchenCookScreen() {
       showToast(result.message, 'warn');
       return;
     }
-    markDone();
+    markDoneAndAdvance(false);
     setReviewOpen(false);
     setReviewText('');
   };
@@ -218,7 +347,7 @@ export default function KitchenCookScreen() {
     router.replace('/(tabs)/kitchen');
   };
 
-  if (!order || cookItems.length === 0) {
+  if (!order || (cookItems.length === 0 && acceptedWishes.length === 0)) {
     return (
       <>
         <Stack.Screen options={{ gestureEnabled: false, headerShown: false }} />
@@ -235,11 +364,20 @@ export default function KitchenCookScreen() {
     );
   }
 
-  const allDone = doneItemIds.length >= cookItems.length;
+  const allDone = wishOnlyMode || doneItemIds.length >= cookItems.length;
   const ingredients = currentDetail?.ingredients ?? [];
-  const pinnedTip = currentDetail?.recentReviews[0]?.content ?? currentDetail?.myNotes ?? null;
+  const pinnedReview =
+    currentDetail?.recentReviews.find((review) => review.reaction !== 'LIKE') ?? null;
+  const pinnedTip = pinnedReview?.content ?? currentDetail?.myNotes ?? null;
   const teachingLink = currentDetail?.externalLinks[0] ?? null;
   const reviewHistory = currentDetail?.recentReviews ?? [];
+  // 时间线只放「烹饪心得」：食客的夸菜在下面单独的口碑卡里，混在一起会淹没踩坑提醒
+  const noteHistory = reviewHistory.filter(
+    (review) => review.reaction !== 'LIKE' && review.id !== pinnedReview?.id,
+  );
+  const dinerFeedbacks = reviewHistory.filter((review) => review.authorRole === 'DINER');
+  const likeCount = currentDetail?.likeCount ?? 0;
+  const finishedTimers = timers.filter((timer) => timer.finished);
 
   return (
     <>
@@ -259,12 +397,15 @@ export default function KitchenCookScreen() {
           </Pressable>
           <View style={styles.headerText}>
             <Text style={styles.headerTitle} numberOfLines={1}>
-              🔥 {current?.dishName ?? '这道菜'}
+              🔥 {current?.dishName ?? acceptedWishes[0]?.dishName ?? '准备开火'}
               {current && current.quantity > 1 ? ` ×${current.quantity}` : ''}
             </Text>
             <Text style={styles.headerMeta} numberOfLines={1}>
-              {mealSlotLabel(order.mealDate, order.mealType)} · 第 {index + 1}/
-              {cookItems.length} 道
+              {wishOnlyMode
+                ? `${mealSlotLabel(order.mealDate, order.mealType)} · ${acceptedWishes.length} 道心愿菜`
+                : `${mealSlotLabel(order.mealDate, order.mealType)} · 第 ${safeIndex + 1}/${
+                    cookItems.length
+                  } 道（已出锅 ${doneItemIds.length}）`}
             </Text>
           </View>
           <View style={styles.timerBox}>
@@ -297,47 +438,233 @@ export default function KitchenCookScreen() {
 
         <View style={styles.awakeBar}>
           <Text style={styles.awakeText}>☀ 屏幕常亮</Text>
-          <Text style={styles.awakeHint}>做菜时屏幕不会自动熄灭</Text>
+          <Text style={styles.awakeHint}>做菜不熄屏 · 切菜不停倒计时</Text>
+        </View>
+
+        {/* 到点高亮告警横幅：不依赖系统声音，看一眼就注意到 */}
+        {finishedTimers.map((timer) => (
+          <View key={timer.id} style={styles.timerAlert}>
+            <Text style={styles.timerAlertText}>
+              ⏰ 「{timer.label}」时间到！注意关火看锅
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setTimers((prev) => prev.filter((item) => item.id !== timer.id))}
+              style={styles.timerAlertBtn}
+            >
+              <Text style={styles.timerAlertBtnText}>知道了</Text>
+            </Pressable>
+          </View>
+        ))}
+
+        {/* 快捷炖煮倒计时条（切菜不重置，最多 3 路并行） */}
+        <View style={styles.countdownSection}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.countdownPresets}
+          >
+            <Text style={styles.countdownTitle}>⏱ 倒计时：</Text>
+            {KITCHEN_TIMER_PRESET_MINUTES.map((min) => (
+              <Pressable
+                key={min}
+                accessibilityRole="button"
+                disabled={timers.length >= MAX_COOK_TIMERS}
+                onPress={() => addCountdownTimer(min)}
+                style={[
+                  styles.presetChip,
+                  timers.length >= MAX_COOK_TIMERS ? styles.presetChipDisabled : null,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.presetChipText,
+                    timers.length >= MAX_COOK_TIMERS ? styles.presetChipTextDisabled : null,
+                  ]}
+                >
+                  {min}分
+                </Text>
+              </Pressable>
+            ))}
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setCustomMinutes('15');
+                setCustomTimerOpen(true);
+              }}
+              style={[styles.presetChip, styles.presetChipCustom]}
+            >
+              <Text style={styles.presetChipText}>＋自定义</Text>
+            </Pressable>
+          </ScrollView>
+
+          {timers.length > 0 ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.activeTimersRow}
+            >
+              {timers.map((timer) => (
+                <View
+                  key={timer.id}
+                  style={[
+                    styles.timerPill,
+                    timer.finished ? styles.timerPillFinished : null,
+                  ]}
+                >
+                  <View style={styles.timerPillInfo}>
+                    <Text style={styles.timerPillLabel} numberOfLines={1}>
+                      {timer.label}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.timerPillClock,
+                        timer.finished ? styles.timerPillClockDone : null,
+                      ]}
+                    >
+                      {timer.finished ? '00:00' : formatClock(timer.remainingSec)}
+                    </Text>
+                  </View>
+                  {!timer.finished ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() =>
+                        setTimers((prev) =>
+                          prev.map((item) =>
+                            item.id === timer.id ? { ...item, running: !item.running } : item,
+                          ),
+                        )
+                      }
+                      style={styles.timerPillBtn}
+                    >
+                      <Text style={styles.timerPillBtnText}>{timer.running ? '⏸' : '▶'}</Text>
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() =>
+                      setTimers((prev) =>
+                        prev.map((item) =>
+                          item.id === timer.id
+                            ? {
+                                ...item,
+                                remainingSec: item.remainingSec + 60,
+                                totalSec: Math.max(item.totalSec, item.remainingSec + 60),
+                                finished: false,
+                                running: true,
+                              }
+                            : item,
+                        ),
+                      )
+                    }
+                    style={styles.timerPillBtn}
+                  >
+                    <Text style={styles.timerPillBtnText}>+1分</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() =>
+                      setTimers((prev) => prev.filter((item) => item.id !== timer.id))
+                    }
+                    style={styles.timerPillBtn}
+                  >
+                    <Text style={styles.timerPillBtnText}>×</Text>
+                  </Pressable>
+                </View>
+              ))}
+            </ScrollView>
+          ) : null}
         </View>
 
         {/* 菜品快捷切换条 */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.switcherContent}
-          style={styles.switcher}
-        >
-          {cookItems.map((item, itemIndex) => {
-            const active = itemIndex === index;
-            const done = doneItemIds.includes(item.id);
-            return (
-              <Pressable
-                key={item.id}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                onPress={() => setIndex(itemIndex)}
-                style={[styles.switchChip, active ? styles.switchChipActive : null]}
-              >
-                <Text
-                  style={[styles.switchText, active ? styles.switchTextActive : null]}
-                  numberOfLines={1}
+        {cookItems.length > 0 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.switcherContent}
+            style={styles.switcher}
+          >
+            {cookItems.map((item, itemIndex) => {
+              const active = itemIndex === safeIndex;
+              const done = doneItemIds.includes(item.id);
+              return (
+                <Pressable
+                  key={item.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => setIndex(itemIndex)}
+                  style={[
+                    styles.switchChip,
+                    active ? styles.switchChipActive : done ? styles.switchChipDone : null,
+                  ]}
                 >
-                  {done ? '✓ ' : ''}
-                  {item.dishName}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+                  <Text
+                    style={[
+                      styles.switchText,
+                      active ? styles.switchTextActive : done ? styles.switchTextDone : null,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {done ? '✓ ' : ''}
+                    {item.dishName}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
 
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-          {/* 置顶朱砂警示框：上次踩坑 */}
-          {pinnedTip ? (
-            <View style={styles.warnBox}>
-              <Text style={styles.warnLabel}>⚠ 上次踩坑 / 历史心得</Text>
-              <Text style={styles.warnBody}>{pinnedTip}</Text>
-            </View>
+          <DiningMetaBar
+            dinersCount={order.dinersCount}
+            expectedServeTime={order.expectedServeTime}
+            tasteTags={order.tasteTags}
+          />
+
+          {acceptedWishes.length > 0 ? (
+            <Card tone="wash" padding={space.md} style={styles.wishReminder}>
+              <Text style={styles.wishTitle}>✨ 已答应的心愿菜（别忘了顺手做上）</Text>
+              {acceptedWishes.map((wish) => (
+                <Text key={wish.id} style={kitchenTypography.body}>
+                  • {wish.dishName}（{wish.requesterName}）
+                  {wish.remark ? ` · ${wish.remark}` : ''}
+                </Text>
+              ))}
+            </Card>
           ) : null}
+
+          {current ? (
+            <>
+              {/* 置顶朱砂警示框：上次踩坑 */}
+              {pinnedTip ? (
+                <View style={styles.warnBox}>
+                  <Text style={styles.warnLabel}>⚠ 上次踩坑 / 历史心得</Text>
+                  <Text style={styles.warnBody}>{pinnedTip}</Text>
+                </View>
+              ) : null}
+
+              {/* v1.3：家人口碑 & 口味反馈：砂锅前先看一眼家里人夸过什么、提醒少放什么 */}
+              {likeCount > 0 || dinerFeedbacks.length > 0 ? (
+                <Card padding={space.md} style={styles.section}>
+                  <View style={styles.praiseHeader}>
+                    <Text style={styles.sectionTitle}>
+                      {likeCount > 0 ? `👍 家人夸过 ${likeCount} 次` : '💬 家人反馈'}
+                    </Text>
+                    {dinerFeedbacks.length > 0 ? (
+                      <TagBadge label={`近期口碑 ${dinerFeedbacks.length} 条`} tone="amber" />
+                    ) : null}
+                  </View>
+                  {dinerFeedbacks.slice(0, 3).map((review) => (
+                    <View key={review.id} style={styles.reviewRow}>
+                      <Text style={kitchenTypography.caption}>
+                        {review.authorName} ·{' '}
+                        {review.quickTags.length > 0 ? review.quickTags.join('、') : '点了个赞'}
+                      </Text>
+                      <Text style={kitchenTypography.body}>{review.content}</Text>
+                    </View>
+                  ))}
+                </Card>
+              ) : null}
 
           {ingredients.length > 0 ? (
             <Card padding={space.md} style={styles.section}>
@@ -385,32 +712,34 @@ export default function KitchenCookScreen() {
             </Card>
           ) : null}
 
-          <Card padding={space.md} style={styles.section}>
-            <Text style={styles.sectionTitle}>👨‍🍳 做法</Text>
-            <Text style={kitchenTypography.body}>
-              {currentDetail?.myNotes?.trim().length
-                ? currentDetail.myNotes
-                : '这道菜还没写做法笔记。做完之后在复盘里写一句，下次就顺手了。'}
-            </Text>
-            {teachingLink ? (
-              <Button
-                label={`📺 看${EXTERNAL_LINK_PLATFORM_LABELS[teachingLink.platform]}教学`}
-                variant="secondary"
-                size="lg"
-                fullWidth
-                onPress={() => {
-                  void Linking.openURL(teachingLink.url).catch(() =>
-                    showToast('没能打开链接，可以复制到浏览器试试', 'warn'),
-                  );
-                }}
-              />
-            ) : null}
-          </Card>
+          {current ? (
+            <Card padding={space.md} style={styles.section}>
+              <Text style={styles.sectionTitle}>👨‍🍳 做法</Text>
+              <Text style={kitchenTypography.body}>
+                {currentDetail?.myNotes?.trim().length
+                  ? currentDetail.myNotes
+                  : '这道菜还没写做法笔记。做完之后在复盘里写一句，下次就顺手了。'}
+              </Text>
+              {teachingLink ? (
+                <Button
+                  label={`📺 看${EXTERNAL_LINK_PLATFORM_LABELS[teachingLink.platform]}教学`}
+                  variant="secondary"
+                  size="lg"
+                  fullWidth
+                  onPress={() => {
+                    void Linking.openURL(teachingLink.url).catch(() =>
+                      showToast('没能打开链接，可以复制到浏览器试试', 'warn'),
+                    );
+                  }}
+                />
+              ) : null}
+            </Card>
+          ) : null}
 
-          {reviewHistory.length > 1 ? (
+          {current && noteHistory.length > 0 ? (
             <Card padding={space.md} style={styles.section}>
               <Text style={styles.sectionTitle}>📝 复盘时间线</Text>
-              {reviewHistory.slice(1, 5).map((review) => (
+              {noteHistory.slice(0, 4).map((review) => (
                 <View key={review.id} style={styles.reviewRow}>
                   <Text style={kitchenTypography.caption}>
                     {review.authorName} · {review.createdAt.slice(0, 10)}
@@ -420,6 +749,8 @@ export default function KitchenCookScreen() {
               ))}
             </Card>
           ) : null}
+          </>
+          ) : null}
 
           {allDone ? (
             <Card tone="moss" padding={space.md} style={styles.section}>
@@ -427,56 +758,118 @@ export default function KitchenCookScreen() {
               <Text style={kitchenTypography.body}>
                 通知家人开饭吧。这一餐会归档到历史，复盘留在菜库里。
               </Text>
-              <Button
-                label="通知家人开饭啦"
-                size="lg"
-                fullWidth
-                onPress={() => {
-                  void finishMeal();
-                }}
-              />
             </Card>
           ) : null}
         </ScrollView>
 
-        {/* 底部防误触大按钮（≥56pt，间距 ≥12pt） */}
-        <View style={styles.actionBar}>
-          <View style={styles.actionRow}>
+        {/* 底部防误触大按钮（≥56pt，间距 ≥12pt）；切菜绝不清零倒计时 */}
+        {allDone ? (
+          <View style={styles.actionBar}>
             <Button
-              label="← 上一道"
-              variant="secondary"
+              label="🎉 通知家人开饭啦"
               size="lg"
-              disabled={index === 0}
+              fullWidth
               onPress={() => {
-                setIndex((value) => Math.max(0, value - 1));
-                setRunning(false);
-                setElapsed(0);
+                void finishMeal();
               }}
-              style={styles.actionSide}
             />
+            {cookItems.length > 0 ? (
+              <Button
+                label="↩ 还有菜没出锅？回去继续"
+                variant="ghost"
+                size="sm"
+                onPress={() => {
+                  const pendingIndex = cookItems.findIndex(
+                    (item) => !doneItemIds.includes(item.id),
+                  );
+                  if (pendingIndex >= 0) {
+                    setIndex(pendingIndex);
+                  }
+                }}
+              />
+            ) : null}
+          </View>
+        ) : cookItems.length > 0 && current ? (
+          <View style={styles.actionBar}>
+            <View style={styles.actionRow}>
+              <Button
+                label="← 上一道"
+                variant="secondary"
+                size="lg"
+                disabled={safeIndex === 0}
+                onPress={() => setIndex((value) => Math.max(0, value - 1))}
+                style={styles.actionSide}
+              />
+              <Button
+                label="📝 记心得"
+                variant="secondary"
+                size="lg"
+                onPress={() => setReviewOpen(true)}
+                style={styles.actionSide}
+              />
+              <Button
+                label="下一道 →"
+                variant="secondary"
+                size="lg"
+                disabled={safeIndex >= cookItems.length - 1}
+                onPress={() => setIndex((value) => Math.min(cookItems.length - 1, value + 1))}
+                style={styles.actionSide}
+              />
+            </View>
             <Button
-              label="下一道 →"
-              variant="secondary"
+              label={
+                doneItemIds.includes(current.id)
+                  ? '✓ 已出锅（点此撤回）'
+                  : '✓ 标为已出锅'
+              }
+              variant={doneItemIds.includes(current.id) ? 'secondary' : 'primary'}
               size="lg"
-              disabled={index >= cookItems.length - 1}
-              onPress={() => {
-                setIndex((value) => Math.min(cookItems.length - 1, value + 1));
-                setRunning(false);
-                setElapsed(0);
-              }}
-              style={styles.actionSide}
+              fullWidth
+              onPress={toggleDoneCurrent}
             />
           </View>
-          <Button
-            label={doneItemIds.includes(current?.id ?? '') ? '✅ 这道已完成' : '✅ 这道完成（写复盘）'}
-            size="lg"
-            fullWidth
-            onPress={() => {
-              setRunning(false);
-              setReviewOpen(true);
-            }}
+        ) : null}
+
+        <BottomSheet
+          visible={customTimerOpen}
+          onClose={() => setCustomTimerOpen(false)}
+          title="自定义炖煮倒计时"
+          subtitle="输入分钟数（1~120 分钟），切菜时会在后台继续计时"
+          footer={
+            <>
+              <Button
+                label="开始倒计时"
+                size="lg"
+                fullWidth
+                onPress={() => {
+                  const mins = Number.parseInt(customMinutes.trim(), 10);
+                  if (!Number.isFinite(mins) || mins < 1 || mins > 120) {
+                    showToast('请填 1~120 之间的分钟数', 'warn');
+                    return;
+                  }
+                  setCustomTimerOpen(false);
+                  addCountdownTimer(mins);
+                }}
+              />
+              <Button
+                label="先不开"
+                variant="ghost"
+                size="sm"
+                onPress={() => setCustomTimerOpen(false)}
+              />
+            </>
+          }
+        >
+          <TextInput
+            value={customMinutes}
+            onChangeText={setCustomMinutes}
+            keyboardType="number-pad"
+            placeholder="分钟数，例如 25"
+            placeholderTextColor={colors.inkMuted}
+            maxLength={3}
+            style={styles.customInput}
           />
-        </View>
+        </BottomSheet>
 
         <BottomSheet
           visible={reviewOpen}
@@ -647,6 +1040,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.cinnabar,
     borderColor: colors.cinnabar,
   },
+  switchChipDone: {
+    backgroundColor: colors.mossWash,
+    borderColor: colors.moss,
+  },
   switchText: {
     fontFamily: fonts.body,
     fontSize: 14,
@@ -655,6 +1052,157 @@ const styles = StyleSheet.create({
   switchTextActive: {
     color: colors.onCinnabar,
     fontWeight: '700',
+  },
+  switchTextDone: {
+    color: colors.moss,
+    fontWeight: '700',
+  },
+  timerAlert: {
+    marginHorizontal: space.md,
+    marginBottom: space.xs,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.md,
+    backgroundColor: colors.cinnabar,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+  },
+  timerAlertText: {
+    flex: 1,
+    fontFamily: fonts.body,
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.onCinnabar,
+  },
+  timerAlertBtn: {
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    backgroundColor: colors.bgCard,
+  },
+  timerAlertBtnText: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.cinnabar,
+  },
+  countdownSection: {
+    gap: space.xs,
+    paddingBottom: space.xs,
+  },
+  countdownPresets: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: space.md,
+  },
+  countdownTitle: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.inkMuted,
+  },
+  presetChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    backgroundColor: colors.bgCard,
+    borderWidth: hairline,
+    borderColor: colors.line,
+  },
+  presetChipCustom: {
+    borderColor: colors.cinnabar,
+  },
+  /** 已开满 3 路时剩余的预设变灰：不靠 toast 才知道点不动 */
+  presetChipDisabled: {
+    opacity: 0.4,
+  },
+  presetChipText: {
+    fontFamily: fonts.num,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  presetChipTextDisabled: {
+    color: colors.inkMuted,
+  },
+  activeTimersRow: {
+    gap: space.xs,
+    paddingHorizontal: space.md,
+  },
+  timerPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.md,
+    backgroundColor: colors.amberWash,
+    borderWidth: hairline,
+    borderColor: colors.amber,
+  },
+  timerPillFinished: {
+    backgroundColor: colors.cinnabarWash,
+    borderColor: colors.cinnabar,
+  },
+  timerPillInfo: {
+    gap: 1,
+    maxWidth: 110,
+  },
+  timerPillLabel: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    color: colors.inkSoft,
+  },
+  timerPillClock: {
+    fontFamily: fonts.num,
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.ink,
+    fontVariant: ['tabular-nums'],
+  },
+  timerPillClockDone: {
+    color: colors.cinnabar,
+  },
+  timerPillBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    borderRadius: radius.sm,
+    backgroundColor: colors.bgCard,
+    borderWidth: hairline,
+    borderColor: colors.line,
+  },
+  timerPillBtnText: {
+    fontFamily: fonts.num,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  wishReminder: {
+    gap: 6,
+  },
+  wishTitle: {
+    fontFamily: fonts.brand,
+    fontSize: 17,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  praiseHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
+  },
+  customInput: {
+    fontFamily: fonts.num,
+    fontSize: 20,
+    color: colors.ink,
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.md,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    minHeight: 52,
   },
   content: {
     paddingHorizontal: space.md,

@@ -23,6 +23,7 @@ import {
   WsOrderCompletedPayloadSchema,
   WsOrderItemDecidedPayloadSchema,
   WsOrderLockChangedPayloadSchema,
+  WsOrderReviewAddedPayloadSchema,
   WsOrderSubmittedPayloadSchema,
   WsOrderWishRepliedPayloadSchema,
   WsShoppingItemBoughtPayloadSchema,
@@ -52,6 +53,7 @@ import type {
   OrderWish,
   OrderWishInput,
   RegisterRequest,
+  ReviewReaction,
   ShoppingListItem,
   ShoppingListResponse,
   TokenPair,
@@ -202,6 +204,10 @@ export interface AuthResult {
   /** 新建成功时带回的 id（菜品 / 订单），供页面直接跳转 */
   id?: string;
 }
+
+export type OrderReviewInput =
+  | string
+  | { reaction?: ReviewReaction; quickTags?: string[]; content?: string };
 
 export interface ItemDecisionInput {
   action: 'CONFIRM' | 'REJECT' | 'ADJUST';
@@ -414,10 +420,16 @@ export interface AppActions {
   decideItem: (orderId: string, itemId: string, input: ItemDecisionInput) => Promise<AuthResult>;
   lockOrder: (orderId: string) => Promise<AuthResult>;
   approveOrder: (orderId: string) => Promise<AuthResult>;
+  /** O17：大厨一键同意待审批菜品与心愿菜并直接开火出清单 */
+  fastApproveOrder: (orderId: string, acceptPendingWishes?: boolean) => Promise<AuthResult>;
   completeOrder: (orderId: string) => Promise<AuthResult>;
   /** O15：取消未完结订单（OPEN / LOCKED / APPROVED），方便大厨在交接前清空 */
   cancelOrder: (orderId: string, reason?: string) => Promise<AuthResult>;
-  createOrderReview: (orderId: string, dishId: string, content: string) => Promise<AuthResult>;
+  createOrderReview: (
+    orderId: string,
+    dishId: string,
+    input: OrderReviewInput,
+  ) => Promise<AuthResult>;
   /** O16：大厨回复临时心愿菜（ACCEPTED / DECLINED） */
   replyOrderWish: (
     orderId: string,
@@ -428,6 +440,8 @@ export interface AppActions {
 
   // ---------------------------------------------------------------- 买菜清单
   toggleShoppingItem: (orderId: string, itemId: string) => void;
+  /** v1.3：在「家里已有常备调料」和「今日必买」之间一键切换 */
+  toggleShoppingItemPantry: (orderId: string, itemId: string) => void;
   markAllShoppingBought: (orderId: string) => void;
   addManualShoppingItem: (
     orderId: string,
@@ -630,6 +644,64 @@ function sortOrders(orders: MealOrder[]): MealOrder[] {
     }
     return a.mealDate < b.mealDate ? 1 : -1;
   });
+}
+
+const SHOPPING_GROUP_ORDER: IngredientCategory[] = ['MAIN', 'AUXILIARY', 'SEASONING'];
+
+/**
+ * 买菜清单条目的「已买 / 常备」增量搬迁（store 与 WS 事件共用）。
+ *
+ * 归属以**容器**为准：分组里的条目算今日必买，`pantryItems` 里的算家里已有。
+ * 不能只翻 isPantryStaple 字段——手动增补项不带该字段，翻一次就会在两个容器里都找不到它。
+ */
+function relocateShoppingItem(
+  list: ShoppingListResponse,
+  itemId: string,
+  patch: { isBought?: boolean; isPantryStaple?: boolean },
+): ShoppingListResponse {
+  const groupIds = new Set(list.groups.flatMap((group) => group.items.map((item) => item.id)));
+  const target =
+    list.groups.flatMap((group) => group.items).find((item) => item.id === itemId) ??
+    list.pantryItems.find((item) => item.id === itemId);
+  if (!target) {
+    return list;
+  }
+  const wasInPantry = !groupIds.has(itemId);
+  const nextIsPantry = patch.isPantryStaple ?? wasInPantry;
+  const moved: ShoppingListItem = {
+    ...target,
+    isBought: patch.isBought ?? target.isBought,
+    isPantryStaple: nextIsPantry,
+    inPantrySection: nextIsPantry,
+    updatedAt: nowIso(),
+  };
+
+  const others = [...list.groups.flatMap((group) => group.items), ...list.pantryItems].filter(
+    (item) => item.id !== itemId,
+  );
+  const stayInGroups = others.filter((item) => groupIds.has(item.id));
+  const stayInPantry = others.filter((item) => !groupIds.has(item.id));
+
+  const bucket = new Map<IngredientCategory, ShoppingListItem[]>(
+    SHOPPING_GROUP_ORDER.map((category) => [category, []] as [IngredientCategory, ShoppingListItem[]]),
+  );
+  for (const item of stayInGroups) {
+    bucket.get(item.category)?.push(item);
+  }
+  if (!nextIsPantry) {
+    bucket.get(moved.category)?.push(moved);
+  }
+
+  const groups = SHOPPING_GROUP_ORDER.map((category) => ({
+    category,
+    items: bucket.get(category) ?? [],
+  })).filter((group) => group.items.length > 0);
+
+  return {
+    ...list,
+    groups,
+    pantryItems: nextIsPantry ? [...stayInPantry, moved] : stayInPantry,
+  };
 }
 
 // ------------------------------------------------------------------ store
@@ -2607,6 +2679,113 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     return { ok: true, message: '已开火' };
   },
 
+  async fastApproveOrder(orderId, acceptPendingWishes = true) {
+    const state = get();
+    const familyId = state.activeFamilyId;
+    if (!familyId) {
+      return { ok: false, message: '请先进入一个家庭' };
+    }
+    const order = (state.ordersByFamily[familyId] ?? []).find(
+      (candidate) => candidate.id === orderId,
+    );
+    if (!order) {
+      return { ok: false, message: '找不到这单了' };
+    }
+    if (order.status === 'APPROVED' || order.status === 'COMPLETED' || order.status === 'CANCELLED') {
+      return { ok: false, message: '这单已经开火或结束了' };
+    }
+
+    const hasViableDish = order.items.some((item) => item.status !== 'REJECTED');
+    const hasViableWish = (order.wishRequests ?? []).some(
+      (wish) => wish.status === 'ACCEPTED' || (acceptPendingWishes && wish.status === 'PENDING'),
+    );
+    if (!hasViableDish && !hasViableWish) {
+      return { ok: false, message: '没有可确认开火的菜品或心愿菜' };
+    }
+
+    if (realMode()) {
+      try {
+        const res = await remote.fastApproveOrderRemote(familyId, orderId, acceptPendingWishes);
+        set((current) => ({
+          ordersByFamily: {
+            ...current.ordersByFamily,
+            [familyId]: sortOrders(
+              (current.ordersByFamily[familyId] ?? []).map((candidate) =>
+                candidate.id === orderId ? res.order : candidate,
+              ),
+            ),
+          },
+        }));
+        await get().loadShoppingList(orderId);
+        get().showToast('🔥 已一键接单并生成买菜清单', 'success');
+        return { ok: true, message: '已开火' };
+      } catch (error) {
+        return { ok: false, message: errorMessage(error, '一键开火没成功，稍后再试') };
+      }
+    }
+
+    const stamp = nowIso();
+    const chefId = state.user?.id ?? null;
+    const items: OrderItem[] = order.items.map((item) =>
+      item.status === 'PENDING'
+        ? {
+            ...item,
+            status: 'CONFIRMED',
+            decidedBy: chefId,
+            decidedAt: stamp,
+            updatedAt: stamp,
+          }
+        : item,
+    );
+    const wishRequests: OrderWish[] = (order.wishRequests ?? []).map((wish) =>
+      acceptPendingWishes && wish.status === 'PENDING'
+        ? {
+            ...wish,
+            status: 'ACCEPTED',
+            repliedBy: chefId,
+            repliedAt: stamp,
+          }
+        : wish,
+    );
+    const updated: MealOrder = {
+      ...order,
+      status: 'APPROVED',
+      items,
+      wishRequests,
+      lockedBy: order.lockedBy ?? chefId,
+      lockedByName: order.lockedByName ?? (state.user?.nickname ?? '大厨'),
+      lockedAt: order.lockedAt ?? stamp,
+      approvedAt: stamp,
+      version: order.version + 1,
+      updatedAt: stamp,
+    };
+    const shoppingList = buildShoppingList({
+      familyId,
+      order: updated,
+      dishDetails: state.dishDetails,
+      updatedAt: stamp,
+    });
+
+    set((current) => ({
+      ordersByFamily: {
+        ...current.ordersByFamily,
+        [familyId]: sortOrders(
+          (current.ordersByFamily[familyId] ?? []).map((candidate) =>
+            candidate.id === orderId ? updated : candidate,
+          ),
+        ),
+      },
+      shoppingListByOrder: {
+        ...current.shoppingListByOrder,
+        [orderId]: shoppingList,
+      },
+      unreadNotifications: 0,
+    }));
+    void persistSession(get());
+    get().showToast('🔥 已一键接单并生成买菜清单', 'success');
+    return { ok: true, message: '已开火' };
+  },
+
   async completeOrder(orderId) {
     const state = get();
     const familyId = state.activeFamilyId;
@@ -2719,11 +2898,24 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     return { ok: true, message: '已取消' };
   },
 
-  async createOrderReview(orderId, dishId, content) {
-    const trimmed = content.trim();
-    if (trimmed.length === 0) {
-      return { ok: false, message: '写一句也行，下次做这道菜时它会置顶提醒你' };
+  async createOrderReview(orderId, dishId, input) {
+    const raw = typeof input === 'string' ? { reaction: 'NOTE' as const, content: input } : input;
+    const reaction: ReviewReaction = raw.reaction ?? 'NOTE';
+    const quickTags = Array.from(
+      new Set((raw.quickTags ?? []).map((tag) => tag.trim()).filter((tag) => tag.length > 0)),
+    ).slice(0, 6);
+    const trimmed = (raw.content ?? '').trim();
+
+    if (reaction === 'NOTE' && trimmed.length === 0 && quickTags.length === 0) {
+      return { ok: false, message: '写一句评价或选个标签吧' };
     }
+    const finalContent =
+      trimmed.length > 0
+        ? trimmed
+        : quickTags.length > 0
+          ? quickTags.join(' · ')
+          : '👍 好吃再做';
+
     const state = get();
 
     if (realMode()) {
@@ -2732,12 +2924,20 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         return { ok: false, message: '请先进入一个家庭' };
       }
       try {
-        await remote.createReviewRemote(familyId, orderId, { dishId, content: trimmed });
+        await remote.createReviewRemote(familyId, orderId, {
+          dishId,
+          reaction,
+          quickTags: quickTags.length > 0 ? quickTags : undefined,
+          content: trimmed.length > 0 ? trimmed : undefined,
+        });
         await get().loadDishDetail(dishId);
-        get().showToast('复盘记下了，下次做这道菜会置顶', 'success');
+        get().showToast(
+          reaction === 'LIKE' ? '👍 已夸给大厨听：好吃再做！' : '反馈记下了，下次做这道菜会提醒大厨',
+          'success',
+        );
         return { ok: true, message: '已记录' };
       } catch (error) {
-        return { ok: false, message: errorMessage(error, '复盘没存上，稍后再试') };
+        return { ok: false, message: errorMessage(error, '评价没存上，稍后再试') };
       }
     }
     const user = state.user;
@@ -2745,13 +2945,18 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     if (!detail) {
       return { ok: false, message: '这道菜不在菜库里' };
     }
+    const authorRole = selectMyRole(state) ?? 'DINER';
+    const isOwnerNote = Boolean(user?.id && detail.createdBy === user.id && reaction === 'NOTE');
     const review: CookingReviewItem = {
       id: makeId(),
       dishId,
       orderId,
       authorId: user?.id ?? detail.createdBy,
-      authorName: user?.nickname ?? '大厨',
-      content: trimmed,
+      authorName: user?.nickname ?? '家人',
+      authorRole,
+      reaction,
+      quickTags,
+      content: finalContent,
       createdAt: nowIso(),
     };
 
@@ -2760,8 +2965,17 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         candidate.id === dishId
           ? {
               ...candidate,
+              likeCount: (candidate.likeCount ?? 0) + (reaction === 'LIKE' ? 1 : 0),
+              myNotes:
+                isOwnerNote && trimmed.length > 0
+                  ? candidate.myNotes && candidate.myNotes.trim().length > 0
+                    ? `【复盘】${trimmed}\n${candidate.myNotes}`
+                    : `【复盘】${trimmed}`
+                  : candidate.myNotes,
               recentReviews: [review, ...candidate.recentReviews],
-              successCookCount: candidate.successCookCount + 1,
+              successCookCount: isOwnerNote
+                ? candidate.successCookCount + 1
+                : candidate.successCookCount,
               updatedAt: review.createdAt,
             }
           : candidate,
@@ -2774,7 +2988,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           dish.id === dishId
             ? {
                 ...dish,
-                successCookCount: dish.successCookCount + 1,
+                likeCount: (dish.likeCount ?? 0) + (reaction === 'LIKE' ? 1 : 0),
+                successCookCount: isOwnerNote ? dish.successCookCount + 1 : dish.successCookCount,
                 updatedAt: review.createdAt,
               }
             : dish,
@@ -2789,7 +3004,11 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         },
       };
     });
-    get().showToast('复盘记下了，下次做这道菜会置顶', 'success');
+    void persistSession(get());
+    get().showToast(
+      reaction === 'LIKE' ? '👍 已夸给大厨听：好吃再做！' : '反馈记下了，下次做这道菜会提醒大厨',
+      'success',
+    );
     return { ok: true, message: '已记录' };
   },
 
@@ -2828,8 +3047,59 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       const familyId = get().activeFamilyId;
       if (familyId) {
         void remote
-          .toggleShoppingItemRemote(familyId, orderId, itemId, !target.isBought)
+          .toggleShoppingItemRemote(familyId, orderId, itemId, { isBought: !target.isBought })
           .catch(() => get().showToast('这一项没同步上去，返回重进会重新拉一次', 'warn'));
+      }
+    }
+  },
+
+  toggleShoppingItemPantry(orderId, itemId) {
+    const stamp = nowIso();
+    const before = get().shoppingListByOrder[orderId];
+    const allBefore = before
+      ? [...before.groups.flatMap((group) => group.items), ...before.pantryItems]
+      : [];
+    const target = allBefore.find((item) => item.id === itemId);
+    if (!before || !target) {
+      return;
+    }
+
+    // 归属靠**容器**判断而不是 isPantryStaple 字段：手动增补项、旧数据可能不带该字段，
+    // 用字段取反会出现「在两个容器里都不对」的双真相。
+    const inPantryNow = before.pantryItems.some((item) => item.id === itemId);
+    const nextIsPantry = !inPantryNow;
+    const moved: ShoppingListItem = {
+      ...target,
+      isPantryStaple: nextIsPantry,
+      inPantrySection: nextIsPantry,
+      updatedAt: stamp,
+    };
+
+    set((state) => {
+      const list = state.shoppingListByOrder[orderId];
+      if (!list) {
+        return {};
+      }
+      return {
+        shoppingListByOrder: {
+          ...state.shoppingListByOrder,
+          [orderId]: relocateShoppingItem(list, itemId, { isPantryStaple: nextIsPantry }),
+        },
+      };
+    });
+
+    const label = moved.displayName ?? moved.nameNormalized;
+    get().showToast(
+      nextIsPantry ? `「${label}」已放回常备调料` : `「${label}」已移入今日必买`,
+      nextIsPantry ? 'info' : 'success',
+    );
+
+    if (realMode()) {
+      const familyId = get().activeFamilyId;
+      if (familyId) {
+        void remote
+          .toggleShoppingItemRemote(familyId, orderId, itemId, { isPantryStaple: nextIsPantry })
+          .catch(() => get().showToast('常备状态没同步成功，返回重进会刷新', 'warn'));
       }
     }
   },
@@ -2871,7 +3141,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         void Promise.all(
           pending.map((item) =>
             remote
-              .toggleShoppingItemRemote(familyId, orderId, item.id, true)
+              .toggleShoppingItemRemote(familyId, orderId, item.id, { isBought: true })
               .catch(() => undefined),
           ),
         ).then(() => get().showToast('都买齐了，可以开火', 'success'));
@@ -3251,7 +3521,24 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       case WS_EVENTS.SHOPPING_ITEM_BOUGHT: {
         const parsed = WsShoppingItemBoughtPayloadSchema.safeParse(payload);
         if (parsed.success && parsed.data.familyId === familyId) {
-          void get().loadShoppingList(parsed.data.orderId);
+          const { orderId, itemId, isBought, isPantryStaple } = parsed.data;
+          // 先本地增量校正：双端同时打开买菜清单时，「家里有 / 缺了必买」的分组搬家
+          // 必须立刻反映，否则另一台手机上同一条会卡在原来那一栏。
+          set((current) => {
+            const list = current.shoppingListByOrder[orderId];
+            if (!list) {
+              return {};
+            }
+            const moved = relocateShoppingItem(list, itemId, {
+              isBought,
+              ...(isPantryStaple === undefined ? {} : { isPantryStaple }),
+            });
+            return {
+              shoppingListByOrder: { ...current.shoppingListByOrder, [orderId]: moved },
+            };
+          });
+          // 真实模式再拉一次后端合并结果（金额汇总等字段只有服务端算得准）
+          void get().loadShoppingList(orderId);
         }
         break;
       }
@@ -3330,6 +3617,26 @@ export const useAppStore = create<AppStore>()((set, get) => ({
               : `大厨回复了心愿菜：「${p.dishName}」下次再做${p.replyNote ? ` · ${p.replyNote}` : ''}`,
             p.status === 'ACCEPTED' ? 'success' : 'info',
           );
+        }
+        break;
+      }
+      case WS_EVENTS.ORDER_REVIEW_ADDED: {
+        const parsed = WsOrderReviewAddedPayloadSchema.safeParse(payload);
+        if (parsed.success && parsed.data.familyId === familyId) {
+          const p = parsed.data;
+          // 自己刚发的反馈不用再被系统夸一遍（乐观更新已经给过 toast 了）
+          const mine = p.authorName === get().user?.nickname;
+          if (!mine) {
+            get().showToast(
+              p.reaction === 'LIKE'
+                ? `👍 ${p.authorName} 夸了「${p.dishName}」好吃再做！`
+                : `💬 ${p.authorName} 给「${p.dishName}」留了口味反馈`,
+              'success',
+            );
+          }
+          // 订单与菜库各增量同步一次：口碑计数、时间线、菜品卡片上的 👍 N 都要跟着变
+          void get().loadDishDetail(p.dishId);
+          void get().loadOrderDetail(p.orderId);
         }
         break;
       }
@@ -3575,8 +3882,12 @@ export function selectMyOrders(state: AppState): MealOrder[] {
   if (!userId) {
     return [];
   }
-  return selectActiveOrders(state).filter((order) =>
-    order.items.some((item) => item.requesterId === userId),
+  // v1.3：只提过心愿菜（没有具体菜品）的食客也算「我的订单」，
+  // 否则「今天想吃红烧排骨」这种纯心愿单在食客列表里凭空消失。
+  return selectActiveOrders(state).filter(
+    (order) =>
+      order.items.some((item) => item.requesterId === userId) ||
+      (order.wishRequests ?? []).some((wish) => wish.requesterId === userId),
   );
 }
 

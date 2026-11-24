@@ -15,10 +15,12 @@ import {
   type ApiErrorResponse,
   type AuthSessionResponse,
   type ChefHandoverRequest,
+  type CookingReviewItem,
   type Family,
   type FamilyMember,
   type MealOrder,
   type OrderWish,
+  type ShoppingListGroup,
   type ShoppingListResponse,
   type UserProfile,
 } from '@eatzy/shared';
@@ -38,6 +40,7 @@ import {
   createMockTokens,
   createMockUser,
 } from './mock-data';
+import { buildShoppingList } from './shopping-list';
 
 /** 路由里带 :fid / :orderId 这类动态段，用后缀匹配而不是全等 */
 function matches(route: string, template: string): boolean {
@@ -86,21 +89,27 @@ interface MockWorld {
   dishes: ReturnType<typeof createMockDishes>;
   details: ReturnType<typeof createMockDishDetails>;
   orders: MealOrder[];
-  shoppingList: ShoppingListResponse;
+  /** v1.3：按订单存清单——一键开火会同时存在多张已开火餐次的清单 */
+  shoppingLists: Record<string, ShoppingListResponse>;
   handovers: ChefHandoverRequest[];
+  /** v1.3：食客夸菜 / 口味反馈落库（D6 / O14 都从这里读） */
+  reviews: CookingReviewItem[];
 }
 
 let world: MockWorld | null = null;
 
 function getWorld(): MockWorld {
   if (!world) {
+    const details = createMockDishDetails();
+    const shoppingList = createMockShoppingList();
     world = {
       members: createMockMembers(),
       dishes: createMockDishes(),
-      details: createMockDishDetails(),
+      details,
       orders: createMockOrders(),
-      shoppingList: createMockShoppingList(),
+      shoppingLists: shoppingList.orderId ? { [shoppingList.orderId]: shoppingList } : {},
       handovers: [],
+      reviews: details.flatMap((detail) => detail.recentReviews),
     };
   }
   return world;
@@ -143,6 +152,82 @@ function swapChefRole(w: MockWorld, oldChefId: string, newChefId: string): void 
     .map((member) => (member.userId === newChefId ? { ...member, role: 'CHEF' as const } : member));
 }
 
+const GROUP_ORDER: ShoppingListGroup['category'][] = ['MAIN', 'AUXILIARY', 'SEASONING'];
+
+/**
+ * v1.3 常备调料切换：在「今日必买分组」与「家里已有」之间搬家。
+ * 两边的归属靠**容器**判断而不是 isPantryStaple 字段（手动增补项、旧数据都可能不带该字段），
+ * 否则同一条会出现「在分组里但标着常备」这种双真相。
+ */
+function relocateShoppingItem(
+  list: ShoppingListResponse,
+  itemId: string,
+  patch: { isBought?: boolean; isPantryStaple?: boolean },
+): ShoppingListResponse {
+  const groupIds = new Set(list.groups.flatMap((group) => group.items.map((item) => item.id)));
+  const target =
+    list.groups.flatMap((group) => group.items).find((item) => item.id === itemId) ??
+    list.pantryItems.find((item) => item.id === itemId);
+  if (!target) {
+    return list;
+  }
+  const nextIsPantry = patch.isPantryStaple ?? target.isPantryStaple;
+  const updated = {
+    ...target,
+    isBought: patch.isBought ?? target.isBought,
+    isPantryStaple: nextIsPantry,
+    inPantrySection: nextIsPantry,
+    updatedAt: stamp(),
+  };
+  const others = [
+    ...list.groups.flatMap((group) => group.items),
+    ...list.pantryItems,
+  ].filter((item) => item.id !== itemId);
+  const stayInGroups = others.filter((item) => groupIds.has(item.id));
+  const stayInPantry = others.filter((item) => !groupIds.has(item.id));
+
+  const groups: ShoppingListGroup[] = GROUP_ORDER.map((category) => ({
+    category,
+    items: stayInGroups.filter((item) => item.category === category),
+  })).filter((group) => group.items.length > 0);
+
+  if (!nextIsPantry) {
+    const bucket = groups.find((group) => group.category === updated.category);
+    if (bucket) {
+      bucket.items = [...bucket.items, updated];
+    } else {
+      groups.push({ category: updated.category, items: [updated] });
+      groups.sort((a, b) => GROUP_ORDER.indexOf(a.category) - GROUP_ORDER.indexOf(b.category));
+    }
+  }
+
+  return {
+    ...list,
+    groups,
+    pantryItems: nextIsPantry ? [...stayInPantry, updated] : stayInPantry,
+  };
+}
+
+/** 取某单的清单；已开火 / 已完结但还没生成过就现算一份（与 O11 行为一致） */
+function shoppingListOf(w: MockWorld, orderId: string): ShoppingListResponse {
+  const cached = w.shoppingLists[orderId];
+  if (cached) {
+    return cached;
+  }
+  const order = w.orders.find((item) => item.id === orderId);
+  if (!order) {
+    return { orderId, groups: [], pantryItems: [] };
+  }
+  const built = buildShoppingList({
+    familyId: order.familyId,
+    order,
+    dishDetails: w.details,
+    updatedAt: stamp(),
+  });
+  w.shoppingLists = { ...w.shoppingLists, [orderId]: built };
+  return built;
+}
+
 export interface MockTransportOptions {
   session?: AuthSessionResponse | null;
 }
@@ -161,7 +246,6 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
     const members = w.members;
     const dishes = w.dishes;
     const orders = w.orders;
-    const shoppingList = w.shoppingList;
 
     const families: Family[] = session?.families?.length
       ? session.families.map((summary) => ({
@@ -421,8 +505,9 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
     }
     if (matches(route, API_ROUTES.dishes.reviews(':fid', ':dishId'))) {
       const dishId = route.split('/').slice(-2)[0];
-      const detail = w.details.find((item) => item.id === dishId);
-      return ok({ reviews: detail?.recentReviews ?? [] });
+      // v1.3：D6 从 world.reviews 读，夸菜提交后能立刻在菜品详情页看到
+      const reviews = w.reviews.filter((review) => review.dishId === dishId);
+      return ok({ reviews });
     }
 
     // ------------------------------------------------------------ 点单
@@ -681,29 +766,50 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
       return ok<MealOrder>(orders[0]!);
     }
     if (matches(route, API_ROUTES.orders.approve(':fid', ':orderId'))) {
+      const orderId = route.split('/').slice(-2)[0] ?? '';
+      const list = shoppingListOf(w, orderId);
       return ok({
         orderId: orders[0]?.id ?? '00000000-0000-4000-8000-000000000000',
         status: 'APPROVED' as const,
         approvedAt: stamp(),
         shoppingListSummary: {
-          MAIN: shoppingList.groups.find((group) => group.category === 'MAIN')?.items.length ?? 0,
+          MAIN: list.groups.find((group) => group.category === 'MAIN')?.items.length ?? 0,
           AUXILIARY:
-            shoppingList.groups.find((group) => group.category === 'AUXILIARY')?.items.length ?? 0,
-          SEASONING: shoppingList.pantryItems.length,
+            list.groups.find((group) => group.category === 'AUXILIARY')?.items.length ?? 0,
+          SEASONING: list.pantryItems.length,
         },
       });
     }
     if (matches(route, API_ROUTES.orders.shoppingList(':fid', ':orderId'))) {
-      return ok<ShoppingListResponse>(shoppingList);
+      const orderId = route.split('/').slice(-2)[0] ?? '';
+      return ok<ShoppingListResponse>(shoppingListOf(w, orderId));
     }
     if (matches(route, API_ROUTES.orders.shoppingListItem(':fid', ':orderId', ':itemId'))) {
-      const itemId = route.split('/').pop();
-      const all = [...shoppingList.groups.flatMap((group) => group.items), ...shoppingList.pantryItems];
-      const target = all.find((item) => item.id === itemId);
+      const segments = route.split('/');
+      const itemId = segments[segments.length - 1] ?? '';
+      // …/orders/<orderId>/shopping-list/items/<itemId>，orderId 在倒数第 4 段
+      const orderId = segments[segments.length - 4] ?? '';
+      const list = shoppingListOf(w, orderId);
+      const target = [...list.groups.flatMap((group) => group.items), ...list.pantryItems].find(
+        (item) => item.id === itemId,
+      );
       if (!target) {
         fail('E1001', '清单里没有这一项');
       }
-      return ok({ ...target, isBought: payload.isBought === true });
+      const isBought = typeof payload.isBought === 'boolean' ? payload.isBought : target.isBought;
+      const isPantryStaple =
+        typeof payload.isPantryStaple === 'boolean'
+          ? payload.isPantryStaple
+          : target.isPantryStaple;
+      const next = relocateShoppingItem(list, itemId, { isBought, isPantryStaple });
+      w.shoppingLists = { ...w.shoppingLists, [orderId]: next };
+      return ok({
+        ...target,
+        isBought,
+        isPantryStaple,
+        inPantrySection: isPantryStaple,
+        updatedAt: stamp(),
+      });
     }
     if (matches(route, API_ROUTES.orders.shoppingListItems(':fid', ':orderId'))) {
       const name = typeof payload.name === 'string' ? payload.name : '手动增补';
@@ -727,8 +833,156 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         updatedAt: stamp(),
       });
     }
-    if (matches(route, API_ROUTES.orders.reviews(':fid', ':orderId'))) {
-      return ok({ reviewId: '00000000-0000-4000-8000-0000000000cc' });
+    // ------------------------------------------------------------ v1.3 O17 一键接单开火
+    if (method === 'POST' && matches(route, API_ROUTES.orders.fastApprove(':fid', ':orderId'))) {
+      const orderId = route.split('/').slice(-2)[0] ?? '';
+      const order = w.orders.find((item) => item.id === orderId);
+      if (!order) {
+        fail('E4004', '订单状态已被他人变更，请刷新查看最新状态');
+      }
+      // 与后端 O17 一致：只放行 OPEN / LOCKED，已开火或已完结则返回状态冲突 E4004
+      if (order.status !== 'OPEN' && order.status !== 'LOCKED') {
+        fail('E4004', '订单状态已被他人变更，请刷新查看最新状态');
+      }
+      const acceptWishes = payload.acceptPendingWishes !== false;
+      const now = stamp();
+      let autoConfirmedItemCount = 0;
+      const items = order.items.map((item) => {
+        if (item.status !== 'PENDING') {
+          return item;
+        }
+        autoConfirmedItemCount += 1;
+        return {
+          ...item,
+          status: 'CONFIRMED' as const,
+          decidedBy: user.id,
+          decidedAt: now,
+          updatedAt: now,
+        };
+      });
+      let autoAcceptedWishCount = 0;
+      const wishRequests = (order.wishRequests ?? []).map((wish) => {
+        if (!acceptWishes || wish.status !== 'PENDING') {
+          return wish;
+        }
+        autoAcceptedWishCount += 1;
+        return {
+          ...wish,
+          status: 'ACCEPTED' as const,
+          repliedBy: user.id,
+          repliedAt: now,
+        };
+      });
+      const activeItemCount = items.filter(
+        (item) => item.status === 'CONFIRMED' || item.status === 'ADJUSTED',
+      ).length;
+      const acceptedWishCount = wishRequests.filter((wish) => wish.status === 'ACCEPTED').length;
+      if (activeItemCount + acceptedWishCount === 0) {
+        fail('E4006', '至少保留一道菜品或已答应的心愿菜再确认开火');
+      }
+      const updated: MealOrder = {
+        ...order,
+        status: 'APPROVED',
+        items,
+        wishRequests,
+        lockedBy: order.lockedBy ?? user.id,
+        lockedByName: order.lockedByName ?? user.nickname,
+        lockedAt: order.lockedAt ?? now,
+        approvedAt: now,
+        version: order.version + 1,
+        updatedAt: now,
+      };
+      w.orders = w.orders.map((item) => (item.id === updated.id ? updated : item));
+      // 清单跟单一起生成：后续 O11 直接命中缓存，也便于购物清单页即时刷新
+      const generated = buildShoppingList({
+        familyId: updated.familyId,
+        order: updated,
+        dishDetails: w.details,
+        updatedAt: now,
+      });
+      w.shoppingLists = { ...w.shoppingLists, [updated.id]: generated };
+      return ok({
+        orderId: updated.id,
+        status: 'APPROVED' as const,
+        approvedAt: now,
+        autoConfirmedItemCount,
+        autoAcceptedWishCount,
+        shoppingListSummary: {
+          MAIN: generated.groups.find((group) => group.category === 'MAIN')?.items.length ?? 0,
+          AUXILIARY: generated.groups.find((group) => group.category === 'AUXILIARY')?.items.length ?? 0,
+          SEASONING: generated.pantryItems.length,
+        },
+        order: updated,
+      });
+    }
+    // O14 食客夸菜 / 口味反馈：v1.3 起放宽到全家庭成员（不只大厨），只拦已取消的单
+    if (method === 'POST' && matches(route, API_ROUTES.orders.reviews(':fid', ':orderId'))) {
+      const orderId = route.split('/').slice(-2)[0] ?? '';
+      const order = w.orders.find((item) => item.id === orderId);
+      if (!order) {
+        fail('E4004', '订单状态已被他人变更，请刷新查看最新状态');
+      }
+      if (order.status === 'CANCELLED') {
+        fail('E4004', '这单已经取消了，不能再评价');
+      }
+      const dishId = typeof payload.dishId === 'string' ? payload.dishId : '';
+      const detail = w.details.find((item) => item.id === dishId);
+      if (!detail) {
+        fail('E3001', '菜品不存在或已被删除');
+      }
+      const reaction = payload.reaction === 'LIKE' ? ('LIKE' as const) : ('NOTE' as const);
+      const quickTags = Array.isArray(payload.quickTags)
+        ? (payload.quickTags as unknown[])
+            .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
+            .map((tag) => tag.trim().slice(0, 16))
+            .slice(0, 6)
+        : [];
+      const content =
+        typeof payload.content === 'string' && payload.content.trim().length > 0
+          ? payload.content.trim().slice(0, 2000)
+          : '';
+      if (reaction === 'NOTE' && content.length === 0 && quickTags.length === 0) {
+        fail('E1001', '请输入评价或复盘内容');
+      }
+      const now = stamp();
+      const review: CookingReviewItem = {
+        id: `eeeeeeee-eeee-4eee-8eee-${String(Date.now()).padStart(12, '0').slice(-12)}`,
+        dishId,
+        orderId,
+        authorId: user.id,
+        authorName: user.nickname,
+        authorRole: members.find((member) => member.userId === user.id)?.role ?? 'DINER',
+        reaction,
+        quickTags,
+        // LIKE 可以不带文字，NOTE 若只选了快捷标签则用标签串联，确保 CookingReviewItemSchema content 非空
+        content:
+          content.length > 0
+            ? content
+            : quickTags.length > 0
+              ? quickTags.join(' · ')
+              : '👍 好吃再做',
+        createdAt: now,
+      };
+      w.reviews = [review, ...w.reviews];
+      // 口碑计数与复盘时间线同步写回菜品详情（D3 再读时就是最新的）
+      w.details = w.details.map((item) => {
+        if (item.id !== dishId) {
+          return item;
+        }
+        const nextLikeCount =
+          reaction === 'LIKE' ? (item.likeCount ?? 0) + 1 : item.likeCount ?? 0;
+        return {
+          ...item,
+          likeCount: nextLikeCount,
+          successCookCount:
+            reaction === 'NOTE' && item.createdBy === user.id
+              ? item.successCookCount + 1
+              : item.successCookCount,
+          recentReviews: [review, ...item.recentReviews].slice(0, 20),
+          updatedAt: now,
+        };
+      });
+      return ok({ id: review.id, dishId, createdAt: now });
     }
 
     // ------------------------------------------------------------ 设备与系统

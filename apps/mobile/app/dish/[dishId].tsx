@@ -24,6 +24,7 @@ import {
   DISH_CATEGORY_LABELS,
   EXTERNAL_LINK_PLATFORM_LABELS,
   INGREDIENT_CATEGORY_LABELS,
+  REVIEW_REACTION_LABELS,
   type DishDetail,
   type DishIngredient,
   type IngredientCategory,
@@ -181,6 +182,9 @@ export default function DishDetailScreen() {
       <View style={styles.metaRow}>
         <TagBadge label={DISH_CATEGORY_LABELS[detail.category]} tone="muted" />
         {ownerName ? <TagBadge label={`${ownerName} 的菜`} tone="ink" /> : null}
+        {(detail.likeCount ?? 0) > 0 ? (
+          <TagBadge label={`👍 被夸 ${detail.likeCount} 次`} tone="amber" />
+        ) : null}
         <Text style={[typography.caption, styles.meta]}>
           {detail.prepTimeMinutes ? `预计 ${detail.prepTimeMinutes} 分钟` : '用时不定'}
         </Text>
@@ -251,19 +255,28 @@ export default function DishDetailScreen() {
       ) : null}
 
       <Card padding={space.md} style={styles.section}>
-        <Text style={styles.sectionTitle}>复盘时间线</Text>
+        <Text style={styles.sectionTitle}>家人口碑与做菜复盘</Text>
         {detail.recentReviews.length === 0 ? (
           <Text style={[typography.caption, styles.emptyReviews]}>
-            还没有复盘记录。做完这道菜时写一句，下次开火前它会自动置顶提醒你。
+            还没有复盘或评价。做完这道菜写一句或点个赞，下次开火前会置顶提醒你。
           </Text>
         ) : (
           detail.recentReviews.map((review) => (
             <View key={review.id} style={styles.reviewRow}>
               <View style={styles.reviewDot} />
               <View style={styles.reviewBody}>
-                <Text style={[typography.caption, styles.reviewMeta]}>
-                  {review.authorName} · {review.createdAt.slice(0, 10)}
-                </Text>
+                <View style={styles.reviewHead}>
+                  <TagBadge
+                    label={REVIEW_REACTION_LABELS[review.reaction ?? 'NOTE']}
+                    tone={review.reaction === 'LIKE' ? 'amber' : 'muted'}
+                  />
+                  {(review.quickTags ?? []).map((tag) => (
+                    <TagBadge key={tag} label={tag} tone="ink" />
+                  ))}
+                  <Text style={[typography.caption, styles.reviewMeta]}>
+                    {review.authorName} · {review.createdAt.slice(0, 10)}
+                  </Text>
+                </View>
                 <Text style={[typography.body, styles.reviewText]}>{review.content}</Text>
               </View>
             </View>
@@ -446,7 +459,13 @@ const styles = StyleSheet.create({
   },
   reviewBody: {
     flex: 1,
-    gap: 1,
+    gap: 4,
+  },
+  reviewHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
   },
   reviewMeta: {
     color: colors.inkMuted,

@@ -20,6 +20,7 @@ import {
   Button,
   Card,
   DiningMetaBar,
+  DishFeedbackBar,
   EmptyState,
   ItemStatusTag,
   OrderStatusTag,
@@ -28,7 +29,7 @@ import {
   TagBadge,
 } from '../../src/components';
 import { mealSlotLabel } from '../../src/services/mock-data';
-import { selectOrderById, useAppStore } from '../../src/store/useAppStore';
+import { selectMyRole, selectOrderById, useAppStore } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
 const PROGRESS_STEPS: { status: OrderStatus; label: string; hint: string }[] = [
@@ -56,7 +57,9 @@ export default function OrderDetailScreen() {
   const orderId = params.orderId ?? '';
 
   const order = useAppStore((state) => selectOrderById(state, orderId));
+  const myRole = useAppStore(selectMyRole);
   const userId = useAppStore((state) => state.user?.id ?? null);
+  const fastApproveOrder = useAppStore((state) => state.fastApproveOrder);
   const loadOrderDetail = useAppStore((state) => state.loadOrderDetail);
   const updateOrderItem = useAppStore((state) => state.updateOrderItem);
   const withdrawOrderItem = useAppStore((state) => state.withdrawOrderItem);
@@ -113,6 +116,13 @@ export default function OrderDetailScreen() {
   const stepIndex = progressIndex(order.status);
   const canEdit = order.status === 'OPEN';
   const wishCount = (order.wishRequests ?? []).length;
+  const pendingItemCount = order.items.filter((item) => item.status === 'PENDING').length;
+  const pendingWishCount = (order.wishRequests ?? []).filter(
+    (wish) => wish.status === 'PENDING',
+  ).length;
+  const canFastApprove =
+    order.items.some((item) => item.status !== 'REJECTED') ||
+    (order.wishRequests ?? []).some((wish) => wish.status !== 'DECLINED');
   const participantCount = new Set([
     ...order.items.map((item) => item.requesterId),
     ...(order.wishRequests ?? []).map((wish) => wish.requesterId),
@@ -157,6 +167,16 @@ export default function OrderDetailScreen() {
     );
   };
 
+  /** 大厨在订单详情页也能一键开火：和厨房看板走同一个 action，不另开一套逻辑 */
+  const handleFastApprove = async () => {
+    setBusy(true);
+    const result = await fastApproveOrder(order.id, true);
+    setBusy(false);
+    if (!result.ok) {
+      showToast(result.message, 'warn');
+    }
+  };
+
   return (
     <StackScaffold
       title={mealSlotLabel(order.mealDate, order.mealType)}
@@ -169,7 +189,31 @@ export default function OrderDetailScreen() {
       }
       headerRight={<OrderStatusTag status={order.status} />}
       footer={
-        canEdit ? (
+        myRole === 'CHEF' && (order.status === 'OPEN' || order.status === 'LOCKED') ? (
+          <View style={styles.footerStack}>
+            <Button
+              label={
+                pendingItemCount > 0 || pendingWishCount > 0
+                  ? '🔥 全部同意并开火（生成买菜清单）'
+                  : '🔥 直接开火（生成买菜清单）'
+              }
+              size="lg"
+              fullWidth
+              loading={busy}
+              disabled={!canFastApprove}
+              onPress={() => {
+                void handleFastApprove();
+              }}
+            />
+            <Text style={[typography.caption, styles.footerHint]}>
+              {pendingItemCount > 0 || pendingWishCount > 0
+                ? `一键把 ${pendingItemCount} 道待审批菜全部点头${
+                    pendingWishCount > 0 ? `、顺手答应 ${pendingWishCount} 道心愿菜` : ''
+                  }，并生成买菜清单`
+                : '菜品都已点头，直接开火出买菜清单'}
+            </Text>
+          </View>
+        ) : canEdit ? (
           <Button
             label="再加两道"
             variant="secondary"
@@ -310,6 +354,17 @@ export default function OrderDetailScreen() {
                     />
                   </View>
                 ) : null}
+
+                {myRole !== 'CHEF' &&
+                isMe &&
+                (order.status === 'APPROVED' || order.status === 'COMPLETED') &&
+                (item.status === 'CONFIRMED' || item.status === 'ADJUSTED') ? (
+                  <DishFeedbackBar
+                    orderId={order.id}
+                    dishId={item.dishId}
+                    dishName={item.dishName}
+                  />
+                ) : null}
               </View>
             ))}
           </Card>
@@ -396,6 +451,13 @@ export default function OrderDetailScreen() {
 }
 
 const styles = StyleSheet.create({
+  footerStack: {
+    gap: space.xs,
+  },
+  footerHint: {
+    textAlign: 'center',
+    color: colors.inkMuted,
+  },
   progressCard: {
     gap: space.xs,
   },

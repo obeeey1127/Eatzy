@@ -38,11 +38,13 @@ import {
   type DishSummary,
   type Family,
   type FamilyMember,
+  type FastApproveOrderResponse,
   type HandoverDirection,
   type InviteCodeResponse,
   type MealOrder,
   type MealType,
   type OrderWish,
+  type ReviewReaction,
   type ShoppingListResponse,
   type TokenPair,
 } from '@eatzy/shared';
@@ -496,13 +498,9 @@ export async function toggleShoppingItemRemote(
   familyId: string,
   orderId: string,
   itemId: string,
-  isBought: boolean,
+  patch: { isBought?: boolean; isPantryStaple?: boolean },
 ): Promise<void> {
-  await api.patch(
-    API_ROUTES.orders.shoppingListItem(familyId, orderId, itemId),
-    ShoppingListItemSchema,
-    { isBought },
-  );
+  await orderApi.toggleShoppingItem(familyId, orderId, itemId, patch);
 }
 
 export async function addManualShoppingItemRemote(
@@ -516,9 +514,31 @@ export async function addManualShoppingItemRemote(
 export async function createReviewRemote(
   familyId: string,
   orderId: string,
-  body: { dishId: string; content: string },
+  body: {
+    dishId: string;
+    reaction?: ReviewReaction;
+    quickTags?: string[];
+    content?: string;
+  },
 ): Promise<void> {
   await requestVoid(API_ROUTES.orders.reviews(familyId, orderId), { method: 'POST', body });
+}
+
+/**
+ * O17 一键接单开火。
+ * 响应体自带整张订单（`order`）+ 三个分类的清单条数，store 只靠它就能把看板刷新，
+ * 不需要再打一次 O3；买菜清单本身仍需 GET O11（响应里只有 summary 没有明细）。
+ */
+export async function fastApproveOrderRemote(
+  familyId: string,
+  orderId: string,
+  acceptPendingWishes?: boolean,
+): Promise<FastApproveOrderResponse> {
+  return orderApi.fastApprove(
+    familyId,
+    orderId,
+    acceptPendingWishes === undefined ? undefined : { acceptPendingWishes },
+  );
 }
 
 /** 一次性把「家庭 → 菜库 → 订单 → 清单 → 交接」全量拉回来（登录成功 / 冷启动 / WS 断线重连后校正） */
