@@ -130,6 +130,16 @@ export type ReviewRating = z.infer<typeof ReviewRatingSchema>;
 /** 订单完结后未评价自动默认好评的天数 */
 export const AUTO_REVIEW_DAYS = 15;
 
+/** v1.8 食客就餐确认（是否回家吃饭）：大厨默认 DINING，食客可设为 DINING / NOT_DINING */
+export const ATTENDANCE_STATUSES = ['DINING', 'NOT_DINING'] as const;
+export const AttendanceStatusSchema = z.enum(ATTENDANCE_STATUSES);
+export type AttendanceStatus = z.infer<typeof AttendanceStatusSchema>;
+
+/** 展示用三态：含尚未表态的 UNCONFIRMED */
+export const ATTENDANCE_DISPLAY_STATUSES = ['DINING', 'NOT_DINING', 'UNCONFIRMED'] as const;
+export const AttendanceDisplayStatusSchema = z.enum(ATTENDANCE_DISPLAY_STATUSES);
+export type AttendanceDisplayStatus = z.infer<typeof AttendanceDisplayStatusSchema>;
+
 export const QUICK_FEEDBACK_TAGS = [
   '超下饭',
   '咸淡刚好',
@@ -293,4 +303,10 @@ export const REVIEW_RATING_LABELS: Record<ReviewRating, string> = {
   EXCELLENT: '优 · 超赞',
   GOOD: '良 · 不错',
   AVERAGE: '中 · 一般',
+};
+
+export const ATTENDANCE_STATUS_LABELS: Record<AttendanceDisplayStatus, string> = {
+  DINING: '回家吃饭',
+  NOT_DINING: '本餐不回',
+  UNCONFIRMED: '未确认',
 };

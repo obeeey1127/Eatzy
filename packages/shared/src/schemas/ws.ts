@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  AttendanceStatusSchema,
   HandoverDirectionSchema,
   HandoverStatusSchema,
   ItemStatusSchema,
@@ -27,6 +28,7 @@ export const WS_EVENTS = {
   DISH_UPDATED: 'dish.updated',
   FAMILY_MEMBER_CHANGED: 'family.member.changed',
   CHEF_HANDOVER_CHANGED: 'chef.handover.changed',
+  MEAL_ATTENDANCE_UPDATED: 'meal.attendance.updated',
 } as const;
 
 export type WsEventName = (typeof WS_EVENTS)[keyof typeof WS_EVENTS];
@@ -137,6 +139,16 @@ export const WsOrderReviewAddedPayloadSchema = z.object({
   rating: ReviewRatingSchema.nullable().optional(),
 });
 
+export const WsMealAttendanceUpdatedPayloadSchema = z.object({
+  familyId: UuidSchema,
+  mealDate: CalendarDateSchema,
+  mealType: MealTypeSchema,
+  userId: UuidSchema,
+  userName: z.string(),
+  status: AttendanceStatusSchema,
+  diningCount: z.number().int().min(1),
+});
+
 export type WsOrderSubmittedPayload = z.infer<typeof WsOrderSubmittedPayloadSchema>;
 export type WsOrderItemDecidedPayload = z.infer<typeof WsOrderItemDecidedPayloadSchema>;
 export type WsOrderLockChangedPayload = z.infer<typeof WsOrderLockChangedPayloadSchema>;
@@ -150,4 +162,7 @@ export type WsDishChangedPayload = z.infer<typeof WsDishChangedPayloadSchema>;
 export type WsFamilyMemberChangedPayload = z.infer<typeof WsFamilyMemberChangedPayloadSchema>;
 export type WsChefHandoverChangedPayload = z.infer<
   typeof WsChefHandoverChangedPayloadSchema
+>;
+export type WsMealAttendanceUpdatedPayload = z.infer<
+  typeof WsMealAttendanceUpdatedPayloadSchema
 >;

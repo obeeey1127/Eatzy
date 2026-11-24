@@ -45,6 +45,7 @@ export const ERROR_CODES = {
   ORDER_WISH_NOT_FOUND: 'E4008',
   ORDER_DISH_ALREADY_SELECTED: 'E4009',
   ORDER_ITEM_ALREADY_RATED: 'E4010',
+  ORDER_DINER_NOT_ATTENDING: 'E4011',
 
   // 文件/推送 E500x
   UPLOAD_FILE_TOO_LARGE: 'E5001',
@@ -97,6 +98,7 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   E4008: '这条心愿菜不存在或已被移除',
   E4009: '这道菜本餐已经有人点过了，换一道试试吧',
   E4010: '这道菜你已经评价过了',
+  E4011: '请先确认本餐回家吃饭后再点菜',
 
   E5001: '图片超过 5MB 大小限制',
   E5002: '不支持的图片格式',
@@ -143,6 +145,7 @@ export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
   E4008: 404,
   E4009: 409,
   E4010: 409,
+  E4011: 400,
 
   E5001: 413,
   E5002: 415,

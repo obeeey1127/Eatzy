@@ -1,8 +1,11 @@
 import { z } from 'zod';
 import {
+  AttendanceDisplayStatusSchema,
+  AttendanceStatusSchema,
   IngredientCategorySchema,
   ItemStatusSchema,
   MealTypeSchema,
+  MemberRoleSchema,
   OrderItemActionSchema,
   OrderStatusSchema,
   ReviewRatingSchema,
@@ -58,6 +61,8 @@ export const OrderItemSchema = z.object({
   requesterName: z.string(),
   dishId: UuidSchema,
   dishName: z.string(),
+  /** v1.8：菜品缩略图/封面图，便于食客三餐看板直接展示食物图片 */
+  dishCoverUrl: z.string().nullable().optional(),
   quantity: z.number().int().min(1).max(20),
   remark: z.string().nullable(),
   status: ItemStatusSchema,
@@ -381,4 +386,54 @@ export const FastApproveOrderResponseSchema = z.object({
 });
 export type FastApproveOrderResponse = z.infer<
   typeof FastApproveOrderResponseSchema
+>;
+
+// O18 / O19: 餐次「是否回家吃饭」就餐确认（大厨默认 DINING，至少 1 人）
+export const MealAttendanceEntrySchema = z.object({
+  userId: UuidSchema,
+  nickname: z.string(),
+  avatarUrl: z.string().nullable().optional(),
+  role: MemberRoleSchema,
+  status: AttendanceDisplayStatusSchema,
+  updatedAt: IsoDateTimeSchema.nullable().optional(),
+});
+export type MealAttendanceEntry = z.infer<typeof MealAttendanceEntrySchema>;
+
+export const MealSlotAttendanceSchema = z.object({
+  mealDate: CalendarDateSchema,
+  mealType: MealTypeSchema,
+  /** 本餐确认回家吃饭的总人数（大厨默认计入，恒 >= 1） */
+  diningCount: z.number().int().min(1),
+  myStatus: AttendanceDisplayStatusSchema,
+  members: z.array(MealAttendanceEntrySchema),
+});
+export type MealSlotAttendance = z.infer<typeof MealSlotAttendanceSchema>;
+
+export const MealAttendanceQuerySchema = z.object({
+  date: CalendarDateSchema.optional(),
+});
+export type MealAttendanceQuery = z.infer<typeof MealAttendanceQuerySchema>;
+
+export const MealAttendanceListResponseSchema = z.object({
+  date: CalendarDateSchema,
+  slots: z.array(MealSlotAttendanceSchema),
+});
+export type MealAttendanceListResponse = z.infer<
+  typeof MealAttendanceListResponseSchema
+>;
+
+export const SetMealAttendanceRequestSchema = z.object({
+  mealDate: CalendarDateSchema,
+  mealType: MealTypeSchema,
+  status: AttendanceStatusSchema,
+});
+export type SetMealAttendanceRequest = z.infer<
+  typeof SetMealAttendanceRequestSchema
+>;
+
+export const SetMealAttendanceResponseSchema = z.object({
+  slot: MealSlotAttendanceSchema,
+});
+export type SetMealAttendanceResponse = z.infer<
+  typeof SetMealAttendanceResponseSchema
 >;

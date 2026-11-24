@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   API_ROUTES,
+  ATTENDANCE_STATUS_LABELS,
   AUTO_REVIEW_DAYS,
   BLINDBOX_PRESET_LABELS,
   CancelOrderRequestSchema,
@@ -19,6 +20,7 @@ import {
   MEAL_CUTOFF_TIMES,
   MEAL_DEFAULT_ANCHOR_TIMES,
   MEAL_TYPES,
+  MealAttendanceListResponseSchema,
   OrderItemDecisionRequestSchema,
   OrderItemInputSchema,
   OrderQuerySchema,
@@ -29,10 +31,12 @@ import {
   REVIEW_RATINGS,
   RegisterRequestSchema,
   ReplyOrderWishRequestSchema,
+  SetMealAttendanceRequestSchema,
   ToggleShoppingItemRequestSchema,
   UpdateOrderItemRequestSchema,
   WS_EVENTS,
   WsChefHandoverChangedPayloadSchema,
+  WsMealAttendanceUpdatedPayloadSchema,
   WsOrderCancelledPayloadSchema,
   WsOrderCompletedPayloadSchema,
   WsOrderReviewAddedPayloadSchema,
@@ -43,7 +47,7 @@ import {
 describe('@eatzy/shared contracts', () => {
   it('defines matching messages and HTTP statuses for every error code', () => {
     const codes = Object.values(ERROR_CODES);
-    expect(codes.length).toBe(38);
+    expect(codes.length).toBe(39);
     for (const code of codes) {
       expect(ERROR_MESSAGES[code]).toBeTruthy();
       expect(ERROR_HTTP_STATUS[code]).toBeGreaterThanOrEqual(400);
@@ -375,5 +379,62 @@ describe('@eatzy/shared contracts', () => {
       dishCount: 3,
     });
     expect(wsCompleted.dishCount).toBe(3);
+  });
+
+  it('validates v1.8 meal attendance RSVP, E4011, and attendance WS contracts', () => {
+    expect(ERROR_CODES.ORDER_DINER_NOT_ATTENDING).toBe('E4011');
+    expect(ERROR_HTTP_STATUS.E4011).toBe(400);
+    expect(ATTENDANCE_STATUS_LABELS.DINING).toBe('回家吃饭');
+    expect(API_ROUTES.orders.attendance('f1')).toBe('/v1/families/f1/meal-attendance');
+    expect(WS_EVENTS.MEAL_ATTENDANCE_UPDATED).toBe('meal.attendance.updated');
+
+    const req = SetMealAttendanceRequestSchema.parse({
+      mealDate: '2026-11-25',
+      mealType: 'DINNER',
+      status: 'DINING',
+    });
+    expect(req.status).toBe('DINING');
+
+    const listRes = MealAttendanceListResponseSchema.parse({
+      date: '2026-11-25',
+      slots: [
+        {
+          mealDate: '2026-11-25',
+          mealType: 'DINNER',
+          diningCount: 2,
+          myStatus: 'DINING',
+          members: [
+            {
+              userId: '11111111-1111-4111-8111-111111111111',
+              nickname: '王建国',
+              avatarUrl: null,
+              role: 'CHEF',
+              status: 'DINING',
+              updatedAt: null,
+            },
+            {
+              userId: '22222222-2222-4222-8222-222222222222',
+              nickname: '李慧',
+              avatarUrl: null,
+              role: 'DINER',
+              status: 'DINING',
+              updatedAt: '2026-11-25T10:00:00.000Z',
+            },
+          ],
+        },
+      ],
+    });
+    expect(listRes.slots[0]?.diningCount).toBe(2);
+
+    const wsAtt = WsMealAttendanceUpdatedPayloadSchema.parse({
+      familyId: '11111111-1111-4111-8111-111111111111',
+      mealDate: '2026-11-25',
+      mealType: 'DINNER',
+      userId: '22222222-2222-4222-8222-222222222222',
+      userName: '李慧',
+      status: 'DINING',
+      diningCount: 2,
+    });
+    expect(wsAtt.diningCount).toBe(2);
   });
 });
