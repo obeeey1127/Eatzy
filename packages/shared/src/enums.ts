@@ -110,6 +110,25 @@ export const BLINDBOX_PREFERENCES = ['BALANCED', 'MEAT_HEAVY', 'LIGHT'] as const
 export const BlindboxPreferenceSchema = z.enum(BLINDBOX_PREFERENCES);
 export type BlindboxPreference = z.infer<typeof BlindboxPreferenceSchema>;
 
+export const HANDOVER_DIRECTIONS = ['CHEF_INVITE', 'DINER_APPLY'] as const;
+export const HandoverDirectionSchema = z.enum(HANDOVER_DIRECTIONS);
+export type HandoverDirection = z.infer<typeof HandoverDirectionSchema>;
+
+export const HANDOVER_STATUSES = [
+  'PENDING',
+  'ACCEPTED',
+  'REJECTED',
+  'CANCELLED',
+  'EXPIRED',
+] as const;
+export const HandoverStatusSchema = z.enum(HANDOVER_STATUSES);
+export type HandoverStatus = z.infer<typeof HandoverStatusSchema>;
+
+/** D1 查询范围：当前厨师菜单 / 我的私房菜库 / 全家庭（只读参考） */
+export const DISH_SCOPES = ['CHEF_MENU', 'MINE', 'ALL'] as const;
+export const DishScopeSchema = z.enum(DISH_SCOPES);
+export type DishScope = z.infer<typeof DishScopeSchema>;
+
 export const DISH_CATEGORY_LABELS: Record<DishCategory, string> = {
   MEAT: '荤菜',
   VEGETABLE: '素菜',
@@ -157,4 +176,23 @@ export const EXTERNAL_LINK_PLATFORM_LABELS: Record<ExternalLinkPlatform, string>
   XIACHUFANG: '下厨房',
   DOUYIN: '抖音',
   OTHER: '外链',
+};
+
+export const HANDOVER_DIRECTION_LABELS: Record<HandoverDirection, string> = {
+  CHEF_INVITE: '请 TA 接班',
+  DINER_APPLY: '申请当大厨',
+};
+
+export const HANDOVER_STATUS_LABELS: Record<HandoverStatus, string> = {
+  PENDING: '等待确认',
+  ACCEPTED: '已交接',
+  REJECTED: '已拒绝',
+  CANCELLED: '已撤回',
+  EXPIRED: '已过期',
+};
+
+export const DISH_SCOPE_LABELS: Record<DishScope, string> = {
+  CHEF_MENU: '当前大厨的菜',
+  MINE: '我的菜库',
+  ALL: '全家菜库',
 };

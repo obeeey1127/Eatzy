@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   API_ROUTES,
+  CancelOrderRequestSchema,
+  ChefHandoverRequestSchema,
+  CreateChefHandoverRequestSchema,
   CreateDishRequestSchema,
   CreateOrAppendOrderRequestSchema,
+  DishListQuerySchema,
   ERROR_CODES,
   ERROR_HTTP_STATUS,
   ERROR_MESSAGES,
@@ -10,13 +14,15 @@ import {
   OrderItemDecisionRequestSchema,
   RegisterRequestSchema,
   WS_EVENTS,
+  WsChefHandoverChangedPayloadSchema,
+  WsOrderCancelledPayloadSchema,
   WsOrderSubmittedPayloadSchema,
 } from '../index';
 
 describe('@eatzy/shared contracts', () => {
   it('defines matching messages and HTTP statuses for every error code', () => {
     const codes = Object.values(ERROR_CODES);
-    expect(codes.length).toBe(24);
+    expect(codes.length).toBe(35);
     for (const code of codes) {
       expect(ERROR_MESSAGES[code]).toBeTruthy();
       expect(ERROR_HTTP_STATUS[code]).toBeGreaterThanOrEqual(400);
@@ -115,5 +121,66 @@ describe('@eatzy/shared contracts', () => {
       count: 2,
     });
     expect(wsPayload.count).toBe(2);
+  });
+
+  it('validates v1.1 single-chef handover, dish scope, and cancel order contracts', () => {
+    const query = DishListQuerySchema.parse({});
+    expect(query.scope).toBe('CHEF_MENU');
+
+    const createReq = CreateChefHandoverRequestSchema.parse({
+      targetUserId: '33333333-3333-4333-8333-333333333333',
+      direction: 'CHEF_INVITE',
+      message: ' 今天你来做红烧肉吧 ',
+    });
+    expect(createReq.message).toBe('今天你来做红烧肉吧');
+
+    const handover = ChefHandoverRequestSchema.parse({
+      id: '44444444-4444-4444-8444-444444444444',
+      familyId: '11111111-1111-4111-8111-111111111111',
+      direction: 'DINER_APPLY',
+      status: 'PENDING',
+      initiatorId: '33333333-3333-4333-8333-333333333333',
+      initiatorNickname: '李慧',
+      targetId: '22222222-2222-4222-8222-222222222222',
+      targetNickname: '王建国',
+      message: null,
+      respondedBy: null,
+      respondedAt: null,
+      expiresAt: '2026-11-25T12:00:00.000Z',
+      createdAt: '2026-11-24T12:00:00.000Z',
+    });
+    expect(handover.status).toBe('PENDING');
+
+    expect(API_ROUTES.handovers.accept('f1', 'h1')).toBe(
+      '/v1/families/f1/chef-handovers/h1/accept',
+    );
+    expect(API_ROUTES.orders.cancel('f1', 'o1')).toBe(
+      '/v1/families/f1/orders/o1/cancel',
+    );
+
+    const cancelBody = CancelOrderRequestSchema.parse({ reason: ' 改去外面吃了 ' });
+    expect(cancelBody.reason).toBe('改去外面吃了');
+
+    const wsHandover = WsChefHandoverChangedPayloadSchema.parse({
+      familyId: '11111111-1111-4111-8111-111111111111',
+      requestId: '44444444-4444-4444-8444-444444444444',
+      direction: 'CHEF_INVITE',
+      status: 'ACCEPTED',
+      initiatorId: '22222222-2222-4222-8222-222222222222',
+      initiatorName: '王建国',
+      targetId: '33333333-3333-4333-8333-333333333333',
+      targetName: '李慧',
+      currentChefUserId: '33333333-3333-4333-8333-333333333333',
+    });
+    expect(wsHandover.status).toBe('ACCEPTED');
+    expect(WS_EVENTS.CHEF_HANDOVER_CHANGED).toBe('chef.handover.changed');
+
+    const wsCancel = WsOrderCancelledPayloadSchema.parse({
+      familyId: '11111111-1111-4111-8111-111111111111',
+      orderId: '55555555-5555-4555-8555-555555555555',
+      byName: '王建国',
+      reason: '换大厨前先取消',
+    });
+    expect(wsCancel.byName).toBe('王建国');
   });
 });

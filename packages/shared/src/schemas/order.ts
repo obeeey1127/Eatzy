@@ -46,11 +46,16 @@ export const MealOrderSchema = z.object({
   mealType: MealTypeSchema,
   status: OrderStatusSchema,
   note: z.string().nullable(),
+  chefUserId: UuidSchema.nullable().optional(),
+  chefNickname: z.string().nullable().optional(),
   lockedBy: UuidSchema.nullable(),
   lockedByName: z.string().nullable().optional(),
   lockedAt: IsoDateTimeSchema.nullable(),
   approvedAt: IsoDateTimeSchema.nullable(),
   completedAt: IsoDateTimeSchema.nullable(),
+  cancelledBy: UuidSchema.nullable().optional(),
+  cancelledAt: IsoDateTimeSchema.nullable().optional(),
+  cancelReason: z.string().nullable().optional(),
   version: z.number().int().nonnegative(),
   items: z.array(OrderItemSchema),
   createdAt: IsoDateTimeSchema,
@@ -229,3 +234,9 @@ export const CreateCookingReviewRequestSchema = z.object({
 export type CreateCookingReviewRequest = z.infer<
   typeof CreateCookingReviewRequestSchema
 >;
+
+// O15: POST /v1/families/:fid/orders/:orderId/cancel
+export const CancelOrderRequestSchema = z.object({
+  reason: z.string().trim().max(200).optional(),
+});
+export type CancelOrderRequest = z.infer<typeof CancelOrderRequestSchema>;

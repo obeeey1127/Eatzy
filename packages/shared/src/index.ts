@@ -3,6 +3,7 @@ export * from './errors';
 export * from './api-routes';
 export * from './schemas/auth';
 export * from './schemas/family';
+export * from './schemas/handover';
 export * from './schemas/dish';
 export * from './schemas/order';
 export * from './schemas/device';

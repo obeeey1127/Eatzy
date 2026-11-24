@@ -8,6 +8,9 @@ export const FamilySchema = z.object({
   createdBy: UuidSchema,
   role: MemberRoleSchema,
   memberCount: z.number().int().positive().optional(),
+  /** 当前唯一活跃厨师；家庭休眠或异常时为 null */
+  currentChefUserId: UuidSchema.nullable().optional(),
+  currentChefNickname: z.string().nullable().optional(),
   createdAt: IsoDateTimeSchema,
 });
 export type Family = z.infer<typeof FamilySchema>;

@@ -15,7 +15,7 @@ export const API_ROUTES = {
     passwordReset: `${API_PREFIX}/auth/password-reset`,
   },
 
-  // 家庭 F1-F8
+  // 家庭 F1-F8（F6 保留路由但后端固定返回 E2013）
   families: {
     list: `${API_PREFIX}/families`,
     create: `${API_PREFIX}/families`,
@@ -25,6 +25,20 @@ export const API_ROUTES = {
     member: (fid: string, userId: string) =>
       `${API_PREFIX}/families/${fid}/members/${userId}`,
     leave: (fid: string) => `${API_PREFIX}/families/${fid}/leave`,
+  },
+
+  // 厨师交接 F9-F13
+  handovers: {
+    list: (fid: string) => `${API_PREFIX}/families/${fid}/chef-handovers`,
+    create: (fid: string) => `${API_PREFIX}/families/${fid}/chef-handovers`,
+    detail: (fid: string, hid: string) =>
+      `${API_PREFIX}/families/${fid}/chef-handovers/${hid}`,
+    accept: (fid: string, hid: string) =>
+      `${API_PREFIX}/families/${fid}/chef-handovers/${hid}/accept`,
+    reject: (fid: string, hid: string) =>
+      `${API_PREFIX}/families/${fid}/chef-handovers/${hid}/reject`,
+    cancel: (fid: string, hid: string) =>
+      `${API_PREFIX}/families/${fid}/chef-handovers/${hid}/cancel`,
   },
 
   // 菜品 D1-D7
@@ -64,6 +78,8 @@ export const API_ROUTES = {
       `${API_PREFIX}/families/${fid}/orders/${orderId}/shopping-list/items/${itemId}`,
     reviews: (fid: string, orderId: string) =>
       `${API_PREFIX}/families/${fid}/orders/${orderId}/reviews`,
+    cancel: (fid: string, orderId: string) =>
+      `${API_PREFIX}/families/${fid}/orders/${orderId}/cancel`,
   },
 
   // 设备与系统 X1-X3

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   DishCategorySchema,
+  DishScopeSchema,
   DishSourceTypeSchema,
   DishStatusSchema,
   ExternalLinkPlatformSchema,
@@ -65,6 +66,7 @@ export const DishSummarySchema = z.object({
   sourceType: DishSourceTypeSchema,
   successCookCount: z.number().int().nonnegative(),
   createdBy: UuidSchema,
+  ownerNickname: z.string().nullable().optional(),
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
 });
@@ -78,6 +80,7 @@ export type DishDetail = z.infer<typeof DishDetailSchema>;
 
 // D1: GET /v1/families/:fid/dishes
 export const DishListQuerySchema = z.object({
+  scope: DishScopeSchema.default('CHEF_MENU'),
   category: DishCategorySchema.optional(),
   status: DishStatusSchema.optional(),
   q: z.string().trim().max(50).optional(),

@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { ItemStatusSchema, MealTypeSchema } from '../enums';
+import {
+  HandoverDirectionSchema,
+  HandoverStatusSchema,
+  ItemStatusSchema,
+  MealTypeSchema,
+} from '../enums';
 import { CalendarDateSchema, UuidSchema } from './auth';
 
 export const WS_EVENTS = {
@@ -12,10 +17,12 @@ export const WS_EVENTS = {
   ORDER_UNLOCKED: 'order.unlocked',
   ORDER_APPROVED: 'order.approved',
   ORDER_COMPLETED: 'order.completed',
+  ORDER_CANCELLED: 'order.cancelled',
   SHOPPING_ITEM_BOUGHT: 'shopping.item.bought',
   DISH_CREATED: 'dish.created',
   DISH_UPDATED: 'dish.updated',
   FAMILY_MEMBER_CHANGED: 'family.member.changed',
+  CHEF_HANDOVER_CHANGED: 'chef.handover.changed',
 } as const;
 
 export type WsEventName = (typeof WS_EVENTS)[keyof typeof WS_EVENTS];
@@ -81,11 +88,35 @@ export const WsFamilyMemberChangedPayloadSchema = z.object({
   userName: z.string(),
 });
 
+export const WsChefHandoverChangedPayloadSchema = z.object({
+  familyId: UuidSchema,
+  requestId: UuidSchema,
+  direction: HandoverDirectionSchema,
+  status: HandoverStatusSchema,
+  initiatorId: UuidSchema,
+  initiatorName: z.string(),
+  targetId: UuidSchema,
+  targetName: z.string(),
+  /** ACCEPTED 时为互换后的新厨师；其余状态为当前厨师 */
+  currentChefUserId: UuidSchema.nullable(),
+});
+
+export const WsOrderCancelledPayloadSchema = z.object({
+  familyId: UuidSchema,
+  orderId: UuidSchema,
+  byName: z.string(),
+  reason: z.string().nullable(),
+});
+
 export type WsOrderSubmittedPayload = z.infer<typeof WsOrderSubmittedPayloadSchema>;
 export type WsOrderItemDecidedPayload = z.infer<typeof WsOrderItemDecidedPayloadSchema>;
 export type WsOrderLockChangedPayload = z.infer<typeof WsOrderLockChangedPayloadSchema>;
 export type WsOrderApprovedPayload = z.infer<typeof WsOrderApprovedPayloadSchema>;
 export type WsOrderCompletedPayload = z.infer<typeof WsOrderCompletedPayloadSchema>;
+export type WsOrderCancelledPayload = z.infer<typeof WsOrderCancelledPayloadSchema>;
 export type WsShoppingItemBoughtPayload = z.infer<typeof WsShoppingItemBoughtPayloadSchema>;
 export type WsDishChangedPayload = z.infer<typeof WsDishChangedPayloadSchema>;
 export type WsFamilyMemberChangedPayload = z.infer<typeof WsFamilyMemberChangedPayloadSchema>;
+export type WsChefHandoverChangedPayload = z.infer<
+  typeof WsChefHandoverChangedPayloadSchema
+>;

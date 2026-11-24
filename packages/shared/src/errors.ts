@@ -19,10 +19,20 @@ export const ERROR_CODES = {
   FAMILY_LAST_CHEF: 'E2004',
   FAMILY_ALREADY_MEMBER: 'E2005',
   FAMILY_DORMANT: 'E2006',
+  FAMILY_HANDOVER_PENDING: 'E2007',
+  FAMILY_HANDOVER_NOT_FOUND: 'E2008',
+  FAMILY_HANDOVER_NOT_ALLOWED: 'E2009',
+  FAMILY_HANDOVER_BLOCKED_BY_ORDER: 'E2010',
+  FAMILY_CHEF_STATE_CONFLICT: 'E2011',
+  FAMILY_HANDOVER_SELF: 'E2012',
+  FAMILY_ROLE_DIRECT_CHANGE_FORBIDDEN: 'E2013',
+  FAMILY_HANDOVER_TARGET_UNAVAILABLE: 'E2014',
 
   // 菜品 E300x
   DISH_NOT_FOUND: 'E3001',
   DISH_INGREDIENT_INVALID: 'E3002',
+  DISH_NOT_OWNED: 'E3003',
+  DISH_NOT_BY_CURRENT_CHEF: 'E3004',
 
   // 点单 E400x
   ORDER_SLOT_CLOSED: 'E4001',
@@ -31,6 +41,7 @@ export const ERROR_CODES = {
   ORDER_STATE_CONFLICT: 'E4004',
   ORDER_REJECT_REASON_REQUIRED: 'E4005',
   ORDER_NO_CONFIRMED_ITEMS: 'E4006',
+  ORDER_CANCEL_NOT_ALLOWED: 'E4007',
 
   // 文件/推送 E500x
   UPLOAD_FILE_TOO_LARGE: 'E5001',
@@ -56,12 +67,22 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   E2001: '你不是该家庭成员，无权访问',
   E2002: '该操作需要大厨权限',
   E2003: '邀请码无效、已过期或已达上限',
-  E2004: '家庭至少需要保留一位大厨，请先升级其他成员为大厨',
+  E2004: '你是这个家唯一的大厨，请先把大厨交给别人再离开',
   E2005: '你已经是该家庭成员',
   E2006: '该家庭已进入休眠状态',
+  E2007: '已经有待处理的厨师交接，先处理完再发起',
+  E2008: '交接申请不存在或已被处理',
+  E2009: '你没有权限处理这条交接申请',
+  E2010: '家里还有没做完的订单，先完成或取消再交接',
+  E2011: '厨师状态刚刚变了，刷新看看最新情况',
+  E2012: '不能和自己做厨师交接',
+  E2013: '大厨身份只能通过「厨师交接」更换',
+  E2014: '对方已不是这个家的成员，交接失效了',
 
   E3001: '菜品不存在或已被删除',
   E3002: '配料格式不正确',
+  E3003: '只能修改自己菜库里的菜',
+  E3004: '这道菜不在当前大厨的菜单里，刷新后重选',
 
   E4001: '该餐次订单已完结，不可重复创建',
   E4002: '该菜品已被其他大厨处理',
@@ -69,6 +90,7 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   E4004: '订单状态已被他人变更，请刷新查看最新状态',
   E4005: '驳回菜品时必须填写理由',
   E4006: '没有可确认开火的菜品明细',
+  E4007: '当前状态的订单不能取消',
 
   E5001: '图片超过 5MB 大小限制',
   E5002: '不支持的图片格式',
@@ -91,9 +113,19 @@ export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
   E2004: 409,
   E2005: 409,
   E2006: 410,
+  E2007: 409,
+  E2008: 404,
+  E2009: 403,
+  E2010: 409,
+  E2011: 409,
+  E2012: 400,
+  E2013: 409,
+  E2014: 409,
 
   E3001: 404,
   E3002: 400,
+  E3003: 403,
+  E3004: 409,
 
   E4001: 409,
   E4002: 409,
@@ -101,6 +133,7 @@ export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
   E4004: 409,
   E4005: 400,
   E4006: 400,
+  E4007: 409,
 
   E5001: 413,
   E5002: 415,

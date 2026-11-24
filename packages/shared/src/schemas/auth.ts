@@ -13,6 +13,8 @@ export const AuthFamilySummarySchema = z.object({
   role: MemberRoleSchema,
   status: MemberStatusSchema,
   memberCount: z.number().int().nonnegative().optional(),
+  currentChefUserId: UuidSchema.nullable().optional(),
+  currentChefNickname: z.string().nullable().optional(),
   joinedAt: IsoDateTimeSchema,
 });
 export type AuthFamilySummary = z.infer<typeof AuthFamilySummarySchema>;
