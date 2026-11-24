@@ -24,6 +24,8 @@
 | Phase 1.5 | 方案初审与用户通俗汇报、拍板确认 | Antigravity + 用户 | ✅ 已拍板 | 5 项推荐方案 + 复用现有 CF 托管域名（内测 ¥0） |
 | Phase 2 | 仓库初始化、工程脚手架与 MVP 研发 | Antigravity + Claude + Pi（已停用 Codex） | ✅ 已完成 | 189 单测 + Android/iOS 双端 Hermes 打包 + 4G 部署套件 |
 | Phase 3 | 架构师终审、P0/P1 修复与最终验收放行 | Claude（终审）+ Antigravity（修复与放行） | ✅ **已验收放行** | [phase3-review.md](./phase3-review.md) + 4 P0 & 9 P1 全部闭环（**192/192 单测全绿**） |
+| Phase 4 | 多 Agent 协作复盘与经验沉淀 | Antigravity | ✅ 已完成 | [retrospective-mvp.md](./retrospective-mvp.md) |
+| Phase 5 | 腾讯云 4G 实机部署、真机联调与 APK 分发 | 用户 + Antigravity | ⏳ 待启动 | 尚未部署至服务器，待用户提供/执行实机部署 |
 
 ---
 
