@@ -13,6 +13,7 @@ import {
   type CreateOrAppendOrderResponse,
   type FastApproveOrderResponse,
   type MealOrder,
+  type MealType,
   type OrderDishReview,
   type OrderItem,
   type OrderItemAdjustment,
@@ -54,6 +55,7 @@ import {
 import { normalizeIngredientName } from '../ingredients/ingredient-normalizer';
 import { RealtimeService } from '../realtime/realtime.service';
 import { PushDispatcherService } from '../realtime/push-dispatcher.service';
+import { countDiningMembers } from './meal-attendance.service';
 
 const CATEGORY_ORDER = ['MAIN', 'AUXILIARY', 'SEASONING'] as const;
 
@@ -63,6 +65,7 @@ const TASTE_TAGS_LIMIT = 8;
 const TASTE_TAGS_MERGED_LIMIT = 12;
 /** 单餐心愿菜总量上限。 */
 const WISH_LIMIT_PER_ORDER = 20;
+
 /** 单条复盘的快捷标签上限（与 shared `CreateCookingReviewRequestSchema` 一致）。 */
 const QUICK_TAGS_LIMIT = 6;
 /** 食客只点「赞」时的兜底文案。 */
@@ -198,6 +201,15 @@ export class OrdersService {
     // v1.4：一顿饭一道菜只点一次。先做与 DB 无关的入参校验（quantity 恒为 1）。
     this.assertItemQuantityIsOne(body.items);
 
+    // v1.8：食客必须先确认本餐回家吃饭（大厨默认吃饭，免校验）；
+    // 同时实时计算本餐就餐人数，订单人数不再信任前端传值。
+    const liveDinersCount = await this.assertDinerAttendanceAndResolveCount(
+      familyId,
+      userId,
+      body.mealDate,
+      body.mealType,
+    );
+
     // 事务外先取当前厨师做友好校验（不是安全边界，事务内会重做）。
     const chefSnapshot = await this.repos.familyMembers.findActiveChef(
       familyId,
@@ -266,6 +278,7 @@ export class OrdersService {
         dishSnapshots,
         newWishes,
         tasteTags,
+        dinersCount: liveDinersCount,
         order: existing,
       });
     }
@@ -286,7 +299,8 @@ export class OrdersService {
           mealDate: body.mealDate,
           mealType: body.mealType,
           note: body.note ?? null,
-          dinersCount: body.dinersCount ?? null,
+          // v1.8：人数以实时确认回家吃饭人数为准（至少 1 人）。
+          dinersCount: liveDinersCount,
           expectedServeTime: body.expectedServeTime ?? null,
           tasteTags,
           wishRequests: newWishes,
@@ -325,6 +339,7 @@ export class OrdersService {
         dishSnapshots,
         newWishes,
         tasteTags,
+        dinersCount: liveDinersCount,
         order: raced,
       });
     }
@@ -354,6 +369,8 @@ export class OrdersService {
     }[];
     newWishes: OrderWish[];
     tasteTags: string[];
+    /** v1.8：实时确认回家吃饭人数（订单人数以此为准）。 */
+    dinersCount: number;
     order: MealOrderRecord;
   }): Promise<CreateOrAppendOrderResponse> {
     const { familyId, userId, body, dishSnapshots, newWishes } = input;
@@ -410,9 +427,8 @@ export class OrdersService {
         fresh.id,
         {
           ...(note !== undefined ? { note } : {}),
-          ...(body.dinersCount !== undefined
-            ? { dinersCount: body.dinersCount }
-            : {}),
+          // v1.8：追加时同样以实时确认回家吃饭人数覆盖旧值。
+          dinersCount: input.dinersCount,
           ...(body.expectedServeTime !== undefined
             ? { expectedServeTime: body.expectedServeTime }
             : {}),
@@ -556,6 +572,43 @@ export class OrdersService {
     }
   }
 
+  /**
+   * v1.8：食客点单前置校验 —— 必须已确认本餐回家吃饭（E4011）。
+   *
+   * 大厨默认吃饭，直接放行。返回本餐实时就餐人数（大厨计入，至少 1 人），
+   * 供订单 `dinersCount` 与 RSVP 保持 100% 一致。
+   */
+  private async assertDinerAttendanceAndResolveCount(
+    familyId: string,
+    userId: string,
+    mealDate: string,
+    mealType: MealType,
+  ): Promise<number> {
+    const membership = await this.repos.familyMembers.findMembership(
+      familyId,
+      userId,
+    );
+    if (!membership || membership.status !== 'active') {
+      throw new AppException(ERROR_CODES.FAMILY_NOT_MEMBER);
+    }
+    if (membership.role === 'DINER') {
+      const record = await this.repos.mealAttendances.findBySlotAndUser(
+        familyId,
+        mealDate,
+        mealType,
+        userId,
+      );
+      if (!record || record.status !== 'DINING') {
+        throw new AppException(ERROR_CODES.ORDER_DINER_NOT_ATTENDING);
+      }
+    }
+    const [members, records] = await Promise.all([
+      this.repos.familyMembers.listActive(familyId),
+      this.repos.mealAttendances.listBySlot(familyId, mealDate, mealType),
+    ]);
+    return countDiningMembers(members, records);
+  }
+
   /** 事务内锁定当前活跃厨师；无厨师 → E2011。 */
   private async requireLockedChef(
     tx: Repositories,
@@ -587,7 +640,7 @@ export class OrdersService {
   }
 
   /** 提交后的统一收尾：DTO 映射 + WS 广播 + 推送。 */
-  private finishSubmission(
+  private async finishSubmission(
     userName: string,
     familyId: string,
     orderId: string,
@@ -595,11 +648,19 @@ export class OrdersService {
     items: OrderItemRecord[],
     newWishCount: number,
     appended: boolean,
-  ): CreateOrAppendOrderResponse {
-    const itemsWithName = items.map((item) => ({
-      ...this.toOrderItemDto(item),
-      requesterName: userName,
-    }));
+  ): Promise<CreateOrAppendOrderResponse> {
+    // v1.8：批量补菜品封面，供食客三餐看板直接展示食物图片。
+    const coverMap = await this.loadDishCoverMap(
+      familyId,
+      items.map((item) => item.dishId),
+    );
+    const itemsWithName = items.map((item) =>
+      this.toOrderItemDto({
+        ...item,
+        requesterName: userName,
+        dishCoverUrl: coverMap.get(item.dishId) ?? null,
+      }),
+    );
 
     // count 覆盖「菜品 + 心愿菜」，恒 >= 1（schema 要求 positive）。
     const count = Math.max(1, items.length + newWishCount);
@@ -670,7 +731,9 @@ export class OrdersService {
       // 非本人 / 已决策 → E4002；明细不存在也归此类避免探测。
       throw new AppException(ERROR_CODES.ORDER_ITEM_ALREADY_DECIDED);
     }
-    return this.toOrderItemDto(updated);
+    return this.toOrderItemDto(
+      await this.withDishCover(input.familyId, updated),
+    );
   }
 
   // ============ O5 撤回本人 PENDING 明细 ============
@@ -841,7 +904,9 @@ export class OrdersService {
       data: { orderId: input.orderId, itemId: input.itemId },
     });
 
-    return this.toOrderItemDto(updated);
+    return this.toOrderItemDto(
+      await this.withDishCover(input.familyId, updated),
+    );
   }
 
   // ============ O7 锁单 ============
@@ -1700,6 +1765,15 @@ export class OrdersService {
       this.repos.orderItems.listForOrder(order.id),
       this.repos.cookingReviews.listForOrders(familyId, [order.id]),
     ]);
+    // v1.8：批量补菜品封面/缩略图（防 N+1）。
+    const coverMap = await this.loadDishCoverMap(
+      familyId,
+      items.map((item) => item.dishId),
+    );
+    const itemsWithCover = items.map((item) => ({
+      ...item,
+      dishCoverUrl: coverMap.get(item.dishId) ?? null,
+    }));
     let lockedByName: string | null = null;
     if (order.lockedBy) {
       const user = await this.repos.users.findById(order.lockedBy);
@@ -1716,9 +1790,31 @@ export class OrdersService {
       order,
       lockedByName,
       chefNickname,
-      items,
+      items: itemsWithCover,
       reviews: reviewRows,
     };
+  }
+
+  /** v1.8：批量读取菜品封面并生成 dishId → coverUrl 映射。 */
+  private async loadDishCoverMap(
+    familyId: string,
+    dishIds: string[],
+  ): Promise<Map<string, string | null>> {
+    const unique = [...new Set(dishIds)];
+    if (unique.length === 0) return new Map();
+    const dishes = await this.repos.dishes.findByIdsInFamily(familyId, unique);
+    // v1.8：`DishRecord` 目前只持久化 coverUrl（上传产物同时含 thumb 文件），
+    // 因此明细统一回填封面图；前端可再按需降级到缩略图。
+    return new Map(dishes.map((dish) => [dish.id, dish.coverUrl ?? null]));
+  }
+
+  /** 单条明细补封面（O4/O6 返回体）。 */
+  private async withDishCover<T extends OrderItemRecord>(
+    familyId: string,
+    item: T,
+  ): Promise<T & { dishCoverUrl: string | null }> {
+    const coverMap = await this.loadDishCoverMap(familyId, [item.dishId]);
+    return { ...item, dishCoverUrl: coverMap.get(item.dishId) ?? null };
   }
 
   /** 组装采购清单合并输入：仅 CONFIRMED/ADJUSTED 明细，按份数倍增。 */
@@ -1801,7 +1897,10 @@ export class OrdersService {
   }
 
   private toOrderItemDto(
-    item: OrderItemRecord & { requesterName?: string },
+    item: OrderItemRecord & {
+      requesterName?: string;
+      dishCoverUrl?: string | null;
+    },
   ): OrderItem {
     return {
       id: item.id,
@@ -1811,6 +1910,7 @@ export class OrdersService {
       requesterName: item.requesterName ?? '已注销用户',
       dishId: item.dishId,
       dishName: item.dishName,
+      dishCoverUrl: item.dishCoverUrl ?? null,
       quantity: item.quantity,
       remark: item.remark,
       status: item.status,

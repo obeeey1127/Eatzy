@@ -27,6 +27,7 @@ import {
   families,
   familyMembers,
   inviteCodes,
+  mealAttendances,
   mealOrders,
   orderItems,
   refreshTokens,
@@ -54,6 +55,8 @@ import type {
   HandoverRecord,
   InviteCodeRecord,
   InviteCodeRepository,
+  MealAttendanceRecord,
+  MealAttendanceRepository,
   MealOrderRecord,
   MealOrderRepository,
   MemberWithUser,
@@ -156,6 +159,21 @@ function toInviteRecord(
 /** 统一的 email 规范化（citext 之外的双保险）。 */
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
+}
+
+/** v1.8 就餐确认行（status 列容错，非法值按 NOT_DINING 之外的脏数据收敛）。 */
+function toMealAttendanceRecord(
+  row: typeof mealAttendances.$inferSelect,
+): MealAttendanceRecord {
+  return {
+    id: row.id,
+    familyId: row.familyId,
+    mealDate: row.mealDate,
+    mealType: row.mealType as MealAttendanceRecord['mealType'],
+    userId: row.userId,
+    status: row.status === 'DINING' ? 'DINING' : 'NOT_DINING',
+    updatedAt: row.updatedAt,
+  };
 }
 
 function toDishRecord(row: typeof dishes.$inferSelect): DishRecord {
@@ -1101,6 +1119,17 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         .limit(1);
       return row ? toDishRecord(row) : null;
     },
+    async findByIdsInFamily(familyId, dishIds) {
+      if (dishIds.length === 0) return [];
+      // 历史订单仍需展示封面：这里不排除已软删除的菜品。
+      const rows = await db
+        .select()
+        .from(dishes)
+        .where(
+          and(eq(dishes.familyId, familyId), inArray(dishes.id, dishIds)),
+        );
+      return rows.map(toDishRecord);
+    },
     async list(familyId, filters) {
       const conditions = [
         eq(dishes.familyId, familyId),
@@ -1431,6 +1460,73 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         result.set(row.dishId, bucket);
       }
       return result;
+    },
+  };
+
+  const mealAttendancesRepo: MealAttendanceRepository = {
+    async listByDate(familyId, mealDate) {
+      const rows = await db
+        .select()
+        .from(mealAttendances)
+        .where(
+          and(
+            eq(mealAttendances.familyId, familyId),
+            eq(mealAttendances.mealDate, mealDate),
+          ),
+        );
+      return rows.map(toMealAttendanceRecord);
+    },
+    async listBySlot(familyId, mealDate, mealType) {
+      const rows = await db
+        .select()
+        .from(mealAttendances)
+        .where(
+          and(
+            eq(mealAttendances.familyId, familyId),
+            eq(mealAttendances.mealDate, mealDate),
+            eq(mealAttendances.mealType, mealType),
+          ),
+        );
+      return rows.map(toMealAttendanceRecord);
+    },
+    async findBySlotAndUser(familyId, mealDate, mealType, userId) {
+      const [row] = await db
+        .select()
+        .from(mealAttendances)
+        .where(
+          and(
+            eq(mealAttendances.familyId, familyId),
+            eq(mealAttendances.mealDate, mealDate),
+            eq(mealAttendances.mealType, mealType),
+            eq(mealAttendances.userId, userId),
+          ),
+        )
+        .limit(1);
+      return row ? toMealAttendanceRecord(row) : null;
+    },
+    async upsert(input) {
+      const [row] = await db
+        .insert(mealAttendances)
+        .values({
+          familyId: input.familyId,
+          mealDate: input.mealDate,
+          mealType: input.mealType,
+          userId: input.userId,
+          status: input.status,
+          updatedAt: input.now,
+        })
+        .onConflictDoUpdate({
+          target: [
+            mealAttendances.familyId,
+            mealAttendances.mealDate,
+            mealAttendances.mealType,
+            mealAttendances.userId,
+          ],
+          set: { status: input.status, updatedAt: input.now },
+        })
+        .returning();
+      if (!row) throw new Error('meal_attendances.upsert 未返回行');
+      return toMealAttendanceRecord(row);
     },
   };
 
@@ -1907,6 +2003,7 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
     devicePushTokens: devicePushTokensRepo,
     families: familiesRepo,
     familyMembers: familyMembersRepo,
+    mealAttendances: mealAttendancesRepo,
     chefHandovers: chefHandoversRepo,
     inviteCodes: inviteCodesRepo,
     deleteAudit: deleteAuditRepo,

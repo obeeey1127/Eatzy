@@ -21,6 +21,8 @@ import {
   HandoverRecord,
   InviteCodeRecord,
   InviteCodeRepository,
+  MealAttendanceRecord,
+  MealAttendanceRepository,
   MealOrderRecord,
   MealOrderRepository,
   MemberWithUser,
@@ -58,6 +60,7 @@ interface InMemoryState {
   refreshTokens: RefreshTokenRecord[];
   families: FamilyRecord[];
   familyMembers: FamilyMemberRecord[];
+  mealAttendances: MealAttendanceRecord[];
   chefHandovers: HandoverRecord[];
   inviteCodes: InviteCodeRecord[];
   deleteAudit: {
@@ -117,6 +120,7 @@ export function createInMemoryRepositories(
     refreshTokens: [],
     families: [],
     familyMembers: [],
+    mealAttendances: [],
     chefHandovers: [],
     inviteCodes: [],
     deleteAudit: [],
@@ -523,6 +527,61 @@ export function createInMemoryRepositories(
     },
   };
 
+  const mealAttendances: MealAttendanceRepository = {
+    async listByDate(familyId, mealDate) {
+      return state.mealAttendances
+        .filter(
+          (a) => a.familyId === familyId && a.mealDate === mealDate,
+        )
+        .map(clone);
+    },
+    async listBySlot(familyId, mealDate, mealType) {
+      return state.mealAttendances
+        .filter(
+          (a) =>
+            a.familyId === familyId &&
+            a.mealDate === mealDate &&
+            a.mealType === mealType,
+        )
+        .map(clone);
+    },
+    async findBySlotAndUser(familyId, mealDate, mealType, userId) {
+      const row = state.mealAttendances.find(
+        (a) =>
+          a.familyId === familyId &&
+          a.mealDate === mealDate &&
+          a.mealType === mealType &&
+          a.userId === userId,
+      );
+      return row ? clone(row) : null;
+    },
+    async upsert(input) {
+      const existing = state.mealAttendances.find(
+        (a) =>
+          a.familyId === input.familyId &&
+          a.mealDate === input.mealDate &&
+          a.mealType === input.mealType &&
+          a.userId === input.userId,
+      );
+      if (existing) {
+        existing.status = input.status;
+        existing.updatedAt = input.now;
+        return clone(existing);
+      }
+      const row: MealAttendanceRecord = {
+        id: randomUUID(),
+        familyId: input.familyId,
+        mealDate: input.mealDate,
+        mealType: input.mealType,
+        userId: input.userId,
+        status: input.status,
+        updatedAt: input.now,
+      };
+      state.mealAttendances.push(row);
+      return clone(row);
+    },
+  };
+
   const chefHandovers: ChefHandoverRepository = {
     async findByIdForUpdate(familyId, id) {
       const row = state.chefHandovers.find(
@@ -677,6 +736,14 @@ export function createInMemoryRepositories(
           d.familyId === familyId && d.id === dishId && d.deletedAt === null,
       );
       return row ? clone(row) : null;
+    },
+    async findByIdsInFamily(familyId, dishIds) {
+      if (dishIds.length === 0) return [];
+      const wanted = new Set(dishIds);
+      // 历史订单仍需展示封面：这里包含已软删除的菜品。
+      return state.dishes
+        .filter((d) => d.familyId === familyId && wanted.has(d.id))
+        .map(clone);
     },
     async list(familyId, filters) {
       let rows = state.dishes.filter(
@@ -1379,6 +1446,7 @@ export function createInMemoryRepositories(
     devicePushTokens,
     families,
     familyMembers,
+    mealAttendances,
     chefHandovers,
     inviteCodes,
     deleteAudit,

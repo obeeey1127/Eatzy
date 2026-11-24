@@ -1,4 +1,5 @@
 import type {
+  AttendanceStatus,
   DevicePlatform,
   DishCategory,
   DishStatus,
@@ -96,6 +97,18 @@ export interface FamilyMembershipSummary {
   status: MemberStatus;
   joinedAt: Date;
   memberCount: number;
+}
+
+/** v1.8 餐次就餐确认记录（大厨不落库，恒视为 DINING）。 */
+export interface MealAttendanceRecord {
+  id: string;
+  familyId: string;
+  /** YYYY-MM-DD（家庭本地日历日）。 */
+  mealDate: string;
+  mealType: MealType;
+  userId: string;
+  status: AttendanceStatus;
+  updatedAt: Date;
 }
 
 export interface InviteCodeRecord {
@@ -242,6 +255,8 @@ export interface OrderItemRecord {
 
 export interface OrderItemWithRequester extends OrderItemRecord {
   requesterName: string;
+  /** v1.8：菜品封面/缩略图 URL（响应层填充，非持久化字段）。 */
+  dishCoverUrl?: string | null;
 }
 
 export interface MealOrderDetail {
@@ -458,6 +473,40 @@ export interface FamilyMemberRepository {
   lockActiveChefForShare(familyId: string): Promise<MemberWithUser | null>;
 }
 
+/**
+ * v1.8 餐次就餐确认（O18/O19）。
+ *
+ * 仅保存食客的显式表态；大厨默认且恒为 DINING，读取时由服务层补齐。
+ */
+export interface MealAttendanceRepository {
+  /** 某家庭某日全部餐次的记录（三餐看板一次取回，防 N+1）。 */
+  listByDate(
+    familyId: string,
+    mealDate: string,
+  ): Promise<MealAttendanceRecord[]>;
+  /** 某家庭某日某餐次的全部记录。 */
+  listBySlot(
+    familyId: string,
+    mealDate: string,
+    mealType: MealType,
+  ): Promise<MealAttendanceRecord[]>;
+  findBySlotAndUser(
+    familyId: string,
+    mealDate: string,
+    mealType: MealType,
+    userId: string,
+  ): Promise<MealAttendanceRecord | null>;
+  /** 幂等写入（冲突键：family_id + meal_date + meal_type + user_id）。 */
+  upsert(input: {
+    familyId: string;
+    mealDate: string;
+    mealType: MealType;
+    userId: string;
+    status: AttendanceStatus;
+    now: Date;
+  }): Promise<MealAttendanceRecord>;
+}
+
 export interface ChefHandoverRepository {
   /** 事务内读申请并加行锁（`FOR UPDATE`）。 */
   findByIdForUpdate(
@@ -527,6 +576,14 @@ export interface DeleteAuditRepository {
 
 export interface DishRepository {
   findByIdInFamily(familyId: string, dishId: string): Promise<DishRecord | null>;
+  /**
+   * v1.8：批量读取家庭内菜品（订单明细批量补 `dishCoverUrl`，防 N+1）。
+   * 包含已软删除的菜品，保证历史订单仍能展示当时的封面图。
+   */
+  findByIdsInFamily(
+    familyId: string,
+    dishIds: string[],
+  ): Promise<DishRecord[]>;
   list(
     familyId: string,
     filters: DishListFilters,
@@ -828,6 +885,7 @@ export interface Repositories {
   devicePushTokens: DevicePushTokenRepository;
   families: FamilyRepository;
   familyMembers: FamilyMemberRepository;
+  mealAttendances: MealAttendanceRepository;
   chefHandovers: ChefHandoverRepository;
   inviteCodes: InviteCodeRepository;
   deleteAudit: DeleteAuditRepository;

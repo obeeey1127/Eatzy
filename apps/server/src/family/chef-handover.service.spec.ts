@@ -75,6 +75,15 @@ async function seed() {
   await h.repos.familyMembers.addOrReactivate({
     familyId: family.id, userId: diner2.user.id, role: 'DINER',
   });
+  // v1.8：食客点单前需先确认本餐回家吃饭。
+  for (const member of [diner, diner2]) {
+    await h.attendance.setAttendance({
+      familyId: family.id,
+      userId: member.user.id,
+      userName: member.user.nickname,
+      body: { mealDate: '2026-11-24', mealType: 'DINNER', status: 'DINING' },
+    });
+  }
   return { h, chef, diner, diner2, family };
 }
 

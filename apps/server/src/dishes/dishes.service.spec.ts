@@ -29,6 +29,13 @@ async function seed() {
   await h.repos.familyMembers.addOrReactivate({
     familyId: family.id, userId: diner.user.id, role: 'DINER',
   });
+  // v1.8：食客点单前需先确认本餐回家吃饭。
+  await h.attendance.setAttendance({
+    familyId: family.id,
+    userId: diner.user.id,
+    userName: diner.user.nickname,
+    body: { mealDate: '2026-11-23', mealType: 'DINNER', status: 'DINING' },
+  });
   const otherFamily = await h.family.createFamily({
     userId: diner.user.id, name: '另一家',
   });

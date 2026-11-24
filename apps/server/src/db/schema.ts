@@ -252,6 +252,44 @@ export const chefHandoverRequests = pgTable(
   ],
 );
 
+/**
+ * v1.8 餐次就餐确认（是否回家吃饭，O18/O19）。
+ *
+ * 每位活跃成员每个家庭每餐次至多一条记录；大厨不落库（恒视为 DINING），
+ * 因此这里只保存食客的显式表态。
+ */
+export const mealAttendances = pgTable(
+  'meal_attendances',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    familyId: uuid('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    mealDate: varchar('meal_date', { length: 10 }).notNull(),
+    mealType: varchar('meal_type', { length: 16 }).notNull(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    status: varchar('status', { length: 16 }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    check(
+      'meal_attendances_status_check',
+      sql`${t.status} IN ('DINING', 'NOT_DINING')`,
+    ),
+    uniqueIndex('uq_meal_attendance_slot_user').on(
+      t.familyId,
+      t.mealDate,
+      t.mealType,
+      t.userId,
+    ),
+    index('idx_meal_attendance_family_date').on(t.familyId, t.mealDate),
+  ],
+);
+
 export const inviteCodes = pgTable(
   'invite_codes',
   {
@@ -553,6 +591,7 @@ export type ExternalIdentityRow = typeof externalIdentities.$inferSelect;
 export type RefreshTokenRow = typeof refreshTokens.$inferSelect;
 export type FamilyRow = typeof families.$inferSelect;
 export type FamilyMemberRow = typeof familyMembers.$inferSelect;
+export type MealAttendanceRow = typeof mealAttendances.$inferSelect;
 export type InviteCodeRow = typeof inviteCodes.$inferSelect;
 export type DishRow = typeof dishes.$inferSelect;
 export type MealOrderRow = typeof mealOrders.$inferSelect;

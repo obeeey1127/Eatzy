@@ -55,6 +55,21 @@ async function seedFamily() {
     role: 'DINER',
   });
 
+  // v1.8：食客点单前必须先确认「本餐回家吃饭」。既有用例默认全员已确认，
+  // 仅 v1.8 专项用例会显式改为 UNCONFIRMED / NOT_DINING 验证 E4011。
+  for (const mealDate of ['2026-11-22', '2026-11-23', '2026-11-24']) {
+    for (const mealType of ['BREAKFAST', 'LUNCH', 'DINNER'] as const) {
+      for (const member of [diner, diner2]) {
+        await h.attendance.setAttendance({
+          familyId: family.id,
+          userId: member.user.id,
+          userName: member.user.nickname,
+          body: { mealDate, mealType, status: 'DINING' },
+        });
+      }
+    }
+  }
+
   const dish = await h.dishes.create({
     familyId: family.id,
     userId: chef.user.id,
@@ -937,7 +952,9 @@ describe('OrdersService — v1.2 O2 用餐元数据与心愿菜', () => {
     expect(res.wishRequests![1]!.remark).toBeNull();
 
     const detail = await h.orders.detail(family.id, res.orderId);
-    expect(detail.dinersCount).toBe(4);
+    // v1.8：人数以实时确认回家吃饭人数为准（大厨 + 两位食客 = 3），
+    // 调用方传入的 4 不再生效。
+    expect(detail.dinersCount).toBe(3);
     expect(detail.expectedServeTime).toBe('18:30');
     // 去空 + 去重（保序）
     expect(detail.tasteTags).toEqual(['少辣', '不要香菜']);
@@ -978,7 +995,8 @@ describe('OrdersService — v1.2 O2 用餐元数据与心愿菜', () => {
     expect(second.orderId).toBe(first.orderId);
 
     const detail = await h.orders.detail(family.id, first.orderId);
-    expect(detail.dinersCount).toBe(5);
+    // v1.8：实时就餐人数覆盖调用方传入的 5。
+    expect(detail.dinersCount).toBe(3);
     expect(detail.expectedServeTime).toBe('19:00');
     // 并集去重保序：原单在前
     expect(detail.tasteTags).toEqual(['少辣', '不要香菜', '清淡']);

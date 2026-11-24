@@ -26,6 +26,7 @@ import {
 } from '../realtime/push-dispatcher.service';
 import { DishesService } from '../dishes/dishes.service';
 import { OrdersService } from '../orders/orders.service';
+import { MealAttendanceService } from '../orders/meal-attendance.service';
 
 export class FakeClock implements Clock {
   constructor(private current = new Date('2026-01-01T00:00:00.000Z')) {}
@@ -95,6 +96,7 @@ export interface TestHarness {
   merge: IngredientMergeService;
   dishes: DishesService;
   orders: OrdersService;
+  attendance: MealAttendanceService;
 }
 
 export function createHarness(overrides?: {
@@ -134,6 +136,7 @@ export function createHarness(overrides?: {
   const handovers = new ChefHandoverService(repos, clock, realtime, push);
   const dishes = new DishesService(repos, clock, merge, realtime);
   const orders = new OrdersService(repos, clock, merge, realtime, push);
+  const attendance = new MealAttendanceService(repos, clock, realtime);
 
   return {
     repos,
@@ -152,6 +155,7 @@ export function createHarness(overrides?: {
     merge,
     dishes,
     orders,
+    attendance,
   };
 }
 

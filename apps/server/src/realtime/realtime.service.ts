@@ -108,4 +108,11 @@ export class RealtimeService implements RealtimeBroadcaster {
   orderReviewAdded(familyId: string, payload: Record<string, unknown>): void {
     this.emitToFamily(familyId, WS_EVENTS.ORDER_REVIEW_ADDED, payload);
   }
+  /** v1.8：餐次就餐确认变化（是否回家吃饭）。 */
+  mealAttendanceUpdated(
+    familyId: string,
+    payload: Record<string, unknown>,
+  ): void {
+    this.emitToFamily(familyId, WS_EVENTS.MEAL_ATTENDANCE_UPDATED, payload);
+  }
 }

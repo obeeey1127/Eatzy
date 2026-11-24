@@ -181,6 +181,10 @@ describe('WS 集成 — 业务动作触发房间广播', () => {
     await h.repos.familyMembers.addOrReactivate({
       familyId: family.id, userId: diner.user.id, role: 'DINER',
     });
+    await h.attendance.setAttendance({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { mealDate: '2026-11-24', mealType: 'DINNER', status: 'DINING' },
+    });
     const dish = await h.dishes.create({
       familyId: family.id, userId: chef.user.id, userName: '大厨',
       body: {
@@ -335,6 +339,10 @@ describe('RealtimeService — v1.2 order.wish.replied', () => {
     });
     await h.repos.familyMembers.addOrReactivate({
       familyId: family.id, userId: diner.user.id, role: 'DINER',
+    });
+    await h.attendance.setAttendance({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: { mealDate: '2026-11-24', mealType: 'DINNER', status: 'DINING' },
     });
     const dish = await h.dishes.create({
       familyId: family.id, userId: chef.user.id, userName: '大厨',
