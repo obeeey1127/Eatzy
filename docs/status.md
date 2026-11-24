@@ -27,6 +27,7 @@
 | Phase 4 | 多 Agent 协作复盘与经验沉淀 | Antigravity | ✅ 已完成 | [retrospective-mvp.md](./retrospective-mvp.md) |
 | v1.1-角色重构 | 单厨师制 + 双向交接 + 个人私房菜库 + 严格视角隔离 | Antigravity + Claude + Pi | ✅ **已验收放行** | [05-single-chef-handover-spec.md](./05-single-chef-handover-spec.md) + `@eatzy/shared`（`302e8c5`）+ 后端 252 单测（`2ac9a69`）+ 移动端全套 UI 与 Mock 单机体验全绿（`a73d045`、`c383031` 补齐三端门禁） |
 | v1.2-点餐升级 | 模块 2：紧凑点餐首屏 + 家人已点防撞菜 + 几菜一汤盲盒 + 用餐人数/开饭时间/口味标签 + 临时心愿菜 | Antigravity + Claude + Pi | ✅ **已验收放行** | `@eatzy/shared`（`50a839c`，7/7）+ `@eatzy/server`（`391470d`，270/270）+ `@eatzy/mobile`（三端打包全绿） |
+| v1.3-厨房与反馈升级 | 模块 3：一键同意开火（O17）+ 买菜清单复制发微信与常备调料切换 + 常亮厨房多路倒计时与出锅进度 + 食客夸菜反馈 | Antigravity + Claude + Pi | 🔄 并行开发中 | `WP-S3` 共享契约先行落盘，T-015（Claude 后端）与 T-016（Pi 移动端）并行施工中 |
 | Phase 5 | 腾讯云 4G 实机部署、真机联调与 APK 分发 | 用户 + Antigravity | ⏳ 待启动 | 尚未部署至服务器，待本轮体验优化完成后部署 |
 
 ---

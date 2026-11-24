@@ -6,6 +6,8 @@ import {
   DishStatusSchema,
   ExternalLinkPlatformSchema,
   IngredientCategorySchema,
+  MemberRoleSchema,
+  ReviewReactionSchema,
   UnitGroupSchema,
 } from '../enums';
 import { IsoDateTimeSchema, UuidSchema } from './auth';
@@ -47,6 +49,9 @@ export const CookingReviewItemSchema = z.object({
   orderId: UuidSchema.nullable(),
   authorId: UuidSchema,
   authorName: z.string(),
+  authorRole: MemberRoleSchema.optional(),
+  reaction: ReviewReactionSchema.default('NOTE'),
+  quickTags: z.array(z.string().trim().min(1).max(16)).default([]),
   content: z.string().min(1).max(2000),
   createdAt: IsoDateTimeSchema,
 });
@@ -65,6 +70,7 @@ export const DishSummarySchema = z.object({
   externalLinks: z.array(ExternalLinkSchema),
   sourceType: DishSourceTypeSchema,
   successCookCount: z.number().int().nonnegative(),
+  likeCount: z.number().int().nonnegative().optional(),
   createdBy: UuidSchema,
   ownerNickname: z.string().nullable().optional(),
   createdAt: IsoDateTimeSchema,

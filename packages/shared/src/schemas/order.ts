@@ -5,6 +5,7 @@ import {
   MealTypeSchema,
   OrderItemActionSchema,
   OrderStatusSchema,
+  ReviewReactionSchema,
   UnitGroupSchema,
   WishStatusSchema,
 } from '../enums';
@@ -257,9 +258,15 @@ export const ShoppingListResponseSchema = z.object({
 export type ShoppingListResponse = z.infer<typeof ShoppingListResponseSchema>;
 
 // O12: PATCH /v1/families/:fid/orders/:orderId/shopping-list/items/:itemId
-export const ToggleShoppingItemRequestSchema = z.object({
-  isBought: z.boolean(),
-});
+export const ToggleShoppingItemRequestSchema = z
+  .object({
+    isBought: z.boolean().optional(),
+    isPantryStaple: z.boolean().optional(),
+  })
+  .refine(
+    (val) => val.isBought !== undefined || val.isPantryStaple !== undefined,
+    { message: '至少需要更新已买状态或常备调料分组' },
+  );
 export type ToggleShoppingItemRequest = z.infer<
   typeof ToggleShoppingItemRequestSchema
 >;
@@ -276,10 +283,25 @@ export type AddManualShoppingItemRequest = z.infer<
 >;
 
 // O14: POST /v1/families/:fid/orders/:orderId/reviews
-export const CreateCookingReviewRequestSchema = z.object({
-  dishId: UuidSchema,
-  content: z.string().trim().min(1, '请输入烹饪复盘内容').max(2000),
-});
+export const CreateCookingReviewRequestSchema = z
+  .object({
+    dishId: UuidSchema,
+    reaction: ReviewReactionSchema.optional(),
+    quickTags: z.array(z.string().trim().min(1).max(16)).max(6).optional(),
+    content: z.string().trim().max(2000).optional(),
+  })
+  .superRefine((val, ctx) => {
+    const reaction = val.reaction ?? 'NOTE';
+    const hasContent = (val.content ?? '').length > 0;
+    const hasTags = (val.quickTags?.length ?? 0) > 0;
+    if (reaction === 'NOTE' && !hasContent && !hasTags) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['content'],
+        message: '请输入评价或复盘内容',
+      });
+    }
+  });
 export type CreateCookingReviewRequest = z.infer<
   typeof CreateCookingReviewRequestSchema
 >;
@@ -296,3 +318,28 @@ export const ReplyOrderWishRequestSchema = z.object({
   replyNote: z.string().trim().max(120).nullable().optional(),
 });
 export type ReplyOrderWishRequest = z.infer<typeof ReplyOrderWishRequestSchema>;
+
+// O17: POST /v1/families/:fid/orders/:orderId/fast-approve
+export const FastApproveOrderRequestSchema = z.object({
+  acceptPendingWishes: z.boolean().optional(),
+});
+export type FastApproveOrderRequest = z.infer<
+  typeof FastApproveOrderRequestSchema
+>;
+
+export const FastApproveOrderResponseSchema = z.object({
+  orderId: UuidSchema,
+  status: z.literal('APPROVED'),
+  approvedAt: IsoDateTimeSchema,
+  autoConfirmedItemCount: z.number().int().nonnegative(),
+  autoAcceptedWishCount: z.number().int().nonnegative(),
+  shoppingListSummary: z.object({
+    MAIN: z.number().int().nonnegative(),
+    AUXILIARY: z.number().int().nonnegative(),
+    SEASONING: z.number().int().nonnegative(),
+  }),
+  order: MealOrderSchema,
+});
+export type FastApproveOrderResponse = z.infer<
+  typeof FastApproveOrderResponseSchema
+>;

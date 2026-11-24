@@ -5,20 +5,26 @@ import {
   CancelOrderRequestSchema,
   ChefHandoverRequestSchema,
   CreateChefHandoverRequestSchema,
+  CreateCookingReviewRequestSchema,
   CreateDishRequestSchema,
   CreateOrAppendOrderRequestSchema,
   DishListQuerySchema,
   ERROR_CODES,
   ERROR_HTTP_STATUS,
   ERROR_MESSAGES,
+  FastApproveOrderRequestSchema,
   JoinFamilyRequestSchema,
+  KITCHEN_TIMER_PRESET_MINUTES,
   OrderItemDecisionRequestSchema,
+  QUICK_FEEDBACK_TAGS,
   QUICK_TASTE_TAGS,
   RegisterRequestSchema,
   ReplyOrderWishRequestSchema,
+  ToggleShoppingItemRequestSchema,
   WS_EVENTS,
   WsChefHandoverChangedPayloadSchema,
   WsOrderCancelledPayloadSchema,
+  WsOrderReviewAddedPayloadSchema,
   WsOrderSubmittedPayloadSchema,
   WsOrderWishRepliedPayloadSchema,
 } from '../index';
@@ -245,5 +251,49 @@ describe('@eatzy/shared contracts', () => {
       replyNote: '今晚就煲',
     });
     expect(wsReply.dishName).toBe('玉米排骨汤');
+  });
+
+  it('validates v1.3 fast-approve, pantry toggle, and diner praise review contracts', () => {
+    expect(API_ROUTES.orders.fastApprove('f1', 'o1')).toBe(
+      '/v1/families/f1/orders/o1/fast-approve',
+    );
+    const fastBody = FastApproveOrderRequestSchema.parse({
+      acceptPendingWishes: true,
+    });
+    expect(fastBody.acceptPendingWishes).toBe(true);
+
+    const pantryToggle = ToggleShoppingItemRequestSchema.parse({
+      isPantryStaple: false,
+    });
+    expect(pantryToggle.isPantryStaple).toBe(false);
+    expect(() => ToggleShoppingItemRequestSchema.parse({})).toThrow(
+      /至少需要更新/,
+    );
+
+    const likeOnly = CreateCookingReviewRequestSchema.parse({
+      dishId: '11111111-1111-4111-8111-111111111111',
+      reaction: 'LIKE',
+    });
+    expect(likeOnly.reaction).toBe('LIKE');
+
+    expect(() =>
+      CreateCookingReviewRequestSchema.parse({
+        dishId: '11111111-1111-4111-8111-111111111111',
+        content: '   ',
+      }),
+    ).toThrow(/请输入评价或复盘内容/);
+
+    expect(KITCHEN_TIMER_PRESET_MINUTES).toContain(15);
+    expect(QUICK_FEEDBACK_TAGS).toContain('超下饭');
+
+    const wsReview = WsOrderReviewAddedPayloadSchema.parse({
+      familyId: '11111111-1111-4111-8111-111111111111',
+      orderId: '22222222-2222-4222-8222-222222222222',
+      dishId: '33333333-3333-4333-8333-333333333333',
+      dishName: '红烧排骨',
+      authorName: '李慧',
+      reaction: 'LIKE',
+    });
+    expect(wsReview.reaction).toBe('LIKE');
   });
 });

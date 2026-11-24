@@ -4,6 +4,7 @@ import {
   HandoverStatusSchema,
   ItemStatusSchema,
   MealTypeSchema,
+  ReviewReactionSchema,
 } from '../enums';
 import { CalendarDateSchema, UuidSchema } from './auth';
 
@@ -19,6 +20,7 @@ export const WS_EVENTS = {
   ORDER_COMPLETED: 'order.completed',
   ORDER_CANCELLED: 'order.cancelled',
   ORDER_WISH_REPLIED: 'order.wish.replied',
+  ORDER_REVIEW_ADDED: 'order.review.added',
   SHOPPING_ITEM_BOUGHT: 'shopping.item.bought',
   DISH_CREATED: 'dish.created',
   DISH_UPDATED: 'dish.updated',
@@ -74,6 +76,7 @@ export const WsShoppingItemBoughtPayloadSchema = z.object({
   orderId: UuidSchema,
   itemId: UuidSchema,
   isBought: z.boolean(),
+  isPantryStaple: z.boolean().optional(),
 });
 
 export const WsDishChangedPayloadSchema = z.object({
@@ -119,6 +122,15 @@ export const WsOrderWishRepliedPayloadSchema = z.object({
   replyNote: z.string().nullable(),
 });
 
+export const WsOrderReviewAddedPayloadSchema = z.object({
+  familyId: UuidSchema,
+  orderId: UuidSchema,
+  dishId: UuidSchema,
+  dishName: z.string(),
+  authorName: z.string(),
+  reaction: ReviewReactionSchema,
+});
+
 export type WsOrderSubmittedPayload = z.infer<typeof WsOrderSubmittedPayloadSchema>;
 export type WsOrderItemDecidedPayload = z.infer<typeof WsOrderItemDecidedPayloadSchema>;
 export type WsOrderLockChangedPayload = z.infer<typeof WsOrderLockChangedPayloadSchema>;
@@ -126,6 +138,7 @@ export type WsOrderApprovedPayload = z.infer<typeof WsOrderApprovedPayloadSchema
 export type WsOrderCompletedPayload = z.infer<typeof WsOrderCompletedPayloadSchema>;
 export type WsOrderCancelledPayload = z.infer<typeof WsOrderCancelledPayloadSchema>;
 export type WsOrderWishRepliedPayload = z.infer<typeof WsOrderWishRepliedPayloadSchema>;
+export type WsOrderReviewAddedPayload = z.infer<typeof WsOrderReviewAddedPayloadSchema>;
 export type WsShoppingItemBoughtPayload = z.infer<typeof WsShoppingItemBoughtPayloadSchema>;
 export type WsDishChangedPayload = z.infer<typeof WsDishChangedPayloadSchema>;
 export type WsFamilyMemberChangedPayload = z.infer<typeof WsFamilyMemberChangedPayloadSchema>;

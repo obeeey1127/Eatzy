@@ -118,6 +118,21 @@ export const WISH_STATUSES = ['PENDING', 'ACCEPTED', 'DECLINED'] as const;
 export const WishStatusSchema = z.enum(WISH_STATUSES);
 export type WishStatus = z.infer<typeof WishStatusSchema>;
 
+export const REVIEW_REACTIONS = ['LIKE', 'NOTE'] as const;
+export const ReviewReactionSchema = z.enum(REVIEW_REACTIONS);
+export type ReviewReaction = z.infer<typeof ReviewReactionSchema>;
+
+export const QUICK_FEEDBACK_TAGS = [
+  '超下饭',
+  '咸淡刚好',
+  '火候绝了',
+  '下次少盐',
+  '下次少辣',
+  '汤很鲜',
+] as const;
+
+export const KITCHEN_TIMER_PRESET_MINUTES = [5, 10, 15, 20, 30] as const;
+
 /** 快捷口味/忌口标签（前后端共享推荐词表，亦允许用户自定义标签） */
 export const QUICK_TASTE_TAGS = [
   '清淡',
@@ -238,4 +253,9 @@ export const WISH_STATUS_LABELS: Record<WishStatus, string> = {
   PENDING: '待大厨回复',
   ACCEPTED: '大厨记下了',
   DECLINED: '下次再做',
+};
+
+export const REVIEW_REACTION_LABELS: Record<ReviewReaction, string> = {
+  LIKE: '好吃再做',
+  NOTE: '口味反馈',
 };
