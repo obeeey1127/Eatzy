@@ -31,7 +31,7 @@ import {
   type IngredientCategory,
 } from '@eatzy/shared';
 
-import { Button, Card, StackScaffold, TagBadge } from '../../src/components';
+import { Button, Card, EmptyState, StackScaffold, TagBadge } from '../../src/components';
 import { isMockMode } from '../../src/services/api-client';
 import { pickCompressedImage } from '../../src/services/image-picker';
 import { uploadDishImageRemote } from '../../src/services/remote';
@@ -92,6 +92,7 @@ export default function DishEditScreen() {
   const detail = useAppStore((state) => selectDishDetail(state, dishId));
   const dishDetails = useAppStore((state) => state.dishDetails);
   const activeFamilyId = useAppStore((state) => state.activeFamilyId);
+  const userId = useAppStore((state) => state.user?.id ?? null);
   const loadDishDetail = useAppStore((state) => state.loadDishDetail);
   const createDish = useAppStore((state) => state.createDish);
   const updateDish = useAppStore((state) => state.updateDish);
@@ -313,6 +314,24 @@ export default function DishEditScreen() {
     );
   }
 
+  // 属主校验（v1.1）：只有 `createdBy === 我` 的菜才能进编辑页。
+  // 看家人的菜请走详情页只读浏览，不要在这里给出一个能改但保存会被拒的表单。
+  if (isEditing && detail && detail.createdBy !== userId) {
+    return (
+      <StackScaffold title="编辑菜品">
+        <EmptyState
+          illustration="empty-menu"
+          title="这是家人的菜"
+          description={`「${detail.name}」属于 ${
+            detail.ownerNickname ?? '另一位家人'
+          }，只有 TA 本人能修改。你可以在详情页查看做法并加入购物车。`}
+          actionLabel="去看这道菜"
+          onAction={() => router.replace({ pathname: '/dish/[dishId]', params: { dishId } })}
+        />
+      </StackScaffold>
+    );
+  }
+
   return (
     <StackScaffold
       title={isEditing ? '编辑菜品' : '新建菜品'}
@@ -340,8 +359,7 @@ export default function DishEditScreen() {
           />
           {isEditing ? (
             <Button label="删除这道菜" variant="danger" size="md" fullWidth onPress={confirmDelete} />
-          ) : null}
-        </>
+          ) : null}        </>
       }
     >
       {/* 封面 */}

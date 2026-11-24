@@ -1,7 +1,9 @@
 /**
  * 顶部常驻家庭胶囊（§1 Tab 模型 / §2 P02-3）：
- * 家庭名 + 下拉箭头（点开切换抽屉）、大厨/食客视角一键切换、通知铃铛与朱砂红角标。
- * 这个组件是所有 Tab 页的第一个元素，保证「我在哪个家庭、我是谁」永远一眼可见。
+ * 家庭名 + 下拉箭头（点开切换抽屉）、只读角色标识、通知铃铛与朱砂红角标。
+ *
+ * v1.1：删掉了「厨/食」视角开关。身份是真实角色，只能经「厨师交接」改变，
+ * 这里只负责把「我现在是谁」显示清楚，不提供任何自己改自己的入口。
  */
 import { useState } from 'react';
 import {
@@ -33,12 +35,10 @@ export interface FamilyHeaderCapsuleProps {
   activeFamilyId: string | null;
   members: FamilyMember[];
   currentUserId: string;
+  /** 我的真实角色（只读，不提供切换入口） */
   role: MemberRole;
-  /** 同一用户双角色时才有视角切换开关 */
-  canSwitchRole: boolean;
   unreadCount?: number;
   onSelectFamily: (familyId: string) => void;
-  onToggleRole: () => void;
   onPressNotifications?: () => void;
   onPressInvite?: () => void;
   onPressMembers?: () => void;
@@ -47,8 +47,8 @@ export interface FamilyHeaderCapsuleProps {
 }
 
 const ROLE_LABEL: Record<MemberRole, string> = {
-  CHEF: '大厨视角',
-  DINER: '食客视角',
+  CHEF: '大厨',
+  DINER: '食客',
 };
 
 function ChevronDown() {
@@ -93,10 +93,8 @@ export function FamilyHeaderCapsule({
   members,
   currentUserId,
   role,
-  canSwitchRole,
   unreadCount = 0,
   onSelectFamily,
-  onToggleRole,
   onPressNotifications,
   onPressInvite,
   onPressMembers,
@@ -150,48 +148,14 @@ export function FamilyHeaderCapsule({
         </Pressable>
 
         <View style={styles.actions}>
-          {canSwitchRole ? (
-            <Pressable
-              accessibilityRole="switch"
-              accessibilityState={{ checked: role === 'CHEF' }}
-              accessibilityLabel={role === 'CHEF' ? '切到食客视角' : '切到大厨视角'}
-              onPress={onToggleRole}
-              hitSlop={6}
-              style={({ pressed }) => [styles.roleSwitch, pressed ? styles.roleSwitchPressed : null]}
-            >
-              <View
-                style={[
-                  styles.roleThumb,
-                  role === 'CHEF' ? styles.roleThumbChef : styles.roleThumbDiner,
-                ]}
-              />
-              <Text
-                style={[
-                  styles.roleText,
-                  role === 'CHEF' ? styles.roleTextActive : styles.roleTextInactive,
-                ]}
-              >
-                厨
-              </Text>
-              <Text
-                style={[
-                  styles.roleText,
-                  role === 'DINER' ? styles.roleTextActive : styles.roleTextInactive,
-                ]}
-              >
-                食
-              </Text>
-            </Pressable>
-          ) : (
-            <TagBadge label={ROLE_LABEL[role]} tone={role === 'CHEF' ? 'cinnabar' : 'ink'} />
-          )}
+          <TagBadge label={ROLE_LABEL[role]} tone={role === 'CHEF' ? 'cinnabar' : 'ink'} />
 
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={unreadCount > 0 ? `通知，${unreadCount} 条未读` : '通知'}
             onPress={onPressNotifications}
             hitSlop={8}
-            style={({ pressed }) => [styles.bellButton, pressed ? styles.roleSwitchPressed : null]}
+            style={({ pressed }) => [styles.bellButton, pressed ? styles.pressedAction : null]}
           >
             <BellIcon color={colors.inkSoft} />
             {unreadCount > 0 ? (
@@ -251,25 +215,6 @@ export function FamilyHeaderCapsule({
             </ScrollView>
 
             <View style={styles.sheetDivider} />
-
-            {canSwitchRole ? (
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityState={{ checked: role === 'CHEF' }}
-                onPress={() => {
-                  setDrawerOpen(false);
-                  onToggleRole();
-                }}
-                style={({ pressed }) => [styles.sheetAction, pressed ? styles.familyRowPressed : null]}
-              >
-                <Text style={styles.sheetActionText}>
-                  切到{role === 'CHEF' ? '食客' : '大厨'}视角
-                </Text>
-                <Text style={[typography.caption, styles.sheetActionHint]}>
-                  当前：{ROLE_LABEL[role]}
-                </Text>
-              </Pressable>
-            ) : null}
 
             {onPressInvite ? (
               <Pressable
@@ -418,52 +363,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: space.xs,
   },
-  roleSwitch: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    height: 30,
-    paddingHorizontal: 4,
-    borderRadius: radius.pill,
-    backgroundColor: colors.bgSunken,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    minWidth: 78,
-    justifyContent: 'space-between',
-    gap: 6,
-    // 滑块靠绝对定位挪动，裁掉越界部分才不会顶出圆角
-    overflow: 'hidden',
-  },
-  roleSwitchPressed: {
+  pressedAction: {
     opacity: 0.8,
-  },
-  roleThumb: {
-    position: 'absolute',
-    width: 30,
-    height: 24,
-    borderRadius: radius.pill,
-    backgroundColor: colors.cinnabar,
-    left: 3,
-    top: 2.5,
-  },
-  roleThumbChef: {
-    left: 3,
-  },
-  roleThumbDiner: {
-    left: 44,
-  },
-  roleText: {
-    width: 28,
-    textAlign: 'center',
-    fontFamily: fonts.body,
-    fontSize: 12,
-    lineHeight: 24,
-    fontWeight: '600',
-  },
-  roleTextActive: {
-    color: colors.onCinnabar,
-  },
-  roleTextInactive: {
-    color: colors.inkMuted,
   },
   bellButton: {
     width: touch.min - 12,

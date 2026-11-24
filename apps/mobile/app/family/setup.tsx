@@ -16,7 +16,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Button, EatzyIllustration, FormField } from '../../src/components';
-import { useAppStore } from '../../src/store/useAppStore';
+import { selectMyRole, useAppStore } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
 type Mode = 'create' | 'join';
@@ -43,7 +43,8 @@ export default function FamilySetupScreen() {
         setError(result.message);
         return;
       }
-      router.replace('/(tabs)/diner');
+      // 建家成功的人恒为大厨，直接进厨房（不再是默认的 diner）
+      router.replace('/(tabs)/kitchen');
     } finally {
       setBusy(false);
     }
@@ -58,7 +59,8 @@ export default function FamilySetupScreen() {
         setError(result.message);
         return;
       }
-      router.replace('/(tabs)/diner');
+      const myRole = selectMyRole(useAppStore.getState());
+      router.replace(myRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/diner');
     } finally {
       setBusy(false);
     }

@@ -15,9 +15,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import {
   WS_EVENTS,
+  WsChefHandoverChangedPayloadSchema,
   WsDishChangedPayloadSchema,
   WsFamilyMemberChangedPayloadSchema,
   WsOrderApprovedPayloadSchema,
+  WsOrderCancelledPayloadSchema,
   WsOrderCompletedPayloadSchema,
   WsOrderItemDecidedPayloadSchema,
   WsOrderLockChangedPayloadSchema,
@@ -27,6 +29,7 @@ import {
 import type {
   AppleLoginRequest,
   AuthFamilySummary,
+  ChefHandoverRequest,
   CookingReviewItem,
   DishCategory,
   DishDetail,
@@ -37,6 +40,7 @@ import type {
   ExternalLink,
   Family,
   FamilyMember,
+  HandoverDirection,
   IngredientCategory,
   InviteCodeResponse,
   LoginRequest,
@@ -66,6 +70,7 @@ import {
   createMockDishDetails,
   createMockDishes,
   createMockFamily,
+  createMockMemberProfile,
   createMockMembers,
   createMockOrders,
   createMockShoppingList,
@@ -201,11 +206,37 @@ interface PersistedSession {
   tokens: TokenPair | null;
   families: Family[];
   activeFamilyId: string | null;
-  activeViewMode: MemberRole;
   cart: CartLine[];
   cartMealDate: string;
   cartMealType: MealType;
   cartNote: string;
+}
+
+/**
+ * 旧版本（v1.0）的缓存里可能残留「本地视角开关」这类已经删掉的字段。
+ * 恢复时只拷白名单字段：直接 `{...parsed}` 展开会把旧字段原样带进状态树，
+ * 升级安装包后就会出现「类型上没有、运行时却存在」的幽灵字段。
+ */
+function sanitizePersisted(parsed: unknown): PersistedSession | null {
+  if (typeof parsed !== 'object' || parsed === null) {
+    return null;
+  }
+  const raw = parsed as Record<string, unknown>;
+  const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
+  const asString = (value: unknown, fallback: string): string =>
+    typeof value === 'string' ? value : fallback;
+
+  return {
+    hasSeenOnboarding: raw.hasSeenOnboarding === true,
+    user: (raw.user ?? null) as UserProfile | null,
+    tokens: (raw.tokens ?? null) as TokenPair | null,
+    families: asArray<Family>(raw.families),
+    activeFamilyId: typeof raw.activeFamilyId === 'string' ? raw.activeFamilyId : null,
+    cart: asArray<CartLine>(raw.cart),
+    cartMealDate: asString(raw.cartMealDate, todayCalendarDate()),
+    cartMealType: (typeof raw.cartMealType === 'string' ? raw.cartMealType : 'DINNER') as MealType,
+    cartNote: asString(raw.cartNote, ''),
+  };
 }
 
 export interface AppState {
@@ -223,9 +254,12 @@ export interface AppState {
 
   families: Family[];
   activeFamilyId: string | null;
-  activeViewMode: MemberRole;
   membersByFamily: Record<string, FamilyMember[]>;
   inviteByFamily: Record<string, InviteCodeResponse>;
+  /** 每个家庭的厨师交接申请（PENDING 至多 1 条 + 历史）；Mock 模式同样落在这份状态里 */
+  chefHandoversByFamily: Record<string, ChefHandoverRequest[]>;
+  /** Mock 单机体验：当前正在「扮演」的成员 userId；真实模式恒为 null */
+  demoUserId: string | null;
 
   dishDetails: DishDetail[];
   dishesByFamily: Record<string, DishSummary[]>;
@@ -274,13 +308,26 @@ export interface AppActions {
   createFamily: (name: string) => Promise<AuthResult>;
   joinFamily: (code: string) => Promise<AuthResult>;
   switchFamily: (familyId: string) => void;
-  setViewMode: (mode: MemberRole) => void;
-  toggleViewMode: () => void;
-  updateMemberRole: (userId: string, role: MemberRole) => Promise<AuthResult>;
   removeMember: (userId: string) => Promise<AuthResult>;
   /** P40-5：退出当前家庭（最后一位大厨拦阻） */
   leaveActiveFamily: () => Promise<AuthResult>;
   regenerateInviteCode: () => Promise<void>;
+
+  // ---------------------------------------------------------------- 厨师交接（v1.1）
+  /** 拉一次交接列表（真实模式打 F9；Mock 模式直接读本地状态） */
+  refreshHandovers: () => Promise<void>;
+  createHandover: (
+    targetUserId: string,
+    direction: HandoverDirection,
+    message?: string,
+  ) => Promise<AuthResult>;
+  acceptHandover: (requestId: string) => Promise<AuthResult>;
+  rejectHandover: (requestId: string, reason?: string) => Promise<AuthResult>;
+  cancelHandover: (requestId: string) => Promise<AuthResult>;
+
+  // ---------------------------------------------------------------- 演示模式（仅 Mock）
+  /** 切换当前登录的演示成员，用于单机体验三人的私房菜库与双向交接 */
+  switchDemoMember: (userId: string) => Promise<AuthResult>;
 
   // ---------------------------------------------------------------- 购物车
   setMealSlot: (mealDate: string, mealType: MealType) => void;
@@ -305,6 +352,8 @@ export interface AppActions {
   lockOrder: (orderId: string) => Promise<AuthResult>;
   approveOrder: (orderId: string) => Promise<AuthResult>;
   completeOrder: (orderId: string) => Promise<AuthResult>;
+  /** O15：取消未完结订单（OPEN / LOCKED / APPROVED），方便大厨在交接前清空 */
+  cancelOrder: (orderId: string, reason?: string) => Promise<AuthResult>;
   createOrderReview: (orderId: string, dishId: string, content: string) => Promise<AuthResult>;
 
   // ---------------------------------------------------------------- 买菜清单
@@ -380,6 +429,7 @@ function emptySeed(): Pick<
   | 'membersByFamily'
   | 'inviteByFamily'
   | 'reviewsByDish'
+  | 'chefHandoversByFamily'
 > {
   return {
     dishDetails: [],
@@ -389,6 +439,7 @@ function emptySeed(): Pick<
     membersByFamily: {},
     inviteByFamily: {},
     reviewsByDish: {},
+    chefHandoversByFamily: {},
   };
 }
 
@@ -402,6 +453,7 @@ function demoSeed(): Pick<
   | 'membersByFamily'
   | 'inviteByFamily'
   | 'reviewsByDish'
+  | 'chefHandoversByFamily'
 > {
   const details = createMockDishDetails();
   const dishes = createMockDishes();
@@ -435,6 +487,7 @@ function demoSeed(): Pick<
       },
     },
     reviewsByDish: reviews,
+    chefHandoversByFamily: { [MOCK_FAMILY_ID]: [] },
   };
 }
 
@@ -444,11 +497,7 @@ async function readPersistedSession(): Promise<PersistedSession | null> {
     if (!raw) {
       return null;
     }
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null) {
-      return null;
-    }
-    return parsed as PersistedSession;
+    return sanitizePersisted(JSON.parse(raw));
   } catch {
     return null;
   }
@@ -461,7 +510,6 @@ function pickPersisted(state: AppState): PersistedSession {
     tokens: state.tokens,
     families: state.families,
     activeFamilyId: state.activeFamilyId,
-    activeViewMode: state.activeViewMode,
     cart: state.cart,
     cartMealDate: state.cartMealDate,
     cartMealType: state.cartMealType,
@@ -510,7 +558,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 
   families: [],
   activeFamilyId: null,
-  activeViewMode: DINER_ROLE,
+  demoUserId: null,
   ...emptySeed(),
 
   cart: [],
@@ -571,7 +619,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         isAuthenticated: Boolean(persisted.user && persisted.tokens),
         families: persisted.families,
         activeFamilyId: persisted.activeFamilyId,
-        activeViewMode: persisted.activeViewMode,
         cart: persisted.cart,
         cartMealDate: persisted.cartMealDate ?? slot.mealDate,
         cartMealType: persisted.cartMealType ?? slot.mealType,
@@ -603,7 +650,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           isAuthenticated: true,
           activeFamilyId: activeFamily?.id ?? null,
           // 视角跟着「我在这个家的角色」走，避免持久化的旧视角把食客卡在厨房页
-          activeViewMode: activeFamily?.role ?? DINER_ROLE,
         });
         await get().refreshWorkspace();
       } catch {
@@ -665,7 +711,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           authBusy: false,
           families,
           activeFamilyId: active?.id ?? null,
-          activeViewMode: active?.role ?? DINER_ROLE,
         });
         await persistSession(get());
         await get().refreshWorkspace();
@@ -693,7 +738,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           authBusy: false,
           families: [],
           activeFamilyId: null,
-          activeViewMode: DINER_ROLE,
         });
         await persistSession(get());
         return { ok: true, message: '登录成功' };
@@ -707,7 +751,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         authBusy: false,
         families: demoFamilies,
         activeFamilyId: MOCK_FAMILY_ID,
-        activeViewMode: CHEF_ROLE,
       });
       await persistSession(get());
       return { ok: true, message: '欢迎回来' };
@@ -739,7 +782,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           authBusy: false,
           families,
           activeFamilyId: families[0]?.id ?? null,
-          activeViewMode: families[0]?.role ?? DINER_ROLE,
         });
         await persistSession(get());
         await get().refreshWorkspace();
@@ -760,7 +802,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         authBusy: false,
         families: [],
         activeFamilyId: null,
-        activeViewMode: DINER_ROLE,
       });
       await persistSession(get());
       return { ok: true, message: '账号建好了' };
@@ -795,7 +836,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         authBusy: false,
         families,
         activeFamilyId: families[0]?.id ?? null,
-        activeViewMode: families[0]?.role ?? DINER_ROLE,
       });
       await persistSession(get());
       await get().refreshWorkspace();
@@ -827,7 +867,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       authError: null,
       families: [createMockFamily()],
       activeFamilyId: MOCK_FAMILY_ID,
-      activeViewMode: CHEF_ROLE,
     });
     await persistSession(get());
     get().showToast('已进入演示家庭「王家小馆」', 'success');
@@ -865,7 +904,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       isAuthenticated: false,
       families: [],
       activeFamilyId: null,
-      activeViewMode: DINER_ROLE,
+      demoUserId: null,
+      chefHandoversByFamily: {},
       cart: [],
       cartNote: '',
       unreadNotifications: 0,
@@ -984,7 +1024,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         set((state) => ({
           families: [...state.families.filter((item) => item.id !== created.id), created],
           activeFamilyId: created.id,
-          activeViewMode: CHEF_ROLE,
           cart: [],
           cartNote: '',
         }));
@@ -1020,7 +1059,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     set((state) => ({
       families: [...state.families, family],
       activeFamilyId: family.id,
-      activeViewMode: CHEF_ROLE,
       membersByFamily: { ...state.membersByFamily, [family.id]: [member] },
       dishesByFamily: { ...state.dishesByFamily, [family.id]: [] },
       ordersByFamily: { ...state.ordersByFamily, [family.id]: [] },
@@ -1065,7 +1103,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
             joined.family,
           ],
           activeFamilyId: joined.family.id,
-          activeViewMode: joined.role,
           cart: [],
           cartNote: '',
         }));
@@ -1117,7 +1154,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       return {
         families,
         activeFamilyId: MOCK_FAMILY_ID,
-        activeViewMode: DINER_ROLE,
         membersByFamily: { ...state.membersByFamily, [MOCK_FAMILY_ID]: nextMembers },
         cart: [],
         cartNote: '',
@@ -1137,11 +1173,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     if (!family) {
       return;
     }
-    const members = state.membersByFamily[familyId] ?? [];
-    const me = members.find((member) => member.userId === state.user?.id);
     set({
       activeFamilyId: familyId,
-      activeViewMode: me?.role === CHEF_ROLE ? CHEF_ROLE : DINER_ROLE,
       cart: [],
       cartNote: '',
     });
@@ -1150,71 +1183,354 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     void get().refreshWorkspace();
   },
 
-  setViewMode(mode) {
-    set({ activeViewMode: mode });
-  },
+  // ---------------------------------------------------------------- 厨师交接（v1.1）
 
-  toggleViewMode() {
-    const state = get();
-    const myRole = selectMyRole(state);
-    const next: MemberRole = state.activeViewMode === CHEF_ROLE ? DINER_ROLE : CHEF_ROLE;
-    if (next === CHEF_ROLE && myRole !== CHEF_ROLE) {
-      get().showToast('厨房只有大厨进得去，可以让大厨把你升一级', 'warn');
+  async refreshHandovers() {
+    const familyId = get().activeFamilyId;
+    if (!familyId || !realMode()) {
       return;
     }
-    set({ activeViewMode: next });
-    get().showToast(next === CHEF_ROLE ? '已切到大厨视角' : '已切到食客视角', 'info');
+    try {
+      const list = await remote.listHandoversRemote(familyId);
+      const merged = list.pending ? [list.pending, ...list.history] : list.history;
+      set((current) => ({
+        chefHandoversByFamily: { ...current.chefHandoversByFamily, [familyId]: merged },
+      }));
+    } catch {
+      // 交接列表拉不到不该打断主流程（菜库与点单还能用），静默即可
+    }
   },
 
-  async updateMemberRole(userId, role) {
+  async createHandover(targetUserId, direction, message) {
     const state = get();
     const familyId = state.activeFamilyId;
-    if (!familyId) {
-      return { ok: false, message: '请先选择一个家庭' };
+    const user = state.user;
+    if (!familyId || !user) {
+      return { ok: false, message: '请先进入一个家庭' };
     }
-    const members = state.membersByFamily[familyId] ?? [];
-    const target = members.find((member) => member.userId === userId);
-    if (!target) {
-      return { ok: false, message: '找不到这位家人' };
+    if (targetUserId === user.id) {
+      return { ok: false, message: '不能和自己做厨师交接' };
     }
-    if (target.role === role) {
-      return { ok: true, message: '角色没有变化' };
-    }
-    if (target.role === CHEF_ROLE && chefCount(members) <= 1) {
+    // E2010：未完结订单阻断。先在前端拦一次，给的是可操作的建议而不是冷冰冰的错误码
+    const blocking = selectUnfinishedOrders(state);
+    if (blocking.length > 0) {
       return {
         ok: false,
-        message: '家里至少得留一位大厨。先把另一位家人升级成大厨，再改这一位。',
+        message: '家里还有没做完的订单，先去厨房把这单做完或取消，再交接大厨',
       };
     }
 
     if (realMode()) {
       try {
-        await remote.updateMemberRoleRemote(familyId, userId, role);
-        await get().refreshWorkspace();
+        const created = await remote.createHandoverRemote(familyId, {
+          targetUserId,
+          direction,
+          message: message?.trim() || undefined,
+        });
+        set((current) => ({
+          chefHandoversByFamily: {
+            ...current.chefHandoversByFamily,
+            [familyId]: [
+              created,
+              ...(current.chefHandoversByFamily[familyId] ?? []).filter(
+                (item) => item.id !== created.id,
+              ),
+            ],
+          },
+        }));
+        const verb = direction === 'CHEF_INVITE' ? '已经请对方接班' : '已经发出当大厨的申请';
+        get().showToast(`${verb}，等 TA 确认`, 'success');
+        return { ok: true, message: '已发出', id: created.id };
       } catch (error) {
-        return { ok: false, message: errorMessage(error, '角色没改成功') };
+        return { ok: false, message: errorMessage(error, '申请没发出去，稍后再试') };
       }
-    } else {
-      const nextMembers = members.map((member) =>
-        member.userId === userId ? { ...member, role } : member,
-      );
-      const isMe = state.user?.id === userId;
-
-      set((current) => ({
-        membersByFamily: { ...current.membersByFamily, [familyId]: nextMembers },
-        families: current.families.map((family) =>
-          family.id === familyId && isMe ? { ...family, role } : family,
-        ),
-        // 自己降级成食客时不能继续停在厨房视角
-        activeViewMode: isMe && role === DINER_ROLE ? DINER_ROLE : current.activeViewMode,
-      }));
-      await persistSession(get());
     }
+
+    // Mock：直接写本地状态，与真实接口同一份形状（Mock transport 里也有一份，保持一致）
+    const members = state.membersByFamily[familyId] ?? [];
+    const target = members.find((member) => member.userId === targetUserId);
+    if (!target || target.status !== 'active') {
+      return { ok: false, message: '对方已不是这个家的成员，交接失效了' };
+    }
+    if ((state.chefHandoversByFamily[familyId] ?? []).some((item) => item.status === 'PENDING')) {
+      return { ok: false, message: '已经有待处理的厨师交接，先处理完再发起' };
+    }
+    // 方向与角色必须匹配（对齐 E2009）：CHEF_INVITE 只能由现任大厨发起，DINER_APPLY 只能由食客发起
+    const me = members.find((member) => member.userId === user.id);
+    if (direction === 'CHEF_INVITE' && me?.role !== 'CHEF') {
+      return { ok: false, message: '只有当前大厨才能请别人接班' };
+    }
+    if (direction === 'DINER_APPLY' && (me?.role !== 'DINER' || target.role !== 'CHEF')) {
+      return { ok: false, message: '只有食客才能向当前大厨申请接班' };
+    }
+    const created: ChefHandoverRequest = {
+      id: makeId(),
+      familyId,
+      direction,
+      status: 'PENDING',
+      initiatorId: user.id,
+      initiatorNickname: user.nickname,
+      targetId: targetUserId,
+      targetNickname: target.nickname,
+      message: message?.trim() || null,
+      respondedBy: null,
+      respondedAt: null,
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      createdAt: nowIso(),
+    };
+    set((current) => ({
+      chefHandoversByFamily: {
+        ...current.chefHandoversByFamily,
+        [familyId]: [created, ...(current.chefHandoversByFamily[familyId] ?? [])],
+      },
+    }));
     get().showToast(
-      role === CHEF_ROLE ? `${target.nickname} 现在也是大厨了` : `${target.nickname} 变成食客了`,
+      direction === 'CHEF_INVITE'
+        ? `已经请 ${target.nickname} 接班，等 TA 确认`
+        : `已经向 ${target.nickname} 申请当大厨，等 TA 确认`,
       'success',
     );
-    return { ok: true, message: '角色已更新' };
+    return { ok: true, message: '已发出', id: created.id };
+  },
+
+  async acceptHandover(requestId) {
+    const state = get();
+    const familyId = state.activeFamilyId;
+    const user = state.user;
+    if (!familyId || !user) {
+      return { ok: false, message: '请先进入一个家庭' };
+    }
+    const request = (state.chefHandoversByFamily[familyId] ?? []).find(
+      (item) => item.id === requestId,
+    );
+    if (!request) {
+      return { ok: false, message: '交接申请不存在或已被处理' };
+    }
+    if (request.targetId !== user.id) {
+      return { ok: false, message: '这条交接不是发给你的' };
+    }
+    if (request.status !== 'PENDING') {
+      return { ok: false, message: '这条交接已经处理过了' };
+    }
+    const blocking = selectUnfinishedOrders(state);
+    if (blocking.length > 0) {
+      return {
+        ok: false,
+        message: '家里还有没做完的订单，先去厨房把这单做完或取消，再接手大厨',
+      };
+    }
+
+    const oldChefId =
+      request.direction === 'CHEF_INVITE' ? request.initiatorId : request.targetId;
+    const newChefId =
+      request.direction === 'CHEF_INVITE' ? request.targetId : request.initiatorId;
+    const newChefName =
+      request.direction === 'CHEF_INVITE' ? request.targetNickname : request.initiatorNickname;
+
+    // 角色仍与方向匹配（对齐 E2011）：期间若已被移除/重新加入改变了角色，就不能再换
+    const membersNow = state.membersByFamily[familyId] ?? [];
+    const oldChefMember = membersNow.find((member) => member.userId === oldChefId);
+    const newChefMember = membersNow.find((member) => member.userId === newChefId);
+    if (
+      oldChefMember?.role !== 'CHEF' ||
+      oldChefMember.status !== 'active' ||
+      newChefMember?.role !== 'DINER' ||
+      newChefMember.status !== 'active'
+    ) {
+      return { ok: false, message: '厨师状态刚刚变了，刷新看看最新情况' };
+    }
+
+    if (realMode()) {
+      try {
+        const result = await remote.acceptHandoverRemote(familyId, requestId);
+        const merged = [
+          result.request,
+          ...(get().chefHandoversByFamily[familyId] ?? []).filter(
+            (item) => item.id !== result.request.id,
+          ),
+        ];
+        set((current) => ({
+          membersByFamily: { ...current.membersByFamily, [familyId]: result.members },
+          families: current.families.map((family) =>
+            family.id === familyId
+              ? {
+                  ...family,
+                  role:
+                    result.currentChefUserId === current.user?.id
+                      ? ('CHEF' as const)
+                      : ('DINER' as const),
+                  currentChefUserId: result.currentChefUserId,
+                }
+              : family,
+          ),
+          chefHandoversByFamily: { ...current.chefHandoversByFamily, [familyId]: merged },
+        }));
+        await get().refreshWorkspace();
+      } catch (error) {
+        return { ok: false, message: errorMessage(error, '交接没成功，刷新看看最新情况') };
+      }
+    } else {
+      // Mock：严格对应后端 §3.1.3 的顺序 —— 先降级原厨师，再升级新厨师
+      set((current) => {
+        const members = current.membersByFamily[familyId] ?? [];
+        const nextMembers = members
+          .map((member) =>
+            member.userId === oldChefId ? { ...member, role: 'DINER' as const } : member,
+          )
+          .map((member) =>
+            member.userId === newChefId ? { ...member, role: 'CHEF' as const } : member,
+          );
+        return {
+          membersByFamily: { ...current.membersByFamily, [familyId]: nextMembers },
+          families: current.families.map((family) =>
+            family.id === familyId
+              ? {
+                  ...family,
+                  role: newChefId === current.user?.id ? ('CHEF' as const) : ('DINER' as const),
+                  currentChefUserId: newChefId,
+                  currentChefNickname: newChefName,
+                }
+              : family,
+          ),
+          chefHandoversByFamily: {
+            ...current.chefHandoversByFamily,
+            [familyId]: (current.chefHandoversByFamily[familyId] ?? []).map((item) =>
+              item.id === requestId
+                ? {
+                    ...item,
+                    status: 'ACCEPTED' as const,
+                    respondedBy: user.id,
+                    respondedAt: nowIso(),
+                  }
+                : item,
+            ),
+          },
+        };
+      });
+      await persistSession(get());
+    }
+
+    // 购物车一致性：换厨师后上一位大厨的菜与新厨师菜单交集恒为空，直接清空更诚实
+    const hadCart = get().cart.length > 0;
+    set({ cart: [], cartNote: '' });
+    get().showToast(
+      hadCart
+        ? `已切换为 ${newChefName} 掌勺，上一位大厨的购物车已清空`
+        : `已切换为 ${newChefName} 掌勺`,
+      'success',
+    );
+    return { ok: true, message: '已交接' };
+  },
+
+  async rejectHandover(requestId, reason) {
+    const state = get();
+    const familyId = state.activeFamilyId;
+    const user = state.user;
+    if (!familyId || !user) {
+      return { ok: false, message: '请先进入一个家庭' };
+    }
+    const request = (state.chefHandoversByFamily[familyId] ?? []).find(
+      (item) => item.id === requestId,
+    );
+    if (!request || request.status !== 'PENDING') {
+      return { ok: false, message: '这条交接已经处理过了' };
+    }
+
+    if (realMode()) {
+      try {
+        await remote.rejectHandoverRemote(familyId, requestId, reason?.trim() || undefined);
+      } catch (error) {
+        return { ok: false, message: errorMessage(error, '没处理成功，稍后再试') };
+      }
+    }
+
+    set((current) => ({
+      chefHandoversByFamily: {
+        ...current.chefHandoversByFamily,
+        [familyId]: (current.chefHandoversByFamily[familyId] ?? []).map((item) =>
+          item.id === requestId
+            ? {
+                ...item,
+                status: 'REJECTED' as const,
+                respondedBy: user.id,
+                respondedAt: nowIso(),
+              }
+            : item,
+        ),
+      },
+    }));
+    await persistSession(get());
+    get().showToast('已经回复：暂时不换大厨', 'info');
+    return { ok: true, message: '已拒绝' };
+  },
+
+  async cancelHandover(requestId) {
+    const state = get();
+    const familyId = state.activeFamilyId;
+    const user = state.user;
+    if (!familyId || !user) {
+      return { ok: false, message: '请先进入一个家庭' };
+    }
+    const request = (state.chefHandoversByFamily[familyId] ?? []).find(
+      (item) => item.id === requestId,
+    );
+    if (!request || request.status !== 'PENDING') {
+      return { ok: false, message: '这条交接已经处理过了' };
+    }
+
+    if (realMode()) {
+      try {
+        await remote.cancelHandoverRemote(familyId, requestId);
+      } catch (error) {
+        return { ok: false, message: errorMessage(error, '撤回没成功，稍后再试') };
+      }
+    }
+
+    set((current) => ({
+      chefHandoversByFamily: {
+        ...current.chefHandoversByFamily,
+        [familyId]: (current.chefHandoversByFamily[familyId] ?? []).map((item) =>
+          item.id === requestId
+            ? {
+                ...item,
+                status: 'CANCELLED' as const,
+                respondedBy: user.id,
+                respondedAt: nowIso(),
+              }
+            : item,
+        ),
+      },
+    }));
+    await persistSession(get());
+    get().showToast('申请已撤回', 'info');
+    return { ok: true, message: '已撤回' };
+  },
+
+  async switchDemoMember(userId) {
+    if (realMode()) {
+      return { ok: false, message: '仅演示模式可切换成员视角' };
+    }
+    const state = get();
+    const familyId = state.activeFamilyId;
+    if (!familyId) {
+      return { ok: false, message: '请先进入演示家庭' };
+    }
+    const members = state.membersByFamily[familyId] ?? [];
+    const member = members.find((item) => item.userId === userId);
+    if (!member) {
+      return { ok: false, message: '这位家人不在演示家庭里' };
+    }
+    const profile = createMockMemberProfile(userId);
+    set({
+      user: profile,
+      demoUserId: userId,
+      // 换人后购物车里的菜不一定还属于新身份能点的菜单，直接清掉避免脏数据
+      cart: [],
+      cartNote: '',
+    });
+    await persistSession(get());
+    get().showToast(`已切换到 ${member.nickname}`, 'info');
+    return { ok: true, message: '已切换' };
   },
 
   async removeMember(userId) {
@@ -1229,9 +1545,16 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       return { ok: false, message: '找不到这位家人' };
     }
     if (target.role === CHEF_ROLE && chefCount(members) <= 1) {
+      const others = members.filter(
+        (member) => member.userId !== userId && member.status === 'active',
+      );
       return {
         ok: false,
-        message: '最后一位大厨不能退出家庭。先把其他人升级成大厨，或者注销整个家庭。',
+        // v1.1 单厨师制：不能直接改角色（F6 已废弃），唯一出路是先去交接
+        message:
+          others.length > 0
+            ? '最后一位大厨不能直接移出。先去「成员与厨师交接」请一位家人接班，等 TA 同意后再移出。'
+            : '最后一位大厨不能直接移出。家里没有别的成员了，可以直接注销整个家庭。',
       };
     }
 
@@ -1275,10 +1598,17 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       return { ok: false, message: '你不在这个家庭里了' };
     }
     if (me.role === CHEF_ROLE && chefCount(members) <= 1) {
+      const others = members.filter(
+        (member) => member.userId !== user.id && member.status === 'active',
+      );
       return {
         ok: false,
+        // v1.1：最后一位大厨还有家人时，不能单方面卸任（否则没人能审批点单），
+        // 也不能再走旧的 F6 直接改角色——只能先发起交接。
         message:
-          '你是这个家最后一位大厨，现在退出就没人能审批点单了。先把家人升级成大厨，或者直接注销整个账号。',
+          others.length > 0
+            ? '你是这个家最后一位大厨，现在退出就没人能审批点单了。先去「成员与厨师交接」把大厨交给一位家人，等 TA 同意后再退出。'
+            : '你是这个家唯一的成员，退出后家庭会转为休眠。',
       };
     }
 
@@ -1304,7 +1634,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         families: remaining,
         membersByFamily: { ...current.membersByFamily, [familyId]: nextMembers },
         activeFamilyId: nextFamily?.id ?? null,
-        activeViewMode: nextFamily?.role ?? DINER_ROLE,
         cart: [],
         cartNote: '',
       };
@@ -1418,7 +1747,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 
   applyBlindbox(plan) {
     const state = get();
-    const dishes = selectActiveDishes(state);
+    // 只能加当前厨师菜单里的菜：盲盒 UI 已经从 selectChefMenu 摇，这里再兜一层
+    const dishes = selectChefMenu(state);
     let added = 0;
     for (const dishId of plan.dishIds) {
       const dish = dishes.find((candidate) => candidate.id === dishId);
@@ -2026,6 +2356,65 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     return { ok: true, message: '已完成' };
   },
 
+  async cancelOrder(orderId, reason) {
+    const state = get();
+    const familyId = state.activeFamilyId;
+    if (!familyId) {
+      return { ok: false, message: '请先进入一个家庭' };
+    }
+    const order = (state.ordersByFamily[familyId] ?? []).find(
+      (candidate) => candidate.id === orderId,
+    );
+    if (!order) {
+      return { ok: false, message: '找不到这单了' };
+    }
+    if (
+      order.status !== 'OPEN' &&
+      order.status !== 'LOCKED' &&
+      order.status !== 'APPROVED'
+    ) {
+      return { ok: false, message: '当前状态的订单不能取消' };
+    }
+
+    if (realMode()) {
+      try {
+        const updated = await remote.cancelOrderRemote(familyId, orderId, reason?.trim() || undefined);
+        set((current) => ({
+          ordersByFamily: {
+            ...current.ordersByFamily,
+            [familyId]: (current.ordersByFamily[familyId] ?? []).map((candidate) =>
+              candidate.id === orderId ? updated : candidate,
+            ),
+          },
+        }));
+      } catch (error) {
+        return { ok: false, message: errorMessage(error, '取消没成功，稍后再试') };
+      }
+    } else {
+      const stamp = nowIso();
+      const updated: MealOrder = {
+        ...order,
+        status: 'CANCELLED',
+        cancelledBy: state.user?.id ?? null,
+        cancelledAt: stamp,
+        cancelReason: reason?.trim() || null,
+        version: order.version + 1,
+        updatedAt: stamp,
+      };
+      set((current) => ({
+        ordersByFamily: {
+          ...current.ordersByFamily,
+          [familyId]: (current.ordersByFamily[familyId] ?? []).map((candidate) =>
+            candidate.id === orderId ? updated : candidate,
+          ),
+        },
+      }));
+      await persistSession(get());
+    }
+    get().showToast('这一单已取消，同一餐次可以重新点', 'info');
+    return { ok: true, message: '已取消' };
+  },
+
   async createOrderReview(orderId, dishId, content) {
     const trimmed = content.trim();
     if (trimmed.length === 0) {
@@ -2420,6 +2809,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         for (const list of workspace.shoppingLists) {
           shoppingListByOrder[list.orderId] = list;
         }
+        const handovers = workspace.pendingHandover
+          ? [workspace.pendingHandover, ...workspace.handoverHistory]
+          : workspace.handoverHistory;
         return {
           families: workspace.families,
           membersByFamily: { ...state.membersByFamily, [familyId]: workspace.members },
@@ -2429,6 +2821,10 @@ export const useAppStore = create<AppStore>()((set, get) => ({
             [familyId]: sortOrders(workspace.orders),
           },
           shoppingListByOrder,
+          chefHandoversByFamily: {
+            ...state.chefHandoversByFamily,
+            [familyId]: handovers,
+          },
           workspaceLoading: false,
         };
       });
@@ -2581,6 +2977,44 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         }
         break;
       }
+      case WS_EVENTS.CHEF_HANDOVER_CHANGED: {
+        const parsed = WsChefHandoverChangedPayloadSchema.safeParse(payload);
+        if (parsed.success && parsed.data.familyId === familyId) {
+          const p = parsed.data;
+          if (p.status === 'ACCEPTED') {
+            // 指挥官裁定的购物车一致性规则：每道菜只属于 1 位属主，换厨师后前厨师的菜
+            // 与新厨师菜单交集恒为空，所以只要有东西就直接清空并告知，
+            // 而不是按旧菜单「裁剪」——那会留下一些家人已经不想再点的新厨师菜。
+            const hadCart = get().cart.length > 0;
+            set({ cart: [], cartNote: '' });
+            get().showToast(
+              hadCart
+                ? `已切换为 ${p.targetName} 掌勺，上一位大厨的购物车已清空`
+                : `现在由 ${p.targetName} 掌勺`,
+              'success',
+            );
+          } else if (p.status === 'REJECTED') {
+            get().showToast(`${p.targetName} 暂时不换大厨`, 'info');
+          } else if (p.status === 'CANCELLED') {
+            get().showToast(`${p.initiatorName} 撤回了交接申请`, 'info');
+          } else if (p.status === 'EXPIRED') {
+            get().showToast('交接申请超过 24 小时已失效', 'warn');
+          }
+        }
+        break;
+      }
+      case WS_EVENTS.ORDER_CANCELLED: {
+        const parsed = WsOrderCancelledPayloadSchema.safeParse(payload);
+        if (parsed.success && parsed.data.familyId === familyId) {
+          get().showToast(
+            parsed.data.reason
+              ? `${parsed.data.byName} 取消了这一单：${parsed.data.reason}`
+              : `${parsed.data.byName} 取消了这一单`,
+            'warn',
+          );
+        }
+        break;
+      }
       default:
         break;
     }
@@ -2654,9 +3088,91 @@ export function selectMyRole(state: AppState): MemberRole | null {
   return selectMyMember(state)?.role ?? null;
 }
 
-/** 大厨可在「大厨 / 食客」间来回切；纯食客只有食客视角 */
-export function selectCanSwitchRole(state: AppState): boolean {
-  return selectMyRole(state) === CHEF_ROLE;
+/**
+ * 当前家庭唯一活跃厨师（成员对象）。
+ * 单厨师制下这个选择器就是「今日掌勺」的唯一真相，页面不再自己 filter 角色。
+ */
+export function selectCurrentChef(state: AppState): FamilyMember | null {
+  return selectActiveMembersStable(state).find((member) => member.role === CHEF_ROLE) ?? null;
+}
+
+/**
+ * 按属主过滤菜品，并按「菜品数组引用 + 属主」缓存结果。
+ * 必须缓存：这两个选择器会当 hook selector 用，每次 filter 返回新数组会让
+ * useSyncExternalStore 无限重渲染（与 selectActiveMembersStable 同一个坑）。
+ */
+const dishesByOwnerCache = new WeakMap<DishSummary[], Map<string, DishSummary[]>>();
+
+function filterDishesByOwner(dishes: DishSummary[], ownerId: string | null): DishSummary[] {
+  if (!ownerId) {
+    return EMPTY_DISHES;
+  }
+  let byOwner = dishesByOwnerCache.get(dishes);
+  if (!byOwner) {
+    byOwner = new Map<string, DishSummary[]>();
+    dishesByOwnerCache.set(dishes, byOwner);
+  }
+  const cached = byOwner.get(ownerId);
+  if (cached) {
+    return cached;
+  }
+  const filtered = dishes.filter((dish) => dish.createdBy === ownerId);
+  byOwner.set(ownerId, filtered);
+  return filtered;
+}
+
+/** 当前厨师名下的菜品：食客点餐页的唯一数据源 */
+export function selectChefMenu(state: AppState): DishSummary[] {
+  const chef = selectCurrentChef(state);
+  return filterDishesByOwner(selectActiveDishes(state), chef?.userId ?? null);
+}
+
+/** 我的私房菜库：每人只看并维护自己的菜（大厨/食客一致） */
+export function selectMyDishes(state: AppState): DishSummary[] {
+  return filterDishesByOwner(selectActiveDishes(state), state.user?.id ?? null);
+}
+
+/** 家庭当前 PENDING 交接（无论我是哪一方） */
+export function selectFamilyPendingHandover(state: AppState): ChefHandoverRequest | null {
+  const familyId = state.activeFamilyId;
+  if (!familyId) {
+    return null;
+  }
+  return (
+    (state.chefHandoversByFamily[familyId] ?? []).find((item) => item.status === 'PENDING') ??
+    null
+  );
+}
+
+/** 我需要处理的交接（我是接收人），全局横幅只认这一个 */
+export function selectMyPendingHandover(state: AppState): ChefHandoverRequest | null {
+  const userId = state.user?.id;
+  if (!userId) {
+    return null;
+  }
+  const pending = selectFamilyPendingHandover(state);
+  return pending && pending.targetId === userId ? pending : null;
+}
+
+/** 未完结订单（OPEN / LOCKED / APPROVED）：交接的硬阻断条件（action 内部用） */
+export function selectUnfinishedOrders(state: AppState): MealOrder[] {
+  return selectActiveOrders(state).filter(
+    (order) => order.status === 'OPEN' || order.status === 'LOCKED' || order.status === 'APPROVED',
+  );
+}
+
+/**
+ * 未完结订单条数。返回 number（天然稳定），可直接当 hook selector；
+ * 上面的数组版每次 filter 都返回新引用，在组件里用会无限重渲染。
+ */
+export function selectUnfinishedOrderCount(state: AppState): number {
+  return selectActiveOrders(state).reduce(
+    (total, order) =>
+      order.status === 'OPEN' || order.status === 'LOCKED' || order.status === 'APPROVED'
+        ? total + 1
+        : total,
+    0,
+  );
 }
 
 export function selectActiveDishes(state: AppState): DishSummary[] {
@@ -2802,6 +3318,9 @@ function familyFromSummary(summary: AuthFamilySummary, userId: string): Family {
     createdBy: userId,
     role: summary.role,
     memberCount: summary.memberCount ?? 1,
+    // 冷启动就能拿到厨师信息，避免多打一次 F5（shared §2.4）
+    currentChefUserId: summary.currentChefUserId ?? null,
+    currentChefNickname: summary.currentChefNickname ?? null,
     createdAt: summary.joinedAt,
   };
 }

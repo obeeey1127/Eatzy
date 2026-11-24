@@ -3,7 +3,7 @@
  * 状态机与驳回理由都按 @eatzy/shared 的 ItemStatus / OrderStatus 直接渲染，
  * 不做二次翻译，避免「已驳回」和「被拒绝」两种说法并存。
  */
-import { useRouter } from 'expo-router';
+import { Redirect, useRouter } from 'expo-router';
 import { useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { MEAL_TYPE_LABELS } from '@eatzy/shared';
@@ -17,11 +17,12 @@ import {
   TabScaffold,
 } from '../../src/components';
 import { mealSlotLabel } from '../../src/services/mock-data';
-import { useAppStore } from '../../src/store/useAppStore';
+import { selectMyRole, useAppStore } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
 export default function OrdersScreen() {
   const router = useRouter();
+  const myRole = useAppStore(selectMyRole);
   const ordersByFamily = useAppStore((state) => state.ordersByFamily);
   const activeFamilyId = useAppStore((state) => state.activeFamilyId);
   const userId = useAppStore((state) => state.user?.id ?? null);
@@ -35,6 +36,11 @@ export default function OrdersScreen() {
       .filter((order) => order.items.some((item) => item.requesterId === userId))
       .sort((a, b) => (a.mealDate === b.mealDate ? (a.updatedAt < b.updatedAt ? 1 : -1) : a.mealDate < b.mealDate ? 1 : -1));
   }, [activeFamilyId, ordersByFamily, userId]);
+
+  // 深链守卫：厨师没有「我的订单」这个视角，直接回厨房
+  if (myRole === 'CHEF') {
+    return <Redirect href="/(tabs)/kitchen" />;
+  }
 
   return (
     <TabScaffold

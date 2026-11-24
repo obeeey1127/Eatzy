@@ -1,23 +1,27 @@
 /**
- * P40 我的：账号、家庭入口、视角切换、设置入口。
+ * P40 我的：账号、家庭入口、只读身份卡、设置入口。
  *
- * 这一页只做「导航 + 一眼看清身份」，具体设置都落到独立子页：
- *   个人资料 P40-1 · 推送与保活 P40-3 · 关于与合规 P40-4 · 账号与注销 P40-5。
- * 厂商保活指引不再是这里的弹层，而是 P40-3 的正文，避免同一套步骤在两处维护。
+ * v1.1 不再有「切到食客 / 切到大厨」按钮：身份是真实角色，只能经交接改变。
+ * 仅 Mock 模式下底部多一块「切换家庭成员身份」，方便单机把三人的私房菜库、
+ * 点餐和双向交接完整走一遍；`EXPO_PUBLIC_USE_MOCK=false` 时完全不渲染。
  */
 import { useRouter } from 'expo-router';
 import Constants from 'expo-constants';
-import { useMemo } from 'react';
+import { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import type { MemberRole } from '@eatzy/shared';
+import { HANDOVER_DIRECTION_LABELS } from '@eatzy/shared';
 
 import { Button, Card, TabScaffold, TagBadge } from '../../src/components';
 import { BRAND } from '../../src/content/onboarding';
-import { VIEW_MODE_HINT, VIEW_MODE_LABEL } from '../../src/content/labels';
+import { isMockMode } from '../../src/services/api-client';
 import { resolveImageUrl } from '../../src/services/remote';
 import {
   ACCOUNT_DELETION_COOLDOWN_DAYS,
   selectActiveFamily,
+  selectActiveMembersStable,
+  selectCurrentChef,
+  selectFamilyPendingHandover,
+  selectMyMember,
   useAppStore,
 } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
@@ -26,32 +30,39 @@ export default function ProfileScreen() {
   const router = useRouter();
   const user = useAppStore((state) => state.user);
   const family = useAppStore(selectActiveFamily);
-  const activeFamilyId = useAppStore((state) => state.activeFamilyId);
-  const membersByFamily = useAppStore((state) => state.membersByFamily);
-  const activeViewMode = useAppStore((state) => state.activeViewMode);
-  const toggleViewMode = useAppStore((state) => state.toggleViewMode);
+  const me = useAppStore(selectMyMember);
+  const members = useAppStore(selectActiveMembersStable);
+  const currentChef = useAppStore(selectCurrentChef);
+  const pending = useAppStore(selectFamilyPendingHandover);
+  const switchDemoMember = useAppStore((state) => state.switchDemoMember);
+  const showToast = useAppStore((state) => state.showToast);
   const logout = useAppStore((state) => state.logout);
 
-  const myMember = useMemo(() => {
-    if (!activeFamilyId || !user) {
-      return null;
-    }
-    return (
-      (membersByFamily[activeFamilyId] ?? []).find((member) => member.userId === user.id) ?? null
-    );
-  }, [activeFamilyId, membersByFamily, user]);
+  const [switching, setSwitching] = useState<string | null>(null);
 
-  const myRole: MemberRole = myMember?.role === 'CHEF' ? 'CHEF' : 'DINER';
-  const activeMembers = useMemo(
-    () =>
-      activeFamilyId
-        ? (membersByFamily[activeFamilyId] ?? []).filter((member) => member.status === 'active')
-        : [],
-    [activeFamilyId, membersByFamily],
-  );
+  const myRole = me?.role === 'CHEF' ? 'CHEF' : 'DINER';
+  const isChef = myRole === 'CHEF';
+  const isMock = isMockMode();
 
   const version = Constants.expoConfig?.version ?? '0.1.0';
   const inCooldown = Boolean(user?.deleteRequestedAt);
+
+  async function handleSwitchDemo(userId: string, nickname: string) {
+    if (switching) {
+      return;
+    }
+    setSwitching(userId);
+    const result = await switchDemoMember(userId);
+    setSwitching(null);
+    if (!result.ok) {
+      showToast(result.message, 'warn');
+      return;
+    }
+    // 身份变了，Tab 与落点由 myRole 自动跟着走；这里把用户送到对应首页，避免停在无权页
+    const role = members.find((member) => member.userId === userId)?.role ?? 'DINER';
+    router.replace(role === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/diner');
+    showToast(`已切换到 ${nickname}`, 'info');
+  }
 
   return (
     <TabScaffold title="我的" subtitle={family?.name ?? '还没进家庭'}>
@@ -87,40 +98,54 @@ export default function ProfileScreen() {
             <View style={styles.nameRow}>
               <Text style={styles.name}>{user?.nickname ?? '还没登录'}</Text>
               <TagBadge
-                label={VIEW_MODE_LABEL[myRole]}
-                tone={myRole === 'CHEF' ? 'cinnabar' : 'ink'}
+                label={isChef ? '今日唯一大厨' : '食客'}
+                tone={isChef ? 'cinnabar' : 'ink'}
               />
             </View>
             <Text style={[typography.caption, styles.email]}>{user?.email ?? '—'}</Text>
             <Text style={[typography.caption, styles.editHint]}>点这里改昵称和头像 ›</Text>
           </View>
         </View>
-        <View style={styles.viewModeRow}>
-          <View style={styles.viewModeText}>
-            <Text style={[typography.caption, styles.viewModeTitle]}>
-              当前是{VIEW_MODE_LABEL[activeViewMode]}
+
+        {/* 只读身份卡：不再有视角开关，说清「为什么不能自己改」并给出入口 */}
+        <View style={styles.identityRow}>
+          <View style={styles.identityText}>
+            <Text style={[typography.caption, styles.identityTitle]}>
+              {isChef ? '你现在是家里唯一的大厨' : `现在是食客，由 ${currentChef?.nickname ?? '家人'} 掌勺`}
             </Text>
-            <Text style={[typography.caption, styles.viewModeHint]}>
-              {VIEW_MODE_HINT[activeViewMode]}
+            <Text style={[typography.caption, styles.identityHint]}>
+              更换厨师需双方同意
             </Text>
           </View>
-          {myRole === 'CHEF' ? (
-            <Button
-              label={activeViewMode === 'CHEF' ? '切到食客' : '切到大厨'}
-              variant="secondary"
-              size="sm"
-              onPress={toggleViewMode}
-            />
-          ) : (
-            <TagBadge label="食客" tone="muted" />
-          )}
+          <Button
+            label="厨师交接 →"
+            variant="secondary"
+            size="sm"
+            onPress={() => router.push('/family/members')}
+          />
         </View>
+
+        {pending ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push('/family/members')}
+            style={styles.pendingRow}
+          >
+            <Text style={[typography.caption, styles.pendingText]}>
+              {pending.initiatorId === user?.id
+                ? `你已发起「${HANDOVER_DIRECTION_LABELS[pending.direction]}」，等 ${pending.targetNickname} 确认 ›`
+                : pending.targetId === user?.id
+                  ? `${pending.initiatorNickname} 发起了交接，等你确认 ›`
+                  : `${pending.initiatorNickname} 与 ${pending.targetNickname} 正在交接大厨 ›`}
+            </Text>
+          </Pressable>
+        ) : null}
       </Card>
 
       <Card padding={0} style={styles.listCard}>
         <Row
           label="家庭成员"
-          hint={`${activeMembers.length} 口人`}
+          hint={`${members.length} 口人`}
           onPress={() => router.push('/family/members')}
         />
         <Divider />
@@ -157,6 +182,44 @@ export default function ProfileScreen() {
           tone={inCooldown ? 'warn' : 'plain'}
         />
       </Card>
+
+      {/* 仅 Mock：单机切换三人身份，把私房菜库 / 点餐 / 双向交接完整走一遍 */}
+      {isMock ? (
+        <Card padding={space.md} style={styles.demoCard}>
+          <Text style={styles.demoTitle}>演示模式 · 切换家庭成员身份</Text>
+          <Text style={[typography.caption, styles.demoHint]}>
+            单机体验三人各自的私房菜库与双向交接；真实模式不会出现这一块。
+          </Text>
+          <View style={styles.demoMembers}>
+            {members.map((member) => {
+              const active = member.userId === user?.id;
+              return (
+                <Pressable
+                  key={member.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={`切换到 ${member.nickname}`}
+                  disabled={active || switching !== null}
+                  onPress={() => {
+                    void handleSwitchDemo(member.userId, member.nickname);
+                  }}
+                  style={[styles.demoChip, active ? styles.demoChipActive : null]}
+                >
+                  <Text
+                    style={[styles.demoChipName, active ? styles.demoChipNameActive : null]}
+                    numberOfLines={1}
+                  >
+                    {member.nickname}
+                  </Text>
+                  <Text style={[typography.caption, styles.demoChipRole]}>
+                    {member.role === 'CHEF' ? '大厨' : '食客'}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </Card>
+      ) : null}
 
       <Button
         label="退出登录"
@@ -268,15 +331,82 @@ const styles = StyleSheet.create({
     borderTopColor: colors.line,
     paddingTop: space.sm,
   },
-  viewModeText: {
+  identityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.sm,
+  },
+  identityText: {
     flex: 1,
     gap: 1,
   },
-  viewModeTitle: {
+  identityTitle: {
     color: colors.inkSoft,
     fontWeight: '600',
   },
-  viewModeHint: {
+  identityHint: {
+    color: colors.inkMuted,
+  },
+  pendingRow: {
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.xs,
+  },
+  pendingText: {
+    color: colors.cinnabar,
+  },
+  demoCard: {
+    gap: space.xs,
+    borderColor: colors.cinnabar,
+    borderStyle: 'dashed',
+  },
+  demoTitle: {
+    fontFamily: fonts.brand,
+    fontSize: 16,
+    lineHeight: 22,
+    fontWeight: '700',
+    color: colors.cinnabar,
+  },
+  demoHint: {
+    color: colors.inkMuted,
+  },
+  demoMembers: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    flexWrap: 'wrap',
+    marginTop: space.xxs,
+  },
+  demoChip: {
+    flex: 1,
+    minWidth: 88,
+    paddingVertical: space.xs,
+    paddingHorizontal: space.sm,
+    borderRadius: radius.md,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgSunken,
+    gap: 1,
+    alignItems: 'center',
+  },
+  demoChipActive: {
+    borderColor: colors.cinnabar,
+    backgroundColor: colors.cinnabarWash,
+  },
+  demoChipName: {
+    fontFamily: fonts.body,
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  demoChipNameActive: {
+    color: colors.cinnabar,
+  },
+  demoChipRole: {
     color: colors.inkMuted,
   },
   listCard: {

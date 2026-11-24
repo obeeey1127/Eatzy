@@ -9,16 +9,6 @@ export const MEMBER_ROLES_LABEL: Record<MemberRole, string> = {
   DINER: '食客',
 };
 
-export const VIEW_MODE_LABEL: Record<MemberRole, string> = {
-  CHEF: '大厨视角',
-  DINER: '食客视角',
-};
-
-export const VIEW_MODE_HINT: Record<MemberRole, string> = {
-  CHEF: '审批点单 · 买菜清单 · 厨房模式',
-  DINER: '点菜 · 备注口味 · 摇盲盒',
-};
-
 /** 邀请家人的分享文案：说清「这是什么、点哪里、多久有效」 */
 export function buildInviteShareText(params: {
   familyName: string;

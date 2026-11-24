@@ -1,18 +1,24 @@
 /**
- * P20 厨房今日看板（大厨视角第二门面）。
+ * P20 厨房今日看板（大厨视角唯一门面）。
  *
- * 这一页只做「决策」，不把长内容塞进来：
- *  - P20-1 逐菜审批（同意 / 微调 / 驳回必填理由）→ 锁单 → 开火，都在卡片里完成；
- *  - P20-2 拼单汇总：同一餐次按人 / 按菜两种看法一键切换；
- *  - P21 买菜清单与 P22 烹饪视图是独立沉浸页，卡片上只放入口按钮。
- * 这样大厨在菜市场或灶台前能直接进对应的沉浸页，而不是在长列表里滚。
+ * v1.1 单厨师制新增两件事：
+ *  - 「＋ 大厨加菜」：从自己的菜库里选菜，直接走 O2 追加进当前 OPEN 餐次
+ *    （大厨也是家人，`createdBy === activeChef` 天然通过归属校验）；
+ *  - 「取消这单」：O15，方便大厨在交接大厨前清空未完结订单。
  */
-import { useRouter } from 'expo-router';
+import { Redirect, useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { MealOrder, OrderItem, ShoppingListResponse } from '@eatzy/shared';
+import {
+  DISH_CATEGORY_LABELS,
+  type DishSummary,
+  type MealOrder,
+  type OrderItem,
+  type ShoppingListResponse,
+} from '@eatzy/shared';
 
 import {
+  BottomSheet,
   Button,
   Card,
   EmptyState,
@@ -22,7 +28,7 @@ import {
   TagBadge,
 } from '../../src/components';
 import { mealSlotLabel, todayCalendarDate } from '../../src/services/mock-data';
-import { useAppStore } from '../../src/store/useAppStore';
+import { selectMyDishes, selectMyRole, useAppStore } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
 interface DecisionDraft {
@@ -39,15 +45,25 @@ type DecideHandler = (item: OrderItem, mode: 'REJECT' | 'ADJUST') => void;
 
 export default function KitchenScreen() {
   const router = useRouter();
+  const myRole = useAppStore(selectMyRole);
   const activeFamilyId = useAppStore((state) => state.activeFamilyId);
   const ordersByFamily = useAppStore((state) => state.ordersByFamily);
   const shoppingListByOrder = useAppStore((state) => state.shoppingListByOrder);
-  const activeViewMode = useAppStore((state) => state.activeViewMode);
-  const toggleViewMode = useAppStore((state) => state.toggleViewMode);
+  const myDishes = useAppStore(selectMyDishes);
+  const cartMealDate = useAppStore((state) => state.cartMealDate);
+  const cartMealType = useAppStore((state) => state.cartMealType);
+  const addToCart = useAppStore((state) => state.addToCart);
+  const clearCart = useAppStore((state) => state.clearCart);
+  const submitOrder = useAppStore((state) => state.submitOrder);
   const decideItem = useAppStore((state) => state.decideItem);
   const showToast = useAppStore((state) => state.showToast);
 
   const [draft, setDraft] = useState<DecisionDraft | null>(null);
+  const [addDishOpen, setAddDishOpen] = useState(false);
+  const [addBusy, setAddBusy] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState<MealOrder | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelBusy, setCancelBusy] = useState(false);
 
   const today = todayCalendarDate();
 
@@ -75,18 +91,32 @@ export default function KitchenScreen() {
     [sortedOrders],
   );
 
-  if (activeViewMode !== 'CHEF') {
+  /** 「大厨加菜」只能往当前餐次的 OPEN 单里加：LOCKED/APPROVED 要先解锁（§5 风险 13） */
+  const openOrderForSlot = useMemo(() => {
     return (
-      <TabScaffold title="厨房看板">
-        <EmptyState
-          illustration="blindbox-hero"
-          title="厨房只有大厨进得去"
-          description="点菜、看订单在食客视角；想审批和看买菜清单，先切回大厨视角。"
-          actionLabel="切到大厨视角"
-          onAction={toggleViewMode}
-        />
-      </TabScaffold>
+      sortedOrders.find(
+        (order) =>
+          order.mealDate === cartMealDate &&
+          order.mealType === cartMealType &&
+          order.status === 'OPEN',
+      ) ?? null
     );
+  }, [cartMealDate, cartMealType, sortedOrders]);
+
+  const lockedOrderForSlot = useMemo(() => {
+    return (
+      sortedOrders.find(
+        (order) =>
+          order.mealDate === cartMealDate &&
+          order.mealType === cartMealType &&
+          (order.status === 'LOCKED' || order.status === 'APPROVED'),
+      ) ?? null
+    );
+  }, [cartMealDate, cartMealType, sortedOrders]);
+
+  // 深链守卫：食客直接打开 /(tabs)/kitchen 时回点餐页
+  if (myRole === 'DINER') {
+    return <Redirect href="/(tabs)/diner" />;
   }
 
   const openDraft: DecideHandler = (item, mode) => {
@@ -142,23 +172,74 @@ export default function KitchenScreen() {
     />
   );
 
+  /** 大厨加菜：选好菜 → 走 O2（requesterId = 大厨本人）追加进当前 OPEN 单 */
+  const handleAddDish = async (dish: DishSummary, quantity: number) => {
+    if (!openOrderForSlot) {
+      showToast('这餐还没有拼单中（OPEN）的订单，先让家人点一道菜，或换个餐次', 'warn');
+      return;
+    }
+    if (addBusy) {
+      return;
+    }
+    setAddBusy(true);
+    clearCart();
+    addToCart(dish, quantity);
+    const result = await submitOrder();
+    setAddBusy(false);
+    if (!result.ok) {
+      showToast(result.message, 'warn');
+      return;
+    }
+    setAddDishOpen(false);
+    showToast(`「${dish.name}」已经加进${mealSlotLabel(openOrderForSlot.mealDate, openOrderForSlot.mealType)}了`, 'success');
+  };
+
+  const confirmCancelOrder = (order: MealOrder) => {
+    // 二次确认 + 可选取消原因：先收原因再弹确认，避免「点了取消就不可逆」
+    setCancelTarget(order);
+    setCancelReason('');
+  };
+
+  const submitCancel = async () => {
+    if (!cancelTarget || cancelBusy) {
+      return;
+    }
+    setCancelBusy(true);
+    const result = await useAppStore
+      .getState()
+      .cancelOrder(cancelTarget.id, cancelReason.trim() || undefined);
+    setCancelBusy(false);
+    if (!result.ok) {
+      showToast(result.message, 'warn');
+      return;
+    }
+    setCancelTarget(null);
+    setCancelReason('');
+  };
+
   return (
     <TabScaffold
       title="厨房看板"
       subtitle={`今天 · ${today} · ${todayOrders.length} 个餐次有动静`}
       headerRight={
         <Button
-          label="＋ 新建菜品"
+          label="＋ 大厨加菜"
           variant="ghost"
           size="sm"
-          onPress={() => router.push('/dish/edit')}
+          onPress={() => {
+            if (lockedOrderForSlot) {
+              showToast('这餐已经锁单或开火了，先解锁订单再加菜', 'warn');
+              return;
+            }
+            setAddDishOpen(true);
+          }}
         />
       }
     >
       {/* 大厨常用三件事的直达入口 */}
       <View style={styles.quickRow}>
         <Button
-          label="菜库"
+          label="我的菜库"
           variant="secondary"
           size="sm"
           onPress={() => router.push('/(tabs)/dishes')}
@@ -183,6 +264,23 @@ export default function KitchenScreen() {
         />
       </View>
 
+      {/* 交接入口：有未完结订单时置灰并说明原因（§5 风险 2 / D-2） */}
+      <Card tone="wash" padding={space.sm}>
+        <Text style={[typography.caption, styles.handoverHint]}>
+          {todayOrders.some(
+            (order) => order.status === 'OPEN' || order.status === 'LOCKED' || order.status === 'APPROVED',
+          )
+            ? '还有没做完的订单，先把这几单做完或取消，才能交接大厨。'
+            : '想换个人掌勺？去家庭成员页发起厨师交接，需双方同意。'}
+        </Text>
+        <Button
+          label="厨师交接 →"
+          variant="ghost"
+          size="sm"
+          onPress={() => router.push('/family/members')}
+        />
+      </Card>
+
       {sortedOrders.length === 0 ? (
         <EmptyState
           illustration="empty-orders"
@@ -196,17 +294,121 @@ export default function KitchenScreen() {
           {todayOrders.length > 0 ? (
             <>
               <Text style={styles.sectionLabel}>今天</Text>
-              {todayOrders.map(renderOrder)}
+              {todayOrders.map((order) => (
+                <View key={order.id} style={styles.orderWrap}>
+                  {renderOrder(order)}
+                  {order.status === 'OPEN' || order.status === 'LOCKED' || order.status === 'APPROVED' ? (
+                    <Button
+                      label="取消这单"
+                      variant="ghost"
+                      size="sm"
+                      onPress={() => confirmCancelOrder(order)}
+                    />
+                  ) : null}
+                </View>
+              ))}
             </>
           ) : null}
           {otherOrders.length > 0 ? (
             <>
               <Text style={[styles.sectionLabel, styles.sectionLabelGap]}>其他餐次</Text>
-              {otherOrders.map(renderOrder)}
+              {otherOrders.map((order) => (
+                <View key={order.id} style={styles.orderWrap}>
+                  {renderOrder(order)}
+                  {order.status === 'OPEN' || order.status === 'LOCKED' || order.status === 'APPROVED' ? (
+                    <Button
+                      label="取消这单"
+                      variant="ghost"
+                      size="sm"
+                      onPress={() => confirmCancelOrder(order)}
+                    />
+                  ) : null}
+                </View>
+              ))}
             </>
           ) : null}
         </>
       )}
+
+      {/* 大厨加菜：只列自己的菜（大厨加菜必须通过归属校验），带份数步进 */}
+      <BottomSheet
+        visible={addDishOpen}
+        onClose={() => setAddDishOpen(false)}
+        title="大厨加菜"
+        subtitle={
+          openOrderForSlot
+            ? `加进${mealSlotLabel(openOrderForSlot.mealDate, openOrderForSlot.mealType)}这一单`
+            : '这餐还没有拼单中的订单'
+        }
+        footer={
+          <Button label="收起" variant="ghost" size="md" fullWidth onPress={() => setAddDishOpen(false)} />
+        }
+      >
+        {myDishes.length === 0 ? (
+          <EmptyState
+            illustration="empty-menu"
+            title="你的菜库还是空的"
+            description="先录两道拿手菜，之后才能直接往订单里加。"
+            actionLabel="去录菜"
+            onAction={() => {
+              setAddDishOpen(false);
+              router.push('/dish/edit');
+            }}
+            illustrationWidth={140}
+          />
+        ) : (
+          myDishes.map((dish) => (
+            <AddDishRow
+              key={dish.id}
+              dish={dish}
+              disabled={!openOrderForSlot || addBusy}
+              onAdd={(quantity) => {
+                void handleAddDish(dish, quantity);
+              }}
+            />
+          ))
+        )}
+      </BottomSheet>
+
+      {/* 取消未完结订单（O15）：二次确认 + 可选原因，方便交接前清场 */}
+      <BottomSheet
+        visible={cancelTarget !== null}
+        onClose={() => setCancelTarget(null)}
+        title="取消这一单？"
+        subtitle={
+          cancelTarget
+            ? `${mealSlotLabel(cancelTarget.mealDate, cancelTarget.mealType)} · ${cancelTarget.items.length} 道菜`
+            : undefined
+        }
+        footer={
+          <>
+            <Button
+              label="确认取消这单"
+              variant="danger"
+              size="lg"
+              fullWidth
+              loading={cancelBusy}
+              onPress={() => {
+                void submitCancel();
+              }}
+            />
+            <Button label="先不取消" variant="ghost" size="md" fullWidth onPress={() => setCancelTarget(null)} />
+          </>
+        }
+      >
+        <Text style={[typography.caption, styles.sheetHint]}>
+          取消后这一单会标为「已取消」，同一餐次可以重新点。交接大厨前建议先把未完结的单清掉。
+        </Text>
+        <TextInput
+          value={cancelReason}
+          onChangeText={setCancelReason}
+          placeholder="取消原因（可留空，会告诉家人）"
+          placeholderTextColor={colors.inkMuted}
+          maxLength={200}
+          style={styles.textArea}
+          multiline
+        />
+      </BottomSheet>
 
       <Modal
         visible={draft !== null}
@@ -540,6 +742,55 @@ function KitchenOrderCard({
   );
 }
 
+interface AddDishRowProps {
+  dish: DishSummary;
+  disabled: boolean;
+  onAdd: (quantity: number) => void;
+}
+
+/** 加菜行：份数先在本地步进，点「加进订单」时才真正走 O2 */
+function AddDishRow({ dish, disabled, onAdd }: AddDishRowProps) {
+  const [quantity, setQuantity] = useState(1);
+  return (
+    <View style={styles.addRow}>
+      <View style={styles.addRowText}>
+        <Text style={styles.addRowName} numberOfLines={1}>
+          {dish.name}
+        </Text>
+        <Text style={[typography.caption, styles.addRowMeta]}>
+          {DISH_CATEGORY_LABELS[dish.category]} ·
+          {dish.prepTimeMinutes ? ` ${dish.prepTimeMinutes} 分钟` : ' 用时不定'}
+        </Text>
+      </View>
+      <View style={styles.stepper}>
+        <Pressable
+          accessibilityLabel={`减少 ${dish.name} 份数`}
+          onPress={() => setQuantity((prev) => Math.max(1, prev - 1))}
+          hitSlop={6}
+          style={styles.stepButton}
+        >
+          <Text style={styles.stepText}>−</Text>
+        </Pressable>
+        <Text style={styles.stepValue}>{quantity}</Text>
+        <Pressable
+          accessibilityLabel={`增加 ${dish.name} 份数`}
+          onPress={() => setQuantity((prev) => Math.min(20, prev + 1))}
+          hitSlop={6}
+          style={styles.stepButton}
+        >
+          <Text style={styles.stepText}>＋</Text>
+        </Pressable>
+      </View>
+      <Button
+        label="加进订单"
+        size="sm"
+        disabled={disabled}
+        onPress={() => onAdd(quantity)}
+      />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   quickRow: {
     flexDirection: 'row',
@@ -558,6 +809,33 @@ const styles = StyleSheet.create({
   },
   sectionLabelGap: {
     marginTop: space.md,
+  },
+  orderWrap: {
+    gap: space.xxs,
+  },
+  handoverHint: {
+    color: colors.inkSoft,
+  },
+  addRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.xs,
+  },
+  addRowText: {
+    flex: 1,
+    gap: 1,
+  },
+  addRowName: {
+    fontFamily: fonts.body,
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  addRowMeta: {
+    color: colors.inkMuted,
   },
   orderCard: {
     gap: space.sm,

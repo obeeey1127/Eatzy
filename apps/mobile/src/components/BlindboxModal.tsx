@@ -15,7 +15,7 @@ import {
 } from '@eatzy/shared';
 
 import { rollBlindbox, type BlindboxPlan } from '../services/mock-data';
-import { selectActiveDishes, useAppStore } from '../store/useAppStore';
+import { selectChefMenu, useAppStore } from '../store/useAppStore';
 import { colors, fonts, hairline, motion, radius, space, typography } from '../theme/tokens';
 import { BottomSheet } from './BottomSheet';
 import { Button } from './Button';
@@ -37,7 +37,8 @@ export interface BlindboxModalProps {
 }
 
 export function BlindboxModal({ visible, onClose, onApply, onGoToDishes }: BlindboxModalProps) {
-  const dishes = useAppStore(selectActiveDishes);
+  // 盲盒只能从「当前厨师的菜单」里摇：摇出别人的菜下单会被后端 E3004 拦（v1.1 单厨师制）
+  const dishes = useAppStore(selectChefMenu);
   const [headcount, setHeadcount] = useState(3);
   const [preference, setPreference] = useState<BlindboxPreference>('BALANCED');
   const [plan, setPlan] = useState<BlindboxPlan | null>(null);

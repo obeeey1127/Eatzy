@@ -1,10 +1,13 @@
 /**
- * P10 点餐首页（食客视角门面）：
- *   家庭胶囊 → 餐次切换 → 盲盒入口 → 分类筛选 → 菜品卡片流 → 购物车浮条 → 购物车浮层 → P12 结果页。
- * 卡片点进去是 P10-1 菜品详情；盲盒是 P10-2 独立弹层组件。
+ * P10 点餐首页（食客视角门面）。
+ *   今日掌勺卡片 → 餐次切换 → 盲盒入口 → 分类筛选 → 菜品卡片流 → 购物车浮条 → P12 结果页。
+ *
+ * v1.1 单厨师制：数据源改成 `selectChefMenu`（只展示当前活跃厨师的菜），
+ * 并进入页 / 厨师变化时把购物车裁到当前厨师菜单内——后端 O2 会强校验归属，
+ * 前端不能让人选了又报 E3004。
  */
-import { useRouter } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { Redirect, useRouter } from 'expo-router';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -39,15 +42,19 @@ import {
   todayCalendarDate,
 } from '../../src/services/mock-data';
 import {
-  selectActiveDishes,
+  selectChefMenu,
   selectCartCount,
+  selectCurrentChef,
+  selectMyRole,
   useAppStore,
 } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
 export default function DinerScreen() {
   const router = useRouter();
-  const dishes = useAppStore(selectActiveDishes);
+  const myRole = useAppStore(selectMyRole);
+  const chef = useAppStore(selectCurrentChef);
+  const dishes = useAppStore(selectChefMenu);
   const cart = useAppStore((state) => state.cart);
   const cartNote = useAppStore((state) => state.cartNote);
   const cartMealDate = useAppStore((state) => state.cartMealDate);
@@ -75,6 +82,19 @@ export default function DinerScreen() {
 
   const cookableCount = dishes.filter((dish) => dish.status === 'CAN_COOK').length;
 
+  // 购物车只保留当前厨师菜单里的菜：厨师换了之后旧菜必须消失，
+  // 否则提交时后端会返回 E3004，用户看到的是「明明能选却下不了单」。
+  const chefMenuIds = useMemo(() => new Set(dishes.map((dish) => dish.id)), [dishes]);
+  useEffect(() => {
+    const stale = useAppStore.getState().cart.filter((line) => !chefMenuIds.has(line.dishId));
+    if (stale.length === 0) {
+      return;
+    }
+    useAppStore.setState((state) => ({
+      cart: state.cart.filter((line) => chefMenuIds.has(line.dishId)),
+    }));
+  }, [chefMenuIds]);
+
   const filtered = useMemo(
     () => (category === 'ALL' ? dishes : dishes.filter((dish) => dish.category === category)),
     [category, dishes],
@@ -94,6 +114,11 @@ export default function DinerScreen() {
       ) ?? null
     );
   }, [activeFamilyId, cartMealDate, cartMealType, ordersByFamily]);
+
+  // 深链守卫：厨师直接打开 /(tabs)/diner 时回厨房（Tab 隐藏不阻止深链，§5 风险 14）
+  if (myRole === 'CHEF') {
+    return <Redirect href="/(tabs)/kitchen" />;
+  }
 
   function handleRollBlindbox() {
     if (cookableCount < 2) {
@@ -140,6 +165,53 @@ export default function DinerScreen() {
         />
       }
     >
+      {/* 今日掌勺：新中式卡片，把「谁在做饭」放到第一屏最上面 */}
+      {chef ? (
+        <Card tone="plain" padding={space.md} style={styles.chefCard}>
+          <View style={styles.chefRow}>
+            <View style={styles.chefAvatar}>
+              <Text style={styles.chefAvatarText}>{chef.nickname.slice(0, 1)}</Text>
+            </View>
+            <View style={styles.chefText}>
+              <View style={styles.chefTitleRow}>
+                <Text style={styles.chefLabel}>今日掌勺</Text>
+                <TagBadge label="唯一大厨" tone="cinnabar" solid />
+              </View>
+              <Text style={styles.chefName} numberOfLines={1}>
+                {chef.nickname}
+              </Text>
+              <Text style={[typography.caption, styles.chefMeta]}>
+                {dishes.length > 0 ? `${dishes.length} 道拿手菜` : '菜库还空着'}
+              </Text>
+            </View>
+          </View>
+          <View style={styles.chefActions}>
+            <Button
+              label="申请我来做"
+              variant="secondary"
+              size="sm"
+              onPress={() => router.push('/family/members')}
+              style={styles.chefAction}
+            />
+            <Button
+              label="查看交接"
+              variant="ghost"
+              size="sm"
+              onPress={() => router.push('/family/members')}
+              style={styles.chefAction}
+            />
+          </View>
+        </Card>
+      ) : (
+        <EmptyState
+          illustration="empty-menu"
+          title="家里还没有掌勺的大厨"
+          description="去家庭成员页看看，让一位家人接手大厨，今晚才有菜可点。"
+          actionLabel="去家庭成员"
+          onAction={() => router.push('/family/members')}
+        />
+      )}
+
       {/* 餐次切换：今天/明天 × 早/午/晚 */}
       <View style={styles.slotBar}>
         <View style={styles.chipRow}>
@@ -226,10 +298,16 @@ export default function DinerScreen() {
       {dishes.length === 0 ? (
         <EmptyState
           illustration="empty-menu"
-          title="大厨还没上传菜单"
-          description="催一催 TA，把拿手菜放进来，今晚就不用再问了。"
-          actionLabel="去菜库看看"
-          onAction={() => router.push('/(tabs)/dishes')}
+          title={chef ? `${chef.nickname} 还没添加自己的拿手菜` : '大厨还没上传菜单'}
+          description={
+            chef
+              ? `去提醒 TA 录几道吧，或者你也可以申请接班当大厨。`
+              : '催一催 TA，把拿手菜放进来，今晚就不用再问了。'
+          }
+          actionLabel="申请当大厨"
+          onAction={() => router.push('/family/members')}
+          secondaryLabel="看看我的菜库"
+          onSecondary={() => router.push('/(tabs)/dishes')}
         />
       ) : filtered.length === 0 ? (
         <EmptyState
@@ -400,6 +478,64 @@ function DishCard({
 const styles = StyleSheet.create({
   blindboxLabel: {
     fontWeight: '700',
+  },
+  chefCard: {
+    gap: space.sm,
+  },
+  chefRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+  },
+  chefAvatar: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: colors.cinnabar,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chefAvatarText: {
+    fontFamily: fonts.brand,
+    fontSize: 20,
+    fontWeight: '700',
+    color: colors.onCinnabar,
+  },
+  chefText: {
+    flex: 1,
+    gap: 1,
+  },
+  chefTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  chefLabel: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    letterSpacing: 1,
+    color: colors.inkMuted,
+  },
+  chefName: {
+    fontFamily: fonts.brand,
+    fontSize: 20,
+    lineHeight: 27,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  chefMeta: {
+    color: colors.inkMuted,
+  },
+  chefActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.xs,
+  },
+  chefAction: {
+    flex: 1,
   },
   slotBar: {
     marginBottom: space.xxs,

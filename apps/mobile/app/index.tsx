@@ -11,7 +11,7 @@ import { useEffect, useRef } from 'react';
 import { Animated, Image, StyleSheet, Text, View } from 'react-native';
 
 import { BRAND } from '../src/content/onboarding';
-import { useAppStore } from '../src/store/useAppStore';
+import { selectMyRole, useAppStore } from '../src/store/useAppStore';
 import { colors, fonts, space, typography } from '../src/theme/tokens';
 
 function BrandSplash() {
@@ -47,6 +47,7 @@ export default function Index() {
   const isAuthenticated = useAppStore((state) => state.isAuthenticated);
   const activeFamilyId = useAppStore((state) => state.activeFamilyId);
   const families = useAppStore((state) => state.families);
+  const myRole = useAppStore(selectMyRole);
 
   if (!isHydrated) {
     return <BrandSplash />;
@@ -60,7 +61,13 @@ export default function Index() {
   if (families.length === 0 || !activeFamilyId) {
     return <Redirect href="/family/setup" />;
   }
-  return <Redirect href="/(tabs)/diner" />;
+  // 真实角色落点：厨师进厨房，食客进点餐。
+  // myRole 未就绪（成员列表还没拉到）时继续停在品牌页，不要默认跳 diner——
+  // 那会让大厨冷启动时先闪一下食客界面。
+  if (myRole === null) {
+    return <BrandSplash />;
+  }
+  return <Redirect href={myRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/diner'} />;
 }
 
 const styles = StyleSheet.create({

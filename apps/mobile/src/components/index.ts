@@ -37,6 +37,7 @@ export { StackScaffold, type StackScaffoldProps } from './StackScaffold';
 export { BlindboxModal, type BlindboxModalProps } from './BlindboxModal';
 export { Toast, ToastHost, type ToastProps } from './Toast';
 export { OfflineBanner, type OfflineBannerProps } from './OfflineBanner';
+export { HandoverBanner } from './HandoverBanner';
 export { FormField, type FormFieldProps } from './FormField';
 export { ConsentRow, type ConsentRowProps } from './ConsentRow';
 export { TabScaffold, type TabScaffoldProps } from './TabScaffold';

@@ -5,13 +5,16 @@
  * 端点函数写代码。只要这里按 @eatzy/shared 的 API_ROUTES 把 Mock 数据回出去，
  * 页面代码在「无后端」和「有后端」两种状态下完全一样，切真接口只改一个环境变量。
  *
- * 约定：这里只负责「按路由返回符合契约的对象」，不做业务状态管理；
- * 真正的交互状态在 store 里，未来由真接口取代本文件。
+ * v1.1 关键改动（单厨师制 + 双向交接）：
+ *  `createMockTransport()` 每次调用都会重建，所以「谁在掌勺」「有没有待处理交接」这类
+ *  会变化的状态必须提到**模块作用域**（`world`），否则 store 重建 transport 后交接就凭空消失，
+ *  单机体验会表现为「申请点了、切个成员就没了」。
  */
 import {
   API_ROUTES,
   type ApiErrorResponse,
   type AuthSessionResponse,
+  type ChefHandoverRequest,
   type Family,
   type FamilyMember,
   type MealOrder,
@@ -21,6 +24,7 @@ import {
 
 import type { MockRequest, MockTransport } from './api-client';
 import {
+  DISH_OWNERS,
   MOCK_FAMILY_ID,
   MOCK_INVITE,
   createMockDishes,
@@ -28,10 +32,10 @@ import {
   createMockFamily,
   createMockMembers,
   createMockOrders,
+  createMockSession,
   createMockShoppingList,
   createMockTokens,
   createMockUser,
-  createMockSession,
 } from './mock-data';
 
 /** 路由里带 :fid / :orderId 这类动态段，用后缀匹配而不是全等 */
@@ -53,6 +57,91 @@ function fail(code: ApiErrorResponse['code'], message: string): never {
   throw Object.assign(new Error(message), { code: error.code, payload: error });
 }
 
+/** 从 `/v1/families/<fid>/...` 里取家庭 id（第 4 段） */
+function familyIdOf(route: string): string {
+  return route.split('/')[3] ?? MOCK_FAMILY_ID;
+}
+
+/** 从 `/v1/families/<fid>/chef-handovers/<hid>/...` 里取交接 id（第 6 段） */
+function handoverIdOf(route: string): string {
+  return route.split('/')[5] ?? '';
+}
+
+/** 未完结订单：交接的硬阻断条件（对齐 shared 的 E2010） */
+function blockingOrders(orders: MealOrder[]): MealOrder[] {
+  return orders.filter(
+    (order) => order.status === 'OPEN' || order.status === 'LOCKED' || order.status === 'APPROVED',
+  );
+}
+
+function nicknameOf(members: FamilyMember[], userId: string): string {
+  return members.find((member) => member.userId === userId)?.nickname ?? '家人';
+}
+
+// ------------------------------------------------------------ 模块级「演示世界」
+
+interface MockWorld {
+  members: FamilyMember[];
+  dishes: ReturnType<typeof createMockDishes>;
+  details: ReturnType<typeof createMockDishDetails>;
+  orders: MealOrder[];
+  shoppingList: ShoppingListResponse;
+  handovers: ChefHandoverRequest[];
+}
+
+let world: MockWorld | null = null;
+
+function getWorld(): MockWorld {
+  if (!world) {
+    world = {
+      members: createMockMembers(),
+      dishes: createMockDishes(),
+      details: createMockDishDetails(),
+      orders: createMockOrders(),
+      shoppingList: createMockShoppingList(),
+      handovers: [],
+    };
+  }
+  return world;
+}
+
+/** 单测 / 演示重置用：清掉模块级状态，下次 getWorld() 重新播种 */
+export function resetMockWorld(): void {
+  world = null;
+}
+
+function activeChefId(w: MockWorld): string | null {
+  return w.members.find((member) => member.role === 'CHEF' && member.status === 'active')?.userId ?? null;
+}
+
+function pendingHandover(w: MockWorld): ChefHandoverRequest | null {
+  return w.handovers.find((item) => item.status === 'PENDING') ?? null;
+}
+
+function stamp(): string {
+  return new Date().toISOString();
+}
+
+/** YYYY-MM-DD：Mock 的 O2 落库需要一个合法的日历日期 */
+function todayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = (now.getMonth() + 1).toString().padStart(2, '0');
+  const d = now.getDate().toString().padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function makeHandoverId(): string {
+  return `aaaaaaaa-aaaa-4aaa-8aaa-${Date.now().toString(16).padStart(12, '0').slice(-12)}`;
+}
+
+/** 交接成功后：原子互换角色（先降后升，对齐后端 §3.1.3 的顺序铁律） */
+function swapChefRole(w: MockWorld, oldChefId: string, newChefId: string): void {
+  w.members = w.members
+    .map((member) => (member.userId === oldChefId ? { ...member, role: 'DINER' as const } : member))
+    .map((member) => (member.userId === newChefId ? { ...member, role: 'CHEF' as const } : member));
+}
+
 export interface MockTransportOptions {
   session?: AuthSessionResponse | null;
 }
@@ -62,17 +151,17 @@ export interface MockTransportOptions {
  * `session` 传入当前登录会话（store 持有），这样 /auth/me 之类的接口能返回真实用户。
  */
 export function createMockTransport(options: MockTransportOptions = {}): MockTransport {
-  const details = createMockDishDetails();
-  const dishes = createMockDishes();
-  const orders = createMockOrders();
-  const members = createMockMembers();
-  const shoppingList = createMockShoppingList();
-
   return async (request: MockRequest): Promise<unknown> => {
     const { method, route, body } = request;
     const payload = (body ?? {}) as Record<string, unknown>;
     const session = options.session ?? null;
     const user: UserProfile = session?.user ?? createMockUser();
+    const w = getWorld();
+    const members = w.members;
+    const dishes = w.dishes;
+    const orders = w.orders;
+    const shoppingList = w.shoppingList;
+
     const families: Family[] = session?.families?.length
       ? session.families.map((summary) => ({
           id: summary.familyId,
@@ -81,6 +170,8 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
           role: summary.role,
           memberCount: summary.memberCount,
           createdAt: summary.joinedAt,
+          currentChefUserId: activeChefId(w),
+          currentChefNickname: activeChefId(w) ? nicknameOf(members, activeChefId(w) ?? '') : null,
         }))
       : [createMockFamily()];
 
@@ -122,7 +213,9 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         createdBy: user.id,
         role: 'CHEF',
         memberCount: 1,
-        createdAt: new Date().toISOString(),
+        currentChefUserId: user.id,
+        currentChefNickname: user.nickname,
+        createdAt: stamp(),
       });
     }
     if (matches(route, API_ROUTES.families.join)) {
@@ -132,7 +225,7 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
       }
       return ok({ family: createMockFamily(), role: 'DINER' as const });
     }
-    if (matches(route, `${API_ROUTES.families.inviteCodes(':fid')}`)) {
+    if (matches(route, API_ROUTES.families.inviteCodes(':fid'))) {
       return ok({
         id: '00000000-0000-4000-8000-0000000000aa',
         familyId: MOCK_FAMILY_ID,
@@ -140,30 +233,166 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         expiresAt: MOCK_INVITE.expiresAt,
         maxUses: MOCK_INVITE.maxUses,
         usedCount: MOCK_INVITE.usedCount,
-        createdAt: new Date().toISOString(),
+        createdAt: stamp(),
       });
     }
     if (matches(route, API_ROUTES.families.members(':fid'))) {
       return ok({ members });
     }
     if (matches(route, API_ROUTES.families.member(':fid', ':userId'))) {
-      const target = members.find((member) => member.userId === payload.userId) ?? members[0];
-      if (!target) {
-        fail('E2001', '找不到这位家人');
-      }
-      const role = payload.role === 'CHEF' || payload.role === 'DINER' ? payload.role : target.role;
-      return ok<FamilyMember>({ ...target, role });
+      // F6 在 v1.1 已废弃：角色只能经交接互换，这里固定抛 E2013 而不是偷偷放行
+      fail('E2013', '大厨身份只能通过「厨师交接」更换');
     }
     if (matches(route, API_ROUTES.families.leave(':fid'))) {
       return ok({ left: true as const, familyDormant: false, transferredOwnerTo: null });
     }
 
+    // ------------------------------------------------------------ 厨师交接 F9-F13
+    // 注意：list 与 create 是同一个 URL（只是方法不同），必须先判方法再判路径，
+    // 否则 POST 创建会被 GET 列表分支截住（原生代码里也靠这个顺序）。
+    if (method === 'GET' && matches(route, API_ROUTES.handovers.list(':fid'))) {
+      const pending = pendingHandover(w);
+      return ok({
+        pending,
+        history: w.handovers.filter((item) => item.status !== 'PENDING'),
+      });
+    }
+    if (method === 'POST' && matches(route, API_ROUTES.handovers.create(':fid'))) {
+      const targetUserId = typeof payload.targetUserId === 'string' ? payload.targetUserId : '';
+      const direction = payload.direction === 'CHEF_INVITE' ? 'CHEF_INVITE' : 'DINER_APPLY';
+      const message = typeof payload.message === 'string' && payload.message.trim().length > 0
+        ? payload.message.trim()
+        : null;
+
+      if (targetUserId === user.id) {
+        fail('E2012', '不能和自己做厨师交接');
+      }
+      if (pendingHandover(w)) {
+        fail('E2007', '已经有待处理的厨师交接，先处理完再发起');
+      }
+      const chefId = activeChefId(w);
+      const oldChefId = direction === 'CHEF_INVITE' ? user.id : chefId;
+      const newChefId = direction === 'CHEF_INVITE' ? targetUserId : user.id;
+      if (!oldChefId || !newChefId || oldChefId === newChefId) {
+        fail('E2009', '你没有权限处理这条交接申请');
+      }
+      if (oldChefId !== chefId) {
+        fail('E2009', '你没有权限处理这条交接申请');
+      }
+      const target = members.find((member) => member.userId === targetUserId);
+      if (!target || target.status !== 'active') {
+        fail('E2014', '对方已不是这个家的成员，交接失效了');
+      }
+      if (blockingOrders(orders).length > 0) {
+        fail('E2010', '家里还有没做完的订单，先完成或取消再交接');
+      }
+
+      const created: ChefHandoverRequest = {
+        id: makeHandoverId(),
+        familyId: familyIdOf(route),
+        direction,
+        status: 'PENDING',
+        initiatorId: user.id,
+        initiatorNickname: user.nickname,
+        targetId: targetUserId,
+        targetNickname: target.nickname,
+        message,
+        respondedBy: null,
+        respondedAt: null,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        createdAt: stamp(),
+      };
+      w.handovers = [created, ...w.handovers];
+      return ok(created);
+    }
+    if (method === 'POST' && matches(route, API_ROUTES.handovers.accept(':fid', ':hid'))) {
+      const request = w.handovers.find((item) => item.id === handoverIdOf(route));
+      if (!request || request.status !== 'PENDING') {
+        fail('E2008', '交接申请不存在或已被处理');
+      }
+      if (request.targetId !== user.id) {
+        fail('E2009', '你没有权限处理这条交接申请');
+      }
+      const chefId = activeChefId(w);
+      if (!chefId) {
+        fail('E2011', '厨师状态刚刚变了，刷新看看最新情况');
+      }
+      if (blockingOrders(orders).length > 0) {
+        fail('E2010', '家里还有没做完的订单，先完成或取消再交接');
+      }
+      const oldChefId = request.direction === 'CHEF_INVITE' ? request.initiatorId : request.targetId;
+      const newChefId = request.direction === 'CHEF_INVITE' ? request.targetId : request.initiatorId;
+      if (oldChefId !== chefId) {
+        fail('E2011', '厨师状态刚刚变了，刷新看看最新情况');
+      }
+
+      swapChefRole(w, oldChefId, newChefId);
+      const accepted: ChefHandoverRequest = {
+        ...request,
+        status: 'ACCEPTED',
+        respondedBy: user.id,
+        respondedAt: stamp(),
+      };
+      w.handovers = w.handovers.map((item) => (item.id === accepted.id ? accepted : item));
+      // 新厨师名下没有的菜不可能还留在订单里，这里把「已取消的购物车」交给客户端处理；
+      // 服务端只保证角色互换的原子性（对齐 §3.1.5 决策 D-6）。
+      return ok({
+        request: accepted,
+        members: w.members,
+        currentChefUserId: newChefId,
+      });
+    }
+    if (method === 'POST' && matches(route, API_ROUTES.handovers.reject(':fid', ':hid'))) {
+      const request = w.handovers.find((item) => item.id === handoverIdOf(route));
+      if (!request || request.status !== 'PENDING') {
+        fail('E2008', '交接申请不存在或已被处理');
+      }
+      if (request.targetId !== user.id) {
+        fail('E2009', '你没有权限处理这条交接申请');
+      }
+      const rejected: ChefHandoverRequest = {
+        ...request,
+        status: 'REJECTED',
+        respondedBy: user.id,
+        respondedAt: stamp(),
+      };
+      w.handovers = w.handovers.map((item) => (item.id === rejected.id ? rejected : item));
+      return ok(rejected);
+    }
+    if (method === 'POST' && matches(route, API_ROUTES.handovers.cancel(':fid', ':hid'))) {
+      const request = w.handovers.find((item) => item.id === handoverIdOf(route));
+      if (!request || request.status !== 'PENDING') {
+        fail('E2008', '交接申请不存在或已被处理');
+      }
+      if (request.initiatorId !== user.id) {
+        fail('E2009', '你没有权限处理这条交接申请');
+      }
+      const cancelled: ChefHandoverRequest = {
+        ...request,
+        status: 'CANCELLED',
+        respondedBy: user.id,
+        respondedAt: stamp(),
+      };
+      w.handovers = w.handovers.map((item) => (item.id === cancelled.id ? cancelled : item));
+      return ok(cancelled);
+    }
+
     // ------------------------------------------------------------ 菜品
-    if (matches(route, API_ROUTES.dishes.list(':fid'))) {
+    if (method === 'GET' && matches(route, API_ROUTES.dishes.list(':fid'))) {
       const category = typeof request.query.category === 'string' ? request.query.category : null;
       const status = typeof request.query.status === 'string' ? request.query.status : null;
       const keyword = typeof request.query.q === 'string' ? request.query.q.trim() : '';
+      const scope = typeof request.query.scope === 'string' ? request.query.scope : 'CHEF_MENU';
+      const chefId = activeChefId(w);
+      const ownerFilter = scope === 'MINE' ? user.id : scope === 'CHEF_MENU' ? chefId : null;
       const filtered = dishes.filter((dish) => {
+        if (scope === 'CHEF_MENU' && !ownerFilter) {
+          // 家庭休眠（无活跃厨师）时 CHEF_MENU 返回空数组，不退化成全量
+          return false;
+        }
+        if (ownerFilter && dish.createdBy !== ownerFilter) {
+          return false;
+        }
         if (category && dish.category !== category) {
           return false;
         }
@@ -175,28 +404,29 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         }
         return true;
       });
-      return ok({ items: filtered, page: 1, pageSize: 20, total: filtered.length });
+      return ok({ items: filtered, page: 1, pageSize: 100, total: filtered.length });
     }
     if (matches(route, API_ROUTES.dishes.detail(':fid', ':dishId'))) {
       const dishId = route.split('/').pop();
-      const detail = details.find((item) => item.id === dishId);
+      const detail = w.details.find((item) => item.id === dishId);
       if (!detail) {
         fail('E3001', '菜品不存在或已被删除');
       }
       return ok(detail);
     }
-    if (matches(route, API_ROUTES.dishes.create(':fid'))) {
+    if (method === 'POST' && matches(route, API_ROUTES.dishes.create(':fid'))) {
       // Mock 下「新建」直接回一份最新菜品详情，页面不需要等待真实落库
-      return ok({ ...details[0], name: typeof payload.name === 'string' ? payload.name : '新菜品' });
+      return ok({ ...w.details[0], name: typeof payload.name === 'string' ? payload.name : '新菜品' });
     }
     if (matches(route, API_ROUTES.dishes.reviews(':fid', ':dishId'))) {
       const dishId = route.split('/').slice(-2)[0];
-      const detail = details.find((item) => item.id === dishId);
+      const detail = w.details.find((item) => item.id === dishId);
       return ok({ reviews: detail?.recentReviews ?? [] });
     }
 
     // ------------------------------------------------------------ 点单
-    if (matches(route, API_ROUTES.orders.list(':fid'))) {
+    // 同菜品：list 与 create 同 URL，必须靠方法区分。
+    if (method === 'GET' && matches(route, API_ROUTES.orders.list(':fid'))) {
       return ok({ orders });
     }
     if (matches(route, API_ROUTES.orders.detail(':fid', ':orderId'))) {
@@ -207,14 +437,128 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
       }
       return ok<MealOrder>(order);
     }
-    if (matches(route, API_ROUTES.orders.create(':fid'))) {
-      const order = orders[0];
-      return ok({
-        orderId: order?.id ?? '00000000-0000-4000-8000-000000000000',
-        status: 'OPEN' as const,
-        appendedToExisting: true,
-        items: order?.items ?? [],
+    if (method === 'POST' && matches(route, API_ROUTES.orders.create(':fid'))) {
+      // O2 的核心校验：所有菜品必须属于当前厨师，否则 E3004（大厨加菜复用同一接口）
+      const chefId = activeChefId(w);
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      for (const raw of items) {
+        const dishId = (raw as { dishId?: string }).dishId;
+        const dish = dishes.find((item) => item.id === dishId);
+        if (!dish) {
+          fail('E3001', '菜品不存在或已被删除');
+        }
+        if (!chefId || dish.createdBy !== chefId) {
+          fail('E3004', '这道菜不在当前大厨的菜单里，刷新后重选');
+        }
+      }
+
+      // 真实地写入 w.orders：否则「有未完结订单就阻断交接」会在 Mock 里失效，
+      // 单机演示会出现「刚点了菜却还能交接」的诡异行为。
+      const mealDate = typeof payload.mealDate === 'string' ? payload.mealDate : todayIso();
+      const mealType = payload.mealType === 'BREAKFAST' || payload.mealType === 'LUNCH' || payload.mealType === 'DINNER'
+        ? payload.mealType
+        : 'DINNER';
+      const existing = w.orders.find(
+        (order) => order.mealDate === mealDate && order.mealType === mealType && order.status !== 'CANCELLED' && order.status !== 'COMPLETED',
+      );
+      if (existing && existing.status !== 'OPEN') {
+        fail('E4003', '这餐已经锁单或开火了，先解锁再追加');
+      }
+
+      const stamp = new Date().toISOString();
+      const newItems = items.map((raw, index) => {
+        const input = raw as { dishId: string; quantity?: number; remark?: string | null };
+        const dish = dishes.find((item) => item.id === input.dishId)!;
+        return {
+          id: `bbbbbbbb-bbbb-4bbb-8bbb-${String(Date.now() + index).padStart(12, '0').slice(-12)}`,
+          orderId: existing?.id ?? `cccccccc-cccc-4ccc-8ccc-${String(Date.now()).padStart(12, '0').slice(-12)}`,
+          familyId: familyIdOf(route),
+          requesterId: user.id,
+          requesterName: user.nickname,
+          dishId: dish.id,
+          dishName: dish.name,
+          quantity: input.quantity ?? 1,
+          remark: typeof input.remark === 'string' ? input.remark : null,
+          status: 'PENDING' as const,
+          rejectReason: null,
+          adjustment: null,
+          decidedBy: null,
+          decidedAt: null,
+          createdAt: stamp,
+          updatedAt: stamp,
+        };
       });
+
+      if (existing) {
+        const updated: MealOrder = {
+          ...existing,
+          items: [...existing.items, ...newItems],
+          version: existing.version + 1,
+          updatedAt: stamp,
+        };
+        w.orders = w.orders.map((order) => (order.id === updated.id ? updated : order));
+        return ok({
+          orderId: updated.id,
+          status: updated.status,
+          appendedToExisting: true,
+          items: updated.items,
+        });
+      }
+
+      const orderId = newItems[0]?.orderId ?? `cccccccc-cccc-4ccc-8ccc-${String(Date.now()).padStart(12, '0').slice(-12)}`;
+      const created: MealOrder = {
+        id: orderId,
+        familyId: familyIdOf(route),
+        mealDate,
+        mealType,
+        status: 'OPEN',
+        note: typeof payload.note === 'string' ? payload.note : null,
+        chefUserId: chefId,
+        chefNickname: chefId ? nicknameOf(members, chefId) : null,
+        lockedBy: null,
+        lockedByName: null,
+        lockedAt: null,
+        approvedAt: null,
+        completedAt: null,
+        cancelledBy: null,
+        cancelledAt: null,
+        cancelReason: null,
+        version: 1,
+        items: newItems,
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      w.orders = [created, ...w.orders];
+      return ok({
+        orderId: created.id,
+        status: created.status,
+        appendedToExisting: false,
+        items: created.items,
+      });
+    }
+    if (matches(route, API_ROUTES.orders.cancel(':fid', ':orderId'))) {
+      const orderId = route.split('/').slice(-2)[0];
+      const order = orders.find((item) => item.id === orderId);
+      if (!order) {
+        fail('E4004', '订单状态已被他人变更，请刷新查看最新状态');
+      }
+      if (order.status !== 'OPEN' && order.status !== 'LOCKED' && order.status !== 'APPROVED') {
+        fail('E4007', '当前状态的订单不能取消');
+      }
+      const reason = typeof payload.reason === 'string' && payload.reason.trim().length > 0
+        ? payload.reason.trim()
+        : null;
+      const cancelled: MealOrder = {
+        ...order,
+        status: 'CANCELLED',
+        cancelledBy: user.id,
+        cancelledAt: stamp(),
+        cancelReason: reason,
+        version: order.version + 1,
+        updatedAt: stamp(),
+      };
+      w.orders = w.orders.map((item) => (item.id === cancelled.id ? cancelled : item));
+      return ok(cancelled);
     }
     if (matches(route, API_ROUTES.orders.itemDecision(':fid', ':orderId', ':itemId'))) {
       const order = orders[0];
@@ -234,7 +578,7 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
       return ok({
         orderId: orders[0]?.id ?? '00000000-0000-4000-8000-000000000000',
         status: 'APPROVED' as const,
-        approvedAt: new Date().toISOString(),
+        approvedAt: stamp(),
         shoppingListSummary: {
           MAIN: shoppingList.groups.find((group) => group.category === 'MAIN')?.items.length ?? 0,
           AUXILIARY:
@@ -274,7 +618,7 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         isManual: true,
         sources: [],
         isBought: false,
-        updatedAt: new Date().toISOString(),
+        updatedAt: stamp(),
       });
     }
     if (matches(route, API_ROUTES.orders.reviews(':fid', ':orderId'))) {
@@ -283,17 +627,22 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
 
     // ------------------------------------------------------------ 设备与系统
     if (matches(route, API_ROUTES.devices.pushToken)) {
-      return ok({ registered: true, updatedAt: new Date().toISOString() });
+      return ok({ registered: true, updatedAt: stamp() });
     }
     if (matches(route, API_ROUTES.system.healthz)) {
       return ok({
         status: 'ok',
         service: 'eatzy-server',
         version: '0.1.0-mock',
-        timestamp: new Date().toISOString(),
+        timestamp: stamp(),
       });
     }
 
     return fail('E1002', `Mock 还没实现这个接口：${method} ${route}`);
   };
+}
+
+/** 供 store 在 Mock 分支里复用「这道菜属于谁」的判断，避免两处各写一份属主表 */
+export function mockDishOwner(dishId: string): string | null {
+  return DISH_OWNERS[dishId]?.userId ?? null;
 }

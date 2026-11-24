@@ -20,7 +20,6 @@ import {
   AuthSessionResponseSchema,
   CreateOrAppendOrderResponseSchema,
   DeleteAccountResponseSchema,
-  DishListResponseSchema,
   FamilyListResponseSchema,
   FamilyMemberSchema,
   FamilyMembersResponseSchema,
@@ -32,10 +31,14 @@ import {
   TokenPairSchema,
   UploadImageResponseSchema,
   type AuthSessionResponse,
+  type ChefHandoverListResponse,
+  type ChefHandoverRequest,
   type DishDetail,
+  type DishScope,
   type DishSummary,
   type Family,
   type FamilyMember,
+  type HandoverDirection,
   type InviteCodeResponse,
   type MealOrder,
   type ShoppingListResponse,
@@ -51,6 +54,7 @@ import {
   dishApi,
   familyApi,
   getApiClientConfig,
+  handoverApi,
   orderApi,
   request,
 } from './api-client';
@@ -204,13 +208,60 @@ export async function createInviteRemote(familyId: string): Promise<InviteCodeRe
   return familyApi.createInviteCode(familyId);
 }
 
+// ------------------------------------------------------------------ 厨师交接 F9-F13
+
+export async function listHandoversRemote(familyId: string): Promise<ChefHandoverListResponse> {
+  return handoverApi.list(familyId);
+}
+
+export async function createHandoverRemote(
+  familyId: string,
+  body: { targetUserId: string; direction: HandoverDirection; message?: string },
+): Promise<ChefHandoverRequest> {
+  return handoverApi.create(familyId, body);
+}
+
+export async function acceptHandoverRemote(
+  familyId: string,
+  handoverId: string,
+): Promise<{ request: ChefHandoverRequest; members: FamilyMember[]; currentChefUserId: string }> {
+  return handoverApi.accept(familyId, handoverId);
+}
+
+export async function rejectHandoverRemote(
+  familyId: string,
+  handoverId: string,
+  reason?: string,
+): Promise<ChefHandoverRequest> {
+  return handoverApi.reject(familyId, handoverId, reason ? { reason } : undefined);
+}
+
+export async function cancelHandoverRemote(
+  familyId: string,
+  handoverId: string,
+): Promise<ChefHandoverRequest> {
+  return handoverApi.cancel(familyId, handoverId);
+}
+
+/** O15 取消未完结订单 */
+export async function cancelOrderRemote(
+  familyId: string,
+  orderId: string,
+  reason?: string,
+): Promise<MealOrder> {
+  return orderApi.cancel(familyId, orderId, reason ? { reason } : undefined);
+}
+
 // ------------------------------------------------------------------ 菜库
 
-export async function listDishesRemote(familyId: string): Promise<DishSummary[]> {
-  // D1 默认 pageSize=20，菜库首页要一次看到全部，这里显式要 100（契约上限）
-  const result = await request(API_ROUTES.dishes.list(familyId), DishListResponseSchema, {
-    query: { pageSize: 100 },
-  });
+export async function listDishesRemote(
+  familyId: string,
+  scope: DishScope = 'ALL',
+): Promise<DishSummary[]> {
+  // D1 默认 pageSize=20，菜库首页要一次看到全部，这里显式要 100（契约上限）。
+  // scope 默认 ALL：一次把全家菜品拉到本地缓存，前端用 selectChefMenu / selectMyDishes
+  // 精准切分——既省请求，也保证点餐页与我的菜库都能秒开（v1.1 单厨师制）。
+  const result = await dishApi.list(familyId, { scope, pageSize: 100 });
   return result.items;
 }
 
@@ -442,21 +493,26 @@ export async function createReviewRemote(
   await requestVoid(API_ROUTES.orders.reviews(familyId, orderId), { method: 'POST', body });
 }
 
-/** 一次性把「家庭 → 菜库 → 订单 → 清单」全量拉回来（登录成功 / 冷启动 / WS 断线重连后校正） */
+/** 一次性把「家庭 → 菜库 → 订单 → 清单 → 交接」全量拉回来（登录成功 / 冷启动 / WS 断线重连后校正） */
 export interface RemoteWorkspace {
   families: Family[];
   members: FamilyMember[];
   dishes: DishSummary[];
   orders: MealOrder[];
   shoppingLists: ShoppingListResponse[];
+  /** 当前 PENDING 交接（无则为 null） */
+  pendingHandover: ChefHandoverRequest | null;
+  handoverHistory: ChefHandoverRequest[];
 }
 
 export async function loadWorkspaceRemote(familyId: string): Promise<RemoteWorkspace> {
-  const [families, members, dishes, orders] = await Promise.all([
+  const [families, members, dishes, orders, handovers] = await Promise.all([
     listFamiliesRemote(),
     listMembersRemote(familyId),
-    listDishesRemote(familyId),
+    listDishesRemote(familyId, 'ALL'),
     listOrdersRemote(familyId),
+    // 交接列表拉不到不该阻断整页（老版本后端没有 F9 时也能正常用菜库与点单）
+    handoverApi.list(familyId).catch(() => null),
   ]);
 
   // 只有已开火的餐次才有采购清单，按需并发拉，失败不阻断整页（清单可稍后重进）
@@ -469,5 +525,13 @@ export async function loadWorkspaceRemote(familyId: string): Promise<RemoteWorks
     )
   ).filter((list): list is ShoppingListResponse => list !== null);
 
-  return { families, members, dishes, orders, shoppingLists };
+  return {
+    families,
+    members,
+    dishes,
+    orders,
+    shoppingLists,
+    pendingHandover: handovers?.pending ?? null,
+    handoverHistory: handovers?.history ?? [],
+  };
 }

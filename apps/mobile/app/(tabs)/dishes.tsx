@@ -1,8 +1,9 @@
 /**
- * P30 菜品库列表（双视角通用，Tab 里只在大厨视角出现）。
+ * P30 个人私房菜库（v1.1：所有成员都能维护**自己的**菜）。
  *
- * 搜索按「菜名 + 配料」双通道模糊匹配：家人常常只记得「有排骨的那道」，
- * 只搜菜名会让人以为菜库没有。筛选（拿手菜/心愿单 + 分类）与搜索可叠加。
+ * 标题按角色：大厨「菜库」/ 食客「我的菜库」；数据源统一为 `selectMyDishes`，
+ * 新建按钮对所有角色可见（去掉旧的「仅大厨可建菜」限制）。
+ * 搜索按「菜名 + 配料」双通道模糊匹配：家人常常只记得「有排骨的那道」。
  */
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
@@ -22,16 +23,16 @@ import {
   TabScaffold,
   TagBadge,
 } from '../../src/components';
-import { selectActiveDishes, useAppStore } from '../../src/store/useAppStore';
+import { selectMyDishes, selectMyRole, useAppStore } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
 type StatusFilter = DishStatus | 'ALL';
 
 export default function DishesScreen() {
   const router = useRouter();
-  const dishes = useAppStore(selectActiveDishes);
+  const dishes = useAppStore(selectMyDishes);
   const dishDetails = useAppStore((state) => state.dishDetails);
-  const activeViewMode = useAppStore((state) => state.activeViewMode);
+  const myRole = useAppStore(selectMyRole);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<DishCategory | 'ALL'>('ALL');
@@ -72,21 +73,19 @@ export default function DishesScreen() {
     });
   }, [categoryFilter, dishes, ingredientIndex, keyword, statusFilter]);
 
-  const isChef = activeViewMode === 'CHEF';
+  const isChef = myRole === 'CHEF';
 
   return (
     <TabScaffold
-      title="菜库"
+      title={isChef ? '菜库' : '我的菜库'}
       subtitle={`${canCookCount} 道拿手菜 · ${wantToTryCount} 道心愿单`}
       headerRight={
-        isChef ? (
-          <Button
-            label="＋ 新建"
-            variant="ghost"
-            size="sm"
-            onPress={() => router.push('/dish/edit')}
-          />
-        ) : null
+        <Button
+          label="＋ 新建"
+          variant="ghost"
+          size="sm"
+          onPress={() => router.push('/dish/edit')}
+        />
       }
     >
       <View style={styles.searchWrap}>
@@ -149,10 +148,14 @@ export default function DishesScreen() {
       {dishes.length === 0 ? (
         <EmptyState
           illustration="empty-menu"
-          title="大厨的菜单还是一张白纸"
-          description="先把第一道拿手菜放进来，家人今晚就能点到它。"
-          actionLabel={isChef ? '去建第一道菜' : undefined}
-          onAction={isChef ? () => router.push('/dish/edit') : undefined}
+          title={isChef ? '你的菜库还是一张白纸' : '你的私房菜库还是空的'}
+          description={
+            isChef
+              ? '先把第一道拿手菜放进来，家人今晚就能点到它。'
+              : '录入你的拿手菜，等你当大厨时家人就能点啦。'
+          }
+          actionLabel="去建第一道菜"
+          onAction={() => router.push('/dish/edit')}
         />
       ) : filtered.length === 0 ? (
         <EmptyState

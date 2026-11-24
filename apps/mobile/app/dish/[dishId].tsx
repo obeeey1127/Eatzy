@@ -1,11 +1,13 @@
 /**
- * P10-1 / P32 菜品详情（食客看菜单、大厨顺手改菜都走这一页）。
+ * P10-1 / P32 菜品详情（食客看菜单、属主改菜都走这一页）。
+ *
+ * v1.1 属主模型：`dish.createdBy === user.id` 才能编辑/删除，
+ * 看家人的菜时只能只读浏览 + 加入购物车（家人也能看复盘，不再只是大厨）。
  *
  * 信息优先级按「此刻要不要做这道菜」排：
  *   大图 → 菜名与关键属性 → 上次踩坑（朱砂淡染框）→ 配料（按主/辅/佐分栏）→ 做法笔记
  *   → 教学外链 → 复盘时间线。
- * 大厨视角右上角多一个「编辑」，底部行动条两种视角都是「加入购物车」——
- * 大厨也要能给自己点菜，没必要因为身份不同就少一个动作。
+ * 底部行动条恒为「加入购物车」：无论谁打开，加购动作都成立。
  */
 import { useEffect, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -63,7 +65,7 @@ export default function DishDetailScreen() {
   const dishId = params.dishId ?? '';
 
   const detail = useAppStore((state) => selectDishDetail(state, dishId));
-  const activeViewMode = useAppStore((state) => state.activeViewMode);
+  const userId = useAppStore((state) => state.user?.id ?? null);
   const addToCart = useAppStore((state) => state.addToCart);
   const loadDishDetail = useAppStore((state) => state.loadDishDetail);
   const showToast = useAppStore((state) => state.showToast);
@@ -83,7 +85,8 @@ export default function DishDetailScreen() {
     };
   }, [dishId, loadDishDetail]);
 
-  const isChef = activeViewMode === 'CHEF';
+  // 属主校验取代旧的 isChef：看家人的菜只能只读，自己的菜才能改
+  const isOwner = detail !== null && detail.createdBy === userId;
 
   if (!detail) {
     return (
@@ -108,7 +111,10 @@ export default function DishDetailScreen() {
 
   const latestReview = detail.recentReviews[0] ?? null;
   const pinnedTip = latestReview?.content ?? detail.myNotes ?? null;
-  const pinnedLabel = latestReview ? '上次踩坑 · 大厨心得' : '大厨笔记';
+  const ownerName = detail.ownerNickname ?? null;
+  const pinnedLabel = latestReview
+    ? `上次踩坑 · ${ownerName ?? '属主'}心得`
+    : `${ownerName ?? '属主'}笔记`;
 
   const grouped = CATEGORY_ORDER.map((category) => ({
     category,
@@ -128,7 +134,7 @@ export default function DishDetailScreen() {
         detail.prepTimeMinutes ? `${detail.prepTimeMinutes} 分钟` : '用时不定'
       } · 做过 ${detail.successCookCount} 次`}
       headerRight={
-        isChef ? (
+        isOwner ? (
           <Button
             label="编辑"
             variant="ghost"
@@ -174,6 +180,7 @@ export default function DishDetailScreen() {
 
       <View style={styles.metaRow}>
         <TagBadge label={DISH_CATEGORY_LABELS[detail.category]} tone="muted" />
+        {ownerName ? <TagBadge label={`${ownerName} 的菜`} tone="ink" /> : null}
         <Text style={[typography.caption, styles.meta]}>
           {detail.prepTimeMinutes ? `预计 ${detail.prepTimeMinutes} 分钟` : '用时不定'}
         </Text>
@@ -214,7 +221,7 @@ export default function DishDetailScreen() {
 
       {detail.myNotes ? (
         <Card padding={space.md} style={styles.section}>
-          <Text style={styles.sectionTitle}>大厨做法笔记</Text>
+          <Text style={styles.sectionTitle}>{ownerName ?? '属主'}做法笔记</Text>
           <Text style={[typography.body, styles.notes]}>{detail.myNotes}</Text>
         </Card>
       ) : null}

@@ -4,7 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { OfflineBanner, ToastHost } from '../src/components';
+import { HandoverBanner, OfflineBanner, ToastHost } from '../src/components';
 import { useAppStore } from '../src/store/useAppStore';
 import { colors } from '../src/theme/tokens';
 
@@ -27,6 +27,8 @@ export default function RootLayout() {
       <View style={styles.root}>
         {/* 断网横幅常驻在最上沿：数据继续用本地缓存，不打断点菜（§7） */}
         <OfflineBanner visible={isOffline} />
+        {/* 交接横幅挂在 Stack 之上：任何页面（含二级页）都能第一时间看到「有人请你接班」 */}
+        <HandoverBanner />
         <Stack
           screenOptions={{
             headerShown: false,

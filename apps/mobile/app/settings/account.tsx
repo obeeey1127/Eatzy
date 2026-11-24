@@ -38,7 +38,6 @@ export default function AccountSettingsScreen() {
   const members = useAppStore(selectActiveMembersStable);
   const logout = useAppStore((state) => state.logout);
   const leaveActiveFamily = useAppStore((state) => state.leaveActiveFamily);
-  const updateMemberRole = useAppStore((state) => state.updateMemberRole);
   const requestAccountDeletion = useAppStore((state) => state.requestAccountDeletion);
   const cancelAccountDeletion = useAppStore((state) => state.cancelAccountDeletion);
   const showToast = useAppStore((state) => state.showToast);
@@ -48,7 +47,6 @@ export default function AccountSettingsScreen() {
   const [acknowledged, setAcknowledged] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [candidateSheet, setCandidateSheet] = useState(false);
-  const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
 
   const myMember = useMemo(
     () => members.find((member) => member.userId === user?.id) ?? null,
@@ -89,7 +87,8 @@ export default function AccountSettingsScreen() {
       router.replace('/(tabs)/profile');
       return;
     }
-    // 最后一位大厨：给出「先升级别人」的可执行出路，而不是只把人挡住
+    // 最后一位大厨：v1.1 不允许直接改角色（F6 已废弃 → E2013），
+    // 唯一的出路是先去成员页发起交接，把大厨交给别人后再退出。
     if (result.message.includes('最后一位大厨') && candidates.length > 0) {
       setCandidateSheet(true);
       return;
@@ -112,24 +111,6 @@ export default function AccountSettingsScreen() {
         },
       ],
     );
-  };
-
-  const promoteThenLeave = async (userId: string) => {
-    setBusyMemberId(userId);
-    const promoted = await updateMemberRole(userId, 'CHEF');
-    if (!promoted.ok) {
-      setBusyMemberId(null);
-      showToast(promoted.message, 'warn');
-      return;
-    }
-    const left = await leaveActiveFamily();
-    setBusyMemberId(null);
-    setCandidateSheet(false);
-    if (left.ok) {
-      router.replace('/(tabs)/profile');
-      return;
-    }
-    showToast(left.message, 'warn');
   };
 
   const submitDeletion = async () => {
@@ -293,9 +274,21 @@ export default function AccountSettingsScreen() {
         onClose={() => setCandidateSheet(false)}
         title="先把大厨交给别人"
         subtitle="家里至少要留一位大厨，否则没人能审批点单"
+        footer={
+          <Button
+            label="去发起厨师交接"
+            size="lg"
+            fullWidth
+            onPress={() => {
+              setCandidateSheet(false);
+              router.push('/family/members');
+            }}
+          />
+        }
       >
         <Text style={[typography.body, styles.sheetBody]}>
-          你是这个家最后一位大厨。选一位家人升为大厨，系统会立刻帮你完成交接并退出家庭。
+          你是这个家最后一位大厨。大厨身份现在只能通过「厨师交接」更换：先到成员页请一位家人接班，
+          等 TA 同意后你就变成食客，这时再回来退出家庭即可。
         </Text>
         {candidates.map((member) => (
           <View key={member.id} style={styles.candidateRow}>
@@ -305,15 +298,6 @@ export default function AccountSettingsScreen() {
                 {member.role === 'CHEF' ? '已是大厨' : '现在是食客'}
               </Text>
             </View>
-            <Button
-              label="升级并退出"
-              size="sm"
-              loading={busyMemberId === member.userId}
-              disabled={member.role === 'CHEF'}
-              onPress={() => {
-                void promoteThenLeave(member.userId);
-              }}
-            />
           </View>
         ))}
         {candidates.length === 0 ? (

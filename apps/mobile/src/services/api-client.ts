@@ -14,6 +14,9 @@ import {
   ERROR_MESSAGES,
   AuthMeResponseSchema,
   AuthSessionResponseSchema,
+  AcceptHandoverResponseSchema,
+  ChefHandoverListResponseSchema,
+  ChefHandoverRequestSchema,
   DishDetailSchema,
   DishListResponseSchema,
   DishReviewsResponseSchema,
@@ -33,6 +36,8 @@ import {
   ShoppingListItemSchema,
   TokenPairSchema,
   type ApiErrorResponse,
+  type ChefHandoverRequest,
+  type DishScope,
   type ErrorCode,
   type InviteCodeResponse,
   type TokenPair,
@@ -386,15 +391,41 @@ export const familyApi = {
     }),
   members: (familyId: string) =>
     api.get(API_ROUTES.families.members(familyId), FamilyMembersResponseSchema),
+  /** F6 在 v1.1 已废弃（后端固定 E2013），保留函数只为旧调用点能编译 */
   updateMemberRole: (familyId: string, userId: string, role: 'CHEF' | 'DINER') =>
     api.patch(API_ROUTES.families.member(familyId, userId), FamilyMemberSchema, { role }),
   leave: (familyId: string) =>
     api.post(API_ROUTES.families.leave(familyId), LeaveFamilyResponseSchema),
 };
 
+/** F9~F13 厨师交接（v1.1 单厨师制唯一的换角色路径） */
+export const handoverApi = {
+  list: (familyId: string, query?: { status?: string; limit?: number }) =>
+    api.get(API_ROUTES.handovers.list(familyId), ChefHandoverListResponseSchema, { query }),
+  create: (
+    familyId: string,
+    body: { targetUserId: string; direction: 'CHEF_INVITE' | 'DINER_APPLY'; message?: string },
+  ) => api.post<ChefHandoverRequest>(API_ROUTES.handovers.create(familyId), ChefHandoverRequestSchema, body),
+  accept: (familyId: string, handoverId: string) =>
+    api.post(API_ROUTES.handovers.accept(familyId, handoverId), AcceptHandoverResponseSchema),
+  reject: (familyId: string, handoverId: string, body?: { reason?: string }) =>
+    api.post<ChefHandoverRequest>(
+      API_ROUTES.handovers.reject(familyId, handoverId),
+      ChefHandoverRequestSchema,
+      body ?? {},
+    ),
+  cancel: (familyId: string, handoverId: string) =>
+    api.post<ChefHandoverRequest>(
+      API_ROUTES.handovers.cancel(familyId, handoverId),
+      ChefHandoverRequestSchema,
+    ),
+};
+
 export const dishApi = {
-  list: (familyId: string, query?: { category?: string; status?: string; q?: string }) =>
-    api.get(API_ROUTES.dishes.list(familyId), DishListResponseSchema, { query }),
+  list: (
+    familyId: string,
+    query?: { scope?: DishScope; category?: string; status?: string; q?: string; pageSize?: number },
+  ) => api.get(API_ROUTES.dishes.list(familyId), DishListResponseSchema, { query }),
   create: (familyId: string, body: unknown) =>
     api.post(API_ROUTES.dishes.create(familyId), DishDetailSchema, body),
   detail: (familyId: string, dishId: string) =>
@@ -443,6 +474,9 @@ export const orderApi = {
       method: 'POST',
       body,
     }),
+  /** O15 取消未完结订单（OPEN / LOCKED / APPROVED） */
+  cancel: (familyId: string, orderId: string, body?: { reason?: string }) =>
+    api.post(API_ROUTES.orders.cancel(familyId, orderId), MealOrderSchema, body ?? {}),
 };
 
 export const systemApi = {

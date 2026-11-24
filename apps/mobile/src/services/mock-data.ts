@@ -43,6 +43,19 @@ const CHEF_ID = '77777777-7777-4777-8777-000000000001';
 const DINER_WIFE_ID = '77777777-7777-4777-8777-000000000002';
 const DINER_KID_ID = '77777777-7777-4777-8777-000000000003';
 
+/** 三位演示成员的 userId：Mock 单机体验靠它切换登录身份（v1.1 WP-M3） */
+export const MOCK_MEMBER_IDS = {
+  chef: CHEF_ID,
+  wife: DINER_WIFE_ID,
+  kid: DINER_KID_ID,
+} as const;
+
+const DEMO_EMAIL: Record<string, string> = {
+  [CHEF_ID]: MOCK_DEMO_ACCOUNT.email,
+  [DINER_WIFE_ID]: 'demo+lihui@eatzy.app',
+  [DINER_KID_ID]: 'demo+wangxiaobao@eatzy.app',
+};
+
 const MEMBER_CHEF_ID = '66666666-6666-4666-8666-000000000001';
 const MEMBER_WIFE_ID = '66666666-6666-4666-8666-000000000002';
 const MEMBER_KID_ID = '66666666-6666-4666-8666-000000000003';
@@ -126,6 +139,25 @@ export function createMockTokens(): TokenPair {
   };
 }
 
+/**
+ * 按成员 userId 造一份 UserProfile：Mock 模式「切换家庭成员身份」时用它改写登录态。
+ * 不切换 userId 就没法让 selectMyRole / selectMyDishes 跟着变，页面也就无法做到零特判。
+ */
+export function createMockMemberProfile(userId: string): UserProfile {
+  const members = createMockMembers();
+  const member = members.find((item) => item.userId === userId) ?? members[0];
+  if (!member) {
+    return createMockUser();
+  }
+  return {
+    ...createMockUser(),
+    id: member.userId,
+    email: DEMO_EMAIL[member.userId] ?? MOCK_DEMO_ACCOUNT.email,
+    nickname: member.nickname,
+    avatarUrl: member.avatarUrl,
+  };
+}
+
 export function createMockMembers(): FamilyMember[] {
   return [
     {
@@ -171,6 +203,8 @@ export function createMockFamily(): Family {
     createdBy: CHEF_ID,
     role: 'CHEF',
     memberCount: 3,
+    currentChefUserId: CHEF_ID,
+    currentChefNickname: '王建国',
     createdAt: iso(1, 9),
   };
 }
@@ -256,6 +290,25 @@ const DISH_IDS = {
 
 export const DISH_ID_MAP = DISH_IDS;
 
+/**
+ * 菜品属主表（v1.1 单厨师制 · 个人私房菜库）：每道菜只属于一位成员。
+ * 初始唯一大厨王建国名下 3 道；李慧与王小宝各有自己的拿手菜，
+ * 交接之后 selectChefMenu 会自动换源，点餐页菜品随之变化。
+ */
+export const DISH_OWNERS: Record<
+  string,
+  { userId: string; nickname: string }
+> = {
+  [DISH_IDS.ribs]: { userId: CHEF_ID, nickname: '王建国' },
+  [DISH_IDS.bass]: { userId: CHEF_ID, nickname: '王建国' },
+  [DISH_IDS.cola]: { userId: CHEF_ID, nickname: '王建国' },
+  [DISH_IDS.tomatoEgg]: { userId: DINER_WIFE_ID, nickname: '李慧' },
+  [DISH_IDS.tomatoSoup]: { userId: DINER_WIFE_ID, nickname: '李慧' },
+  [DISH_IDS.broccoli]: { userId: DINER_WIFE_ID, nickname: '李慧' },
+  [DISH_IDS.beans]: { userId: DINER_KID_ID, nickname: '王小宝' },
+  [DISH_IDS.sweetSour]: { userId: DINER_KID_ID, nickname: '王小宝' },
+};
+
 const REVIEW_RIBS: CookingReviewItem = {
   id: '99999999-9999-4999-8999-000000000001',
   dishId: DISH_IDS.ribs,
@@ -278,7 +331,7 @@ const REVIEW_TOMATO: CookingReviewItem = {
 
 export function createMockDishDetails(): DishDetail[] {
   ingredientSeq = 0;
-  return [
+  const list: DishDetail[] = [
     {
       id: DISH_IDS.ribs,
       familyId: MOCK_FAMILY_ID,
@@ -482,6 +535,13 @@ export function createMockDishDetails(): DishDetail[] {
       recentReviews: [],
     },
   ];
+  // 属主在 DISH_OWNERS 里集中定义：改归属只改一张表，不用翻 8 个菜品对象
+  return list.map((detail) => {
+    const owner = DISH_OWNERS[detail.id];
+    return owner
+      ? { ...detail, createdBy: owner.userId, ownerNickname: owner.nickname }
+      : detail;
+  });
 }
 
 function toDishSummary(detail: DishDetail): DishSummary {
@@ -560,6 +620,9 @@ export function createMockOrders(): MealOrder[] {
     }),
   ];
 
+  // 初始预置订单里的每一道菜都必须属于初始大厨王建国（v1.1 单厨师制）：
+  // 后端 O2 会强校验 dish.createdBy === activeChef，Mock 数据也不能有例外，
+  // 否则「交接拦截」与「点餐页只显示当前厨师菜单」两条规则自相矛盾。
   const approvedItems: OrderItem[] = [
     orderItem({
       id: '44444444-4444-4444-8444-000000000011',
@@ -594,10 +657,10 @@ export function createMockOrders(): MealOrder[] {
       orderId: ORDER_APPROVED_ID,
       requesterId: DINER_WIFE_ID,
       requesterName: '李慧',
-      dishId: DISH_IDS.tomatoEgg,
-      dishName: '番茄炒蛋',
+      dishId: DISH_IDS.bass,
+      dishName: '清蒸鲈鱼',
       quantity: 1,
-      remark: '不要香菜',
+      remark: '鱼买大一点的',
       status: 'CONFIRMED',
       createdAt: iso(21, 9, 16),
       decidedBy: CHEF_ID,
@@ -608,8 +671,8 @@ export function createMockOrders(): MealOrder[] {
       orderId: ORDER_APPROVED_ID,
       requesterId: DINER_KID_ID,
       requesterName: '王小宝',
-      dishId: DISH_IDS.tomatoSoup,
-      dishName: '番茄蛋花汤',
+      dishId: DISH_IDS.cola,
+      dishName: '可乐鸡翅',
       quantity: 1,
       remark: null,
       status: 'CONFIRMED',
@@ -622,10 +685,10 @@ export function createMockOrders(): MealOrder[] {
       orderId: ORDER_APPROVED_ID,
       requesterId: DINER_WIFE_ID,
       requesterName: '李慧',
-      dishId: DISH_IDS.beans,
-      dishName: '干煸四季豆',
+      dishId: DISH_IDS.cola,
+      dishName: '可乐鸡翅',
       quantity: 1,
-      remark: '少放辣椒',
+      remark: '收汁多一点',
       status: 'CONFIRMED',
       createdAt: iso(21, 9, 19),
       decidedBy: CHEF_ID,
@@ -634,10 +697,10 @@ export function createMockOrders(): MealOrder[] {
     orderItem({
       id: '44444444-4444-4444-8444-000000000016',
       orderId: ORDER_APPROVED_ID,
-      requesterId: DINER_WIFE_ID,
-      requesterName: '李慧',
-      dishId: DISH_IDS.broccoli,
-      dishName: '蒜蓉西兰花',
+      requesterId: DINER_KID_ID,
+      requesterName: '王小宝',
+      dishId: DISH_IDS.ribs,
+      dishName: '红烧排骨',
       quantity: 1,
       remark: null,
       status: 'CONFIRMED',
@@ -655,11 +718,16 @@ export function createMockOrders(): MealOrder[] {
       mealType: 'DINNER',
       status: 'OPEN',
       note: '我 7 点到家，早点开火',
+      chefUserId: CHEF_ID,
+      chefNickname: '王建国',
       lockedBy: null,
       lockedByName: null,
       lockedAt: null,
       approvedAt: null,
       completedAt: null,
+      cancelledBy: null,
+      cancelledAt: null,
+      cancelReason: null,
       version: 2,
       items: openItems,
       createdAt: iso(23, 17, 20),
@@ -672,11 +740,16 @@ export function createMockOrders(): MealOrder[] {
       mealType: 'LUNCH',
       status: 'APPROVED',
       note: '中午简单吃，鲈鱼是给小宝补的',
+      chefUserId: CHEF_ID,
+      chefNickname: '王建国',
       lockedBy: CHEF_ID,
       lockedByName: '王建国',
       lockedAt: iso(21, 9, 32),
       approvedAt: iso(21, 9, 35),
       completedAt: null,
+      cancelledBy: null,
+      cancelledAt: null,
+      cancelReason: null,
       version: 5,
       items: approvedItems,
       createdAt: iso(21, 9, 12),

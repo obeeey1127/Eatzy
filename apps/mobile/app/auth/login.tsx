@@ -22,7 +22,7 @@ import { Button, ConsentRow, EatzyIllustration, FormField } from '../../src/comp
 import { BRAND } from '../../src/content/onboarding';
 import { isMockMode } from '../../src/services/api-client';
 import { MOCK_DEMO_ACCOUNT } from '../../src/services/mock-data';
-import { useAppStore } from '../../src/store/useAppStore';
+import { selectMyRole, useAppStore } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
 export default function LoginScreen() {
@@ -53,7 +53,18 @@ export default function LoginScreen() {
   }, []);
 
   function goNext(hasFamily: boolean) {
-    router.replace(hasFamily ? '/(tabs)/diner' : '/family/setup');
+    if (!hasFamily) {
+      router.replace('/family/setup');
+      return;
+    }
+    // 落点按真实角色：厨师进厨房，食客进点餐（myRole 还没就绪时先不跳，
+    // 交给 index.tsx 的闸门统一判定，避免出现「先跳 diner 再被重定向」的闪动）。
+    const myRole = selectMyRole(useAppStore.getState());
+    if (myRole === null) {
+      router.replace('/');
+      return;
+    }
+    router.replace(myRole === 'CHEF' ? '/(tabs)/kitchen' : '/(tabs)/diner');
   }
 
   function validate(): boolean {

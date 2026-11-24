@@ -20,6 +20,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { FamilyHeaderCapsule, type FamilyCapsuleFamily } from './FamilyHeaderCapsule';
 import {
   selectActiveMembersStable,
+  selectMyRole,
   selectPendingApprovalCount,
   useAppStore,
 } from '../store/useAppStore';
@@ -51,18 +52,12 @@ export function TabScaffold({
   const families = useAppStore((state) => state.families);
   const members = useAppStore(selectActiveMembersStable);
   const userId = useAppStore((state) => state.user?.id ?? null);
-  const activeViewMode = useAppStore((state) => state.activeViewMode);
+  const myRole = useAppStore(selectMyRole);
   const switchFamily = useAppStore((state) => state.switchFamily);
-  const toggleViewMode = useAppStore((state) => state.toggleViewMode);
   const showToast = useAppStore((state) => state.showToast);
   const pendingApprovals = useAppStore(selectPendingApprovalCount);
 
   const activeFamily = families.find((family) => family.id === activeFamilyId) ?? null;
-
-  const myRole = useMemo(() => {
-    const me = members.find((member) => member.userId === userId);
-    return me?.role ?? null;
-  }, [members, userId]);
 
   const capsuleFamilies: FamilyCapsuleFamily[] = useMemo(
     () =>
@@ -83,11 +78,9 @@ export function TabScaffold({
         activeFamilyId={activeFamilyId}
         members={members}
         currentUserId={userId ?? ''}
-        role={activeViewMode}
-        canSwitchRole={myRole === 'CHEF'}
+        role={myRole ?? 'DINER'}
         unreadCount={pendingApprovals}
         onSelectFamily={switchFamily}
-        onToggleRole={toggleViewMode}
         onPressNotifications={() => {
           showToast(
             pendingApprovals > 0
