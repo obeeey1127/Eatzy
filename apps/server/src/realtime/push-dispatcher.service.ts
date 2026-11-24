@@ -6,6 +6,7 @@ export type PushEvent =
   | 'order.approved'
   | 'order.item.decided'
   | 'order.cancelled'
+  | 'order.wish.replied'
   | 'chef.handover.changed';
 
 export interface PushMessage {

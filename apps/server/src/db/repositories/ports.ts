@@ -10,6 +10,7 @@ import type {
   MemberRole,
   MemberStatus,
   OrderStatus,
+  OrderWish,
   PushProvider,
   UnitGroup,
   UserStatus,
@@ -187,6 +188,14 @@ export interface MealOrderRecord {
   mealType: MealType;
   status: OrderStatus;
   note: string | null;
+  /** 用餐元数据（v1.2）：就餐人数，NULL 表示未填写。 */
+  dinersCount: number | null;
+  /** 期望开饭时间 HH:mm。 */
+  expectedServeTime: string | null;
+  /** 口味/忌口标签（去重保序）。 */
+  tasteTags: string[];
+  /** 临时心愿菜列表。 */
+  wishRequests: OrderWish[];
   /** 本单归属厨师快照（历史单可能为 NULL，视为未知，放行归属校验）。 */
   chefUserId: string | null;
   lockedBy: string | null;
@@ -591,6 +600,11 @@ export interface MealOrderRepository {
     mealDate: string;
     mealType: MealType;
     note: string | null;
+    /** 用餐元数据（v1.2）；缺省视为未填写。 */
+    dinersCount?: number | null;
+    expectedServeTime?: string | null;
+    tasteTags?: string[];
+    wishRequests?: OrderWish[];
     /** 本单归属厨师快照（O2 写入当前活跃厨师）。 */
     chefUserId?: string | null;
   }): Promise<MealOrderRecord>;
@@ -599,6 +613,23 @@ export interface MealOrderRepository {
     orderId: string,
     note: string | null,
   ): Promise<void>;
+  /**
+   * 原子更新用餐元数据与心愿菜（v1.2）。
+   *
+   * 仅更新传入的字段；`updatedAt` 恒刷新。追加拼单时由服务层算好合并后的
+   * 最终值再一次性写入，避免多次 UPDATE 之间的中间态被并发读看到。
+   */
+  updateMetadataAndWishes(
+    familyId: string,
+    orderId: string,
+    patch: {
+      note?: string | null;
+      dinersCount?: number | null;
+      expectedServeTime?: string | null;
+      tasteTags?: string[];
+      wishRequests?: OrderWish[];
+    },
+  ): Promise<MealOrderRecord | null>;
   /** status IN ('OPEN','LOCKED','APPROVED') 的订单数量（交接阻断判定）。 */
   countUnfinished(familyId: string): Promise<number>;
   /**

@@ -911,6 +911,10 @@ export function createInMemoryRepositories(
         mealType: input.mealType,
         status: 'OPEN',
         note: input.note,
+        dinersCount: input.dinersCount ?? null,
+        expectedServeTime: input.expectedServeTime ?? null,
+        tasteTags: clone(input.tasteTags ?? []),
+        wishRequests: clone(input.wishRequests ?? []),
         chefUserId: input.chefUserId ?? null,
         lockedBy: null,
         lockedAt: null,
@@ -944,6 +948,27 @@ export function createInMemoryRepositories(
       if (!row) return;
       row.note = note;
       row.updatedAt = now();
+    },
+    async updateMetadataAndWishes(familyId, orderId, patch) {
+      const row = state.mealOrders.find(
+        (o) => o.familyId === familyId && o.id === orderId,
+      );
+      if (!row) return null;
+      if (patch.note !== undefined) row.note = patch.note;
+      if (patch.dinersCount !== undefined) {
+        row.dinersCount = patch.dinersCount;
+      }
+      if (patch.expectedServeTime !== undefined) {
+        row.expectedServeTime = patch.expectedServeTime;
+      }
+      if (patch.tasteTags !== undefined) {
+        row.tasteTags = clone(patch.tasteTags);
+      }
+      if (patch.wishRequests !== undefined) {
+        row.wishRequests = clone(patch.wishRequests);
+      }
+      row.updatedAt = now();
+      return clone(row);
     },
     async countUnfinished(familyId) {
       return state.mealOrders.filter(

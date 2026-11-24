@@ -102,4 +102,7 @@ export class RealtimeService implements RealtimeBroadcaster {
   orderCancelled(familyId: string, payload: Record<string, unknown>): void {
     this.emitToFamily(familyId, WS_EVENTS.ORDER_CANCELLED, payload);
   }
+  orderWishReplied(familyId: string, payload: Record<string, unknown>): void {
+    this.emitToFamily(familyId, WS_EVENTS.ORDER_WISH_REPLIED, payload);
+  }
 }

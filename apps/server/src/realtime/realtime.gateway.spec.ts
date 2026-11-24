@@ -288,3 +288,103 @@ describe('RealtimeService — v1.1 新事件', () => {
     );
   });
 });
+
+describe('RealtimeService — v1.2 order.wish.replied', () => {
+  it('emits order.wish.replied to the family room with the reply payload', () => {
+    const svc = new RealtimeService();
+    const emitted: { room: string; event: string; payload: Record<string, unknown> }[] = [];
+    svc.attachServer({
+      to(room: string) {
+        return {
+          emit(event: string, payload: unknown) {
+            emitted.push({ room, event, payload: payload as Record<string, unknown> });
+          },
+        };
+      },
+    });
+
+    svc.orderWishReplied('fam-3', {
+      orderId: 'o1',
+      wishId: 'w1',
+      dishName: '可乐鸡翅',
+      status: 'ACCEPTED',
+      byChefName: '大厨',
+      replyNote: '明天做',
+    });
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]).toMatchObject({
+      room: 'family:fam-3',
+      event: WS_EVENTS.ORDER_WISH_REPLIED,
+      payload: {
+        familyId: 'fam-3',
+        orderId: 'o1',
+        wishId: 'w1',
+        dishName: '可乐鸡翅',
+        status: 'ACCEPTED',
+        byChefName: '大厨',
+        replyNote: '明天做',
+      },
+    });
+  });
+
+  it('broadcasts order.wish.replied when the chef replies through O16', async () => {
+    const { h, chef, family } = await seed();
+    const diner = await h.auth.register({
+      email: 'wish-diner@example.com', password: 'correct horse battery', nickname: '食客',
+    });
+    await h.repos.familyMembers.addOrReactivate({
+      familyId: family.id, userId: diner.user.id, role: 'DINER',
+    });
+    const dish = await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨',
+      body: {
+        name: '红烧排骨', category: 'MEAT', status: 'CAN_COOK',
+        externalLinks: [], ingredients: [],
+      },
+    });
+
+    const realtime = new RealtimeService();
+    const emitted: { room: string; event: string; payload: unknown }[] = [];
+    realtime.attachServer({
+      to(room: string) {
+        return { emit(event: string, payload: unknown) { emitted.push({ room, event, payload }); } };
+      },
+    });
+    const { OrdersService } = await import('../orders/orders.service');
+    const { PushDispatcherService } = await import('./push-dispatcher.service');
+    const orders = new OrdersService(
+      h.repos, h.clock, h.merge, realtime,
+      new PushDispatcherService({ dispatch() {} }),
+    );
+
+    const created = await orders.createOrAppend({
+      familyId: family.id, userId: diner.user.id, userName: '食客',
+      body: {
+        mealDate: '2026-11-24', mealType: 'DINNER',
+        items: [{ dishId: dish.id, quantity: 1 }],
+        wishes: [{ dishName: '可乐鸡翅' }],
+      },
+    });
+    const wishId = created.wishRequests![0]!.id;
+
+    await orders.replyWish({
+      familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+      orderId: created.orderId, wishId,
+      body: { status: 'ACCEPTED', replyNote: '安排' },
+    });
+
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        room: `family:${family.id}`,
+        event: WS_EVENTS.ORDER_WISH_REPLIED,
+        payload: expect.objectContaining({
+          orderId: created.orderId,
+          wishId,
+          status: 'ACCEPTED',
+          byChefName: '大厨',
+        }),
+      }),
+    );
+  });
+});

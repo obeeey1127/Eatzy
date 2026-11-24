@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import {
   ERROR_CODES,
   type AddManualShoppingItemRequest,
@@ -12,6 +13,9 @@ import {
   type OrderItemDecisionRequest,
   type OrderListResponse,
   type OrderQuery,
+  type OrderWish,
+  type OrderWishInput,
+  type ReplyOrderWishRequest,
   type ShoppingListGroup,
   type ShoppingListItem,
   type ShoppingListResponse,
@@ -37,6 +41,63 @@ import { RealtimeService } from '../realtime/realtime.service';
 import { PushDispatcherService } from '../realtime/push-dispatcher.service';
 
 const CATEGORY_ORDER = ['MAIN', 'AUXILIARY', 'SEASONING'] as const;
+
+/** 单次提交的口味标签上限（与 shared `CreateOrAppendOrderRequestSchema` 一致）。 */
+const TASTE_TAGS_LIMIT = 8;
+/** 拼单合并后的口味标签总上限（避免单餐无限膨胀）。 */
+const TASTE_TAGS_MERGED_LIMIT = 12;
+/** 单餐心愿菜总量上限。 */
+const WISH_LIMIT_PER_ORDER = 20;
+
+/** 口味标签：去空、去重（保序）、截断到上限。 */
+function normalizeTasteTags(
+  tags: string[] | undefined,
+  limit: number,
+): string[] {
+  if (!tags || tags.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of tags) {
+    const tag = raw.trim();
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    out.push(tag);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/** 拼单合并：原单在前、本次在后，去重保序，总上限 `limit`。 */
+function mergeTasteTags(
+  existing: string[],
+  incoming: string[],
+  limit: number,
+): string[] {
+  return normalizeTasteTags([...existing, ...incoming], limit);
+}
+
+/** 把 O2 的心愿菜输入构造为带 id / 请求人 / 状态的完整记录。 */
+function buildWishes(input: {
+  wishes: OrderWishInput[] | undefined;
+  userId: string;
+  userName: string;
+  now: Date;
+}): OrderWish[] {
+  if (!input.wishes || input.wishes.length === 0) return [];
+  const createdAt = input.now.toISOString();
+  return input.wishes.map((wish) => ({
+    id: randomUUID(),
+    requesterId: input.userId,
+    requesterName: input.userName,
+    dishName: wish.dishName,
+    remark: wish.remark ?? null,
+    status: 'PENDING',
+    replyNote: null,
+    repliedBy: null,
+    repliedAt: null,
+    createdAt,
+  }));
+}
 
 /**
  * 点单双状态机 + 并发拼单 + 采购清单 + 复盘（O1-O14）。
@@ -76,6 +137,7 @@ export class OrdersService {
     body: CreateOrAppendOrderRequest;
   }): Promise<CreateOrAppendOrderResponse> {
     const { familyId, userId, body } = input;
+    const now = this.clock.now();
 
     // 事务外先取当前厨师做友好校验（不是安全边界，事务内会重做）。
     const chefSnapshot = await this.repos.familyMembers.findActiveChef(
@@ -87,6 +149,7 @@ export class OrdersService {
     const snapshotChefId = chefSnapshot.membership.userId;
 
     // 校验每个菜品属于本家庭、未删除，且归属当前厨师；快照菜名。
+    // 仅提交心愿菜（items: []）时跳过菜品校验，但仍会在事务内锁定厨师。
     const dishSnapshots = await Promise.all(
       body.items.map(async (item) => {
         const dish = await this.repos.dishes.findByIdInFamily(
@@ -114,6 +177,14 @@ export class OrdersService {
       }),
     );
 
+    const tasteTags = normalizeTasteTags(body.tasteTags, TASTE_TAGS_LIMIT);
+    const newWishes = buildWishes({
+      wishes: body.wishes,
+      userId,
+      userName: input.userName,
+      now,
+    });
+
     // 先尝试「查到活跃单 → 追加」，再尝试「新建」。两者各自在独立事务内执行：
     // Postgres 中唯一键冲突会让当前事务进入 aborted 状态（25P02），因此在
     // 同一事务内 catch 23505 后再查询是无效的——必须回滚后开新事务重试。
@@ -130,6 +201,8 @@ export class OrdersService {
         userName: input.userName,
         body,
         dishSnapshots,
+        newWishes,
+        tasteTags,
         order: existing,
       });
     }
@@ -137,6 +210,7 @@ export class OrdersService {
     let result: {
       order: MealOrderRecord;
       items: OrderItemRecord[];
+      newWishCount: number;
       appended: boolean;
     };
     try {
@@ -149,17 +223,30 @@ export class OrdersService {
           mealDate: body.mealDate,
           mealType: body.mealType,
           note: body.note ?? null,
+          dinersCount: body.dinersCount ?? null,
+          expectedServeTime: body.expectedServeTime ?? null,
+          tasteTags,
+          wishRequests: newWishes,
           chefUserId: chef,
         });
-        const items = await tx.orderItems.createMany(
-          dishSnapshots.map((d) => ({
-            orderId: order.id,
-            familyId,
-            requesterId: userId,
-            ...d,
-          })),
-        );
-        return { order, items, appended: false };
+        // 仅心愿菜时 body.items 为空，不写入明细行。
+        const items =
+          dishSnapshots.length === 0
+            ? []
+            : await tx.orderItems.createMany(
+                dishSnapshots.map((d) => ({
+                  orderId: order.id,
+                  familyId,
+                  requesterId: userId,
+                  ...d,
+                })),
+              );
+        return {
+          order,
+          items,
+          newWishCount: newWishes.length,
+          appended: false,
+        };
       });
     } catch (err) {
       if (!isUniqueSlotConflict(err)) throw err;
@@ -176,11 +263,21 @@ export class OrdersService {
         userName: input.userName,
         body,
         dishSnapshots,
+        newWishes,
+        tasteTags,
         order: raced,
       });
     }
 
-    return this.finishSubmission(input.userName, familyId, result);
+    return this.finishSubmission(
+      input.userName,
+      familyId,
+      result.order.id,
+      result.order,
+      result.items,
+      result.newWishCount,
+      result.appended,
+    );
   }
 
   /** 追加到既有 OPEN 订单（LOCKED/APPROVED/COMPLETED 拒绝）。 */
@@ -195,9 +292,11 @@ export class OrdersService {
       quantity: number;
       remark: string | null;
     }[];
+    newWishes: OrderWish[];
+    tasteTags: string[];
     order: MealOrderRecord;
   }): Promise<CreateOrAppendOrderResponse> {
-    const { familyId, userId, body, dishSnapshots } = input;
+    const { familyId, userId, body, dishSnapshots, newWishes } = input;
     if (input.order.status === 'COMPLETED') {
       throw new AppException(ERROR_CODES.ORDER_SLOT_CLOSED);
     }
@@ -207,6 +306,9 @@ export class OrdersService {
         status: input.order.status,
       });
     }
+
+    // 心愿菜单餐上限校验（在事务外先给友好提示，事务内再兜底一次）。
+    this.assertWishCapacity(input.order.wishRequests, newWishes);
 
     const result = await this.repos.transaction(async (tx) => {
       // 事务内锁当前厨师 + 重做归属校验
@@ -220,21 +322,81 @@ export class OrdersService {
           { orderId: input.order.id },
         );
       }
-      // 原单无备注而本次带备注 → 更新
-      if (body.note && !input.order.note) {
-        await tx.mealOrders.updateNote(familyId, input.order.id, body.note);
-      }
-      const items = await tx.orderItems.createMany(
-        dishSnapshots.map((d) => ({
-          orderId: input.order.id,
-          familyId,
-          requesterId: userId,
-          ...d,
-        })),
+
+      // 重新读取订单最新快照：事务外拿到的 order 可能已被并发追加，
+      // 忌口标签/心愿菜必须基于最新值做并集与追加。
+      const fresh =
+        (await tx.mealOrders.findByIdInFamily(familyId, input.order.id)) ??
+        input.order;
+      this.assertWishCapacity(fresh.wishRequests, newWishes);
+
+      const mergedTasteTags = mergeTasteTags(
+        fresh.tasteTags,
+        input.tasteTags,
+        TASTE_TAGS_MERGED_LIMIT,
       );
-      return { order: input.order, items, appended: true };
+      const mergedWishes = [...fresh.wishRequests, ...newWishes];
+
+      // 原单无备注而本次带备注 → 更新；元数据按「本次是否显式提供」覆盖/并集。
+      const note = body.note && !fresh.note ? body.note : undefined;
+      const updated = await tx.mealOrders.updateMetadataAndWishes(
+        familyId,
+        fresh.id,
+        {
+          ...(note !== undefined ? { note } : {}),
+          ...(body.dinersCount !== undefined
+            ? { dinersCount: body.dinersCount }
+            : {}),
+          ...(body.expectedServeTime !== undefined
+            ? { expectedServeTime: body.expectedServeTime }
+            : {}),
+          ...(input.tasteTags.length > 0
+            ? { tasteTags: mergedTasteTags }
+            : {}),
+          ...(newWishes.length > 0 ? { wishRequests: mergedWishes } : {}),
+        },
+      );
+
+      const items =
+        dishSnapshots.length === 0
+          ? []
+          : await tx.orderItems.createMany(
+              dishSnapshots.map((d) => ({
+                orderId: fresh.id,
+                familyId,
+                requesterId: userId,
+                ...d,
+              })),
+            );
+      return {
+        order: updated ?? fresh,
+        items,
+        newWishCount: newWishes.length,
+        appended: true,
+      };
     });
-    return this.finishSubmission(input.userName, familyId, result);
+    return this.finishSubmission(
+      input.userName,
+      familyId,
+      result.order.id,
+      result.order,
+      result.items,
+      result.newWishCount,
+      result.appended,
+    );
+  }
+
+  /** 单餐心愿菜总量上限（含既有 + 本次新增）。 */
+  private assertWishCapacity(existing: OrderWish[], incoming: OrderWish[]): void {
+    if (incoming.length === 0) return;
+    const total = existing.length + incoming.length;
+    if (total > WISH_LIMIT_PER_ORDER) {
+      throw new AppException(
+        ERROR_CODES.VALIDATION_FAILED,
+        `这一餐的心愿菜太多了（最多 ${WISH_LIMIT_PER_ORDER} 条），先等大厨回复几条吧`,
+        { field: 'wishes', limit: WISH_LIMIT_PER_ORDER },
+      );
+    }
   }
 
   /** 事务内锁定当前活跃厨师；无厨师 → E2011。 */
@@ -271,37 +433,43 @@ export class OrdersService {
   private finishSubmission(
     userName: string,
     familyId: string,
-    result: {
-      order: MealOrderRecord;
-      items: OrderItemRecord[];
-      appended: boolean;
-    },
+    orderId: string,
+    order: MealOrderRecord,
+    items: OrderItemRecord[],
+    newWishCount: number,
+    appended: boolean,
   ): CreateOrAppendOrderResponse {
-    const itemsWithName = result.items.map((item) => ({
+    const itemsWithName = items.map((item) => ({
       ...this.toOrderItemDto(item),
       requesterName: userName,
     }));
 
+    // count 覆盖「菜品 + 心愿菜」，恒 >= 1（schema 要求 positive）。
+    const count = Math.max(1, items.length + newWishCount);
     this.realtime.orderSubmitted(familyId, {
-      orderId: result.order.id,
-      mealDate: result.order.mealDate,
-      mealType: result.order.mealType,
+      orderId,
+      mealDate: order.mealDate,
+      mealType: order.mealType,
       requesterName: userName,
-      count: result.items.length,
+      count,
     });
     this.push.fire({
       event: 'order.submitted',
       familyId,
       title: '有新的点单啦',
-      body: `${userName} 点了 ${result.items.length} 道菜`,
-      data: { orderId: result.order.id },
+      body:
+        items.length > 0
+          ? `${userName} 点了 ${items.length} 道菜`
+          : `${userName} 写下了 ${newWishCount} 道心愿菜`,
+      data: { orderId },
     });
 
     return {
-      orderId: result.order.id,
-      status: result.order.status,
-      appendedToExisting: result.appended,
+      orderId,
+      status: order.status,
+      appendedToExisting: appended,
       items: itemsWithName,
+      wishRequests: order.wishRequests,
     };
   }
 
@@ -359,10 +527,13 @@ export class OrdersService {
       throw new AppException(ERROR_CODES.ORDER_ITEM_ALREADY_DECIDED);
     }
 
-    // 剩余 0 条明细 → 订单置 CANCELLED，释放餐次槽位。
+    // 剩余 0 条明细且无未婉拒的心愿菜 → 订单置 CANCELLED，释放餐次槽位。
     const remaining = await this.repos.orderItems.listForOrder(input.orderId);
+    const hasActiveWishes = order.wishRequests.some(
+      (w) => w.status !== 'DECLINED',
+    );
     let orderCancelled = false;
-    if (remaining.length === 0) {
+    if (remaining.length === 0 && !hasActiveWishes) {
       const transitioned = await this.repos.mealOrders.transition(
         input.familyId,
         input.orderId,
@@ -536,8 +707,14 @@ export class OrdersService {
     }
 
     const approved = await this.repos.transaction(async (tx) => {
+      const freshOrder =
+        (await tx.mealOrders.findByIdInFamily(input.familyId, input.orderId)) ??
+        order;
       const activeCount = await tx.orderItems.countActive(input.orderId);
-      if (activeCount === 0) {
+      const acceptedWishCount = freshOrder.wishRequests.filter(
+        (w) => w.status === 'ACCEPTED',
+      ).length;
+      if (activeCount === 0 && acceptedWishCount === 0) {
         throw new AppException(ERROR_CODES.ORDER_NO_CONFIRMED_ITEMS);
       }
 
@@ -548,7 +725,7 @@ export class OrdersService {
         {
           from: 'LOCKED',
           to: 'APPROVED',
-          version: order.version,
+          version: freshOrder.version,
           approvedAt: now,
         },
       );
@@ -824,6 +1001,84 @@ export class OrdersService {
     return this.toMealOrderDto(await this.buildDetail(input.familyId, cancelled));
   }
 
+  // ============ O16 大厨回复心愿菜（CHEF） ============
+  async replyWish(input: {
+    familyId: string;
+    chefId: string;
+    chefName: string;
+    orderId: string;
+    wishId: string;
+    body: ReplyOrderWishRequest;
+  }): Promise<MealOrder> {
+    const order = await this.requireOrder(input.familyId, input.orderId);
+    this.assertOrderChef(order, input.chefId);
+    if (order.status === 'COMPLETED' || order.status === 'CANCELLED') {
+      throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT, undefined, {
+        status: order.status,
+      });
+    }
+
+    const target = order.wishRequests.find((w) => w.id === input.wishId);
+    if (!target) {
+      throw new AppException(ERROR_CODES.ORDER_WISH_NOT_FOUND);
+    }
+
+    const now = this.clock.now();
+    const replyNote = input.body.replyNote?.trim() || null;
+
+    const updated = await this.repos.transaction(async (tx) => {
+      // 事务内重读，避免覆盖并发追加的其他心愿菜。
+      const fresh =
+        (await tx.mealOrders.findByIdInFamily(input.familyId, input.orderId)) ??
+        order;
+      const idx = fresh.wishRequests.findIndex((w) => w.id === input.wishId);
+      if (idx === -1) {
+        throw new AppException(ERROR_CODES.ORDER_WISH_NOT_FOUND);
+      }
+      const wishRequests = fresh.wishRequests.map((w, i) =>
+        i === idx
+          ? {
+              ...w,
+              status: input.body.status,
+              replyNote,
+              repliedBy: input.chefId,
+              repliedAt: now.toISOString(),
+            }
+          : w,
+      );
+      const row = await tx.mealOrders.updateMetadataAndWishes(
+        input.familyId,
+        input.orderId,
+        { wishRequests },
+      );
+      if (!row) {
+        throw new AppException(ERROR_CODES.ORDER_WISH_NOT_FOUND);
+      }
+      return { row, wish: wishRequests[idx]! };
+    });
+
+    this.realtime.orderWishReplied(input.familyId, {
+      orderId: input.orderId,
+      wishId: updated.wish.id,
+      dishName: updated.wish.dishName,
+      status: input.body.status,
+      byChefName: input.chefName,
+      replyNote: updated.wish.replyNote,
+    });
+    this.push.fire({
+      event: 'order.wish.replied',
+      familyId: input.familyId,
+      title:
+        input.body.status === 'ACCEPTED' ? '大厨记下你的心愿啦' : '大厨回复了心愿菜',
+      body: `${input.chefName} 回复了「${updated.wish.dishName}」`,
+      data: { orderId: input.orderId, wishId: updated.wish.id },
+    });
+
+    return this.toMealOrderDto(
+      await this.buildDetail(input.familyId, updated.row),
+    );
+  }
+
   // ============ 内部 ============
   private async requireOrder(
     familyId: string,
@@ -910,6 +1165,10 @@ export class OrdersService {
       mealType: detail.order.mealType,
       status: detail.order.status,
       note: detail.order.note,
+      dinersCount: detail.order.dinersCount,
+      expectedServeTime: detail.order.expectedServeTime,
+      tasteTags: detail.order.tasteTags,
+      wishRequests: detail.order.wishRequests,
       chefUserId: detail.order.chefUserId,
       chefNickname: detail.chefNickname,
       lockedBy: detail.order.lockedBy,

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { ERROR_CODES } from '@eatzy/shared';
+import { ERROR_CODES, WS_EVENTS } from '@eatzy/shared';
 import { createHarness } from '../test-support/harness';
 import { AppException } from '../common/app-exception';
 import { UniqueSlotConflictError } from '../db/repositories/ports';
+import { OrdersService } from './orders.service';
+import { PushDispatcherService } from '../realtime/push-dispatcher.service';
+import { RealtimeService } from '../realtime/realtime.service';
 
 async function expectAppError(
   fn: () => Promise<unknown>,
@@ -869,5 +872,457 @@ describe('OrdersService — v1.1 O15 取消订单', () => {
         }),
       ERROR_CODES.FAMILY_CHEF_STATE_CONFLICT,
     );
+  });
+});
+
+// ============ v1.2 用餐元数据 + 临时心愿菜 + O16 大厨回复 ============
+/** 用可观测的 RealtimeService 重建 OrdersService，捕获 WS 广播。 */
+function withRecordingRealtime(h: ReturnType<typeof createHarness>) {
+  const realtime = new RealtimeService();
+  const emitted: { room: string; event: string; payload: Record<string, unknown> }[] = [];
+  realtime.attachServer({
+    to(room: string) {
+      return {
+        emit(event: string, payload: unknown) {
+          emitted.push({ room, event, payload: payload as Record<string, unknown> });
+        },
+      };
+    },
+  });
+  const orders = new OrdersService(
+    h.repos,
+    h.clock,
+    h.merge,
+    realtime,
+    new PushDispatcherService({ dispatch() {} }),
+  );
+  return { orders, emitted };
+}
+
+describe('OrdersService — v1.2 O2 用餐元数据与心愿菜', () => {
+  it('persists and returns dinersCount/expectedServeTime/tasteTags/wishes on a new order', async () => {
+    const { h, diner, family, dish } = await seedFamily();
+    const res = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: {
+        ...MEAL,
+        dinersCount: 4,
+        expectedServeTime: '18:30',
+        tasteTags: ['少辣', '不要香菜', '少辣', '  '],
+        items: [{ dishId: dish.id, quantity: 1 }],
+        wishes: [
+          { dishName: '可乐鸡翅', remark: '多一点汤汁' },
+          { dishName: '糖醋里脊' },
+        ],
+      },
+    });
+
+    expect(res.wishRequests).toHaveLength(2);
+    expect(res.wishRequests![0]).toMatchObject({
+      requesterId: diner.user.id,
+      requesterName: '食客',
+      dishName: '可乐鸡翅',
+      remark: '多一点汤汁',
+      status: 'PENDING',
+      replyNote: null,
+      repliedBy: null,
+      repliedAt: null,
+    });
+    expect(res.wishRequests![1]!.remark).toBeNull();
+
+    const detail = await h.orders.detail(family.id, res.orderId);
+    expect(detail.dinersCount).toBe(4);
+    expect(detail.expectedServeTime).toBe('18:30');
+    // 去空 + 去重（保序）
+    expect(detail.tasteTags).toEqual(['少辣', '不要香菜']);
+    expect(detail.wishRequests).toHaveLength(2);
+    expect(detail.wishRequests[0]!.id).toBe(res.wishRequests![0]!.id);
+  });
+
+  it('unions taste tags without overwriting and updates diners/time on append', async () => {
+    const { h, diner, diner2, family, dish, dish2 } = await seedFamily();
+    const first = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: {
+        ...MEAL,
+        dinersCount: 2,
+        expectedServeTime: '18:00',
+        tasteTags: ['少辣', '不要香菜'],
+        items: [{ dishId: dish.id, quantity: 1 }],
+        wishes: [{ dishName: '可乐鸡翅' }],
+      },
+    });
+
+    const second = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner2.user.id,
+      userName: '食客二号',
+      body: {
+        ...MEAL,
+        dinersCount: 5,
+        expectedServeTime: '19:00',
+        tasteTags: ['不要香菜', '清淡'],
+        items: [{ dishId: dish2.id, quantity: 1 }],
+        wishes: [{ dishName: '糖醋里脊' }],
+      },
+    });
+    expect(second.appendedToExisting).toBe(true);
+    expect(second.orderId).toBe(first.orderId);
+
+    const detail = await h.orders.detail(family.id, first.orderId);
+    expect(detail.dinersCount).toBe(5);
+    expect(detail.expectedServeTime).toBe('19:00');
+    // 并集去重保序：原单在前
+    expect(detail.tasteTags).toEqual(['少辣', '不要香菜', '清淡']);
+    expect(detail.wishRequests.map((w) => w.dishName)).toEqual([
+      '可乐鸡翅',
+      '糖醋里脊',
+    ]);
+    expect(detail.wishRequests[1]!.requesterId).toBe(diner2.user.id);
+    expect(detail.items).toHaveLength(2);
+  });
+
+  it('keeps existing diners/time when an append omits them', async () => {
+    const { h, diner, diner2, family, dish, dish2 } = await seedFamily();
+    const first = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: {
+        ...MEAL,
+        dinersCount: 3,
+        expectedServeTime: '18:15',
+        items: [{ dishId: dish.id, quantity: 1 }],
+      },
+    });
+    await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner2.user.id,
+      userName: '食客二号',
+      body: { ...MEAL, items: [{ dishId: dish2.id, quantity: 1 }] },
+    });
+    const detail = await h.orders.detail(family.id, first.orderId);
+    expect(detail.dinersCount).toBe(3);
+    expect(detail.expectedServeTime).toBe('18:15');
+  });
+
+  it('creates an order with only wish dishes (items: []) and assigns the chef', async () => {
+    const { h, chef, diner, family } = await seedFamily();
+    const res = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: { ...MEAL, items: [], wishes: [{ dishName: '想吃火锅' }] },
+    });
+    expect(res.appendedToExisting).toBe(false);
+    expect(res.items).toHaveLength(0);
+    expect(res.wishRequests).toHaveLength(1);
+
+    const detail = await h.orders.detail(family.id, res.orderId);
+    expect(detail.chefUserId).toBe(chef.user.id);
+    expect(detail.items).toHaveLength(0);
+    expect(detail.wishRequests[0]!.dishName).toBe('想吃火锅');
+  });
+
+  it('appends wish-only submissions to an existing order', async () => {
+    const { h, diner, diner2, family, dish } = await seedFamily();
+    const first = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    const second = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner2.user.id,
+      userName: '食客二号',
+      body: { ...MEAL, items: [], wishes: [{ dishName: '来碗汤' }] },
+    });
+    expect(second.appendedToExisting).toBe(true);
+    expect(second.items).toHaveLength(0);
+    expect(second.wishRequests).toHaveLength(1);
+    const detail = await h.orders.detail(family.id, first.orderId);
+    expect(detail.items).toHaveLength(1);
+    expect(detail.wishRequests).toHaveLength(1);
+  });
+
+  it('broadcasts order.submitted with count = items + new wishes', async () => {
+    const { h, diner, family, dish } = await seedFamily();
+    const { orders, emitted } = withRecordingRealtime(h);
+    await orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: {
+        ...MEAL,
+        items: [{ dishId: dish.id, quantity: 1 }],
+        wishes: [{ dishName: '心愿一' }, { dishName: '心愿二' }],
+      },
+    });
+    const submitted = emitted.find((e) => e.event === WS_EVENTS.ORDER_SUBMITTED);
+    expect(submitted).toBeDefined();
+    expect(submitted!.room).toBe(`family:${family.id}`);
+    expect(submitted!.payload.count).toBe(3);
+  });
+
+  it('rejects an append that would exceed the 20-wish cap (E1001)', async () => {
+    const { h, diner, diner2, family, dish } = await seedFamily();
+    const first = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: { ...MEAL, items: [{ dishId: dish.id, quantity: 1 }] },
+    });
+    // 直接预置 19 条心愿，模拟已接近上限的一餐。
+    const state = (h.repos as unknown as {
+      _state: {
+        mealOrders: { id: string; wishRequests: unknown[] }[];
+      };
+    })._state;
+    const row = state.mealOrders.find((o) => o.id === first.orderId)!;
+    row.wishRequests = Array.from({ length: 19 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+      requesterId: diner.user.id,
+      requesterName: '食客',
+      dishName: `心愿${i}`,
+      remark: null,
+      status: 'PENDING',
+      replyNote: null,
+      repliedBy: null,
+      repliedAt: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    }));
+
+    await expectAppError(
+      () =>
+        h.orders.createOrAppend({
+          familyId: family.id,
+          userId: diner2.user.id,
+          userName: '食客二号',
+          body: {
+            ...MEAL,
+            items: [],
+            wishes: [{ dishName: '第20条' }, { dishName: '第21条' }],
+          },
+        }),
+      ERROR_CODES.VALIDATION_FAILED,
+    );
+  });
+});
+
+describe('OrdersService — v1.2 O16 大厨回复心愿菜', () => {
+  async function seedWishOrder() {
+    const seeded = await seedFamily();
+    const { h, diner, family, dish } = seeded;
+    const created = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: {
+        ...MEAL,
+        items: [{ dishId: dish.id, quantity: 1 }],
+        wishes: [{ dishName: '可乐鸡翅', remark: '少甜' }],
+      },
+    });
+    return { ...seeded, created, wishId: created.wishRequests![0]!.id };
+  }
+
+  it('accepts a wish and records replyNote/repliedBy/repliedAt', async () => {
+    const { h, chef, family, created, wishId } = await seedWishOrder();
+    h.clock.set(new Date('2026-02-02T10:00:00.000Z'));
+    const order = await h.orders.replyWish({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+      wishId,
+      body: { status: 'ACCEPTED', replyNote: '  明天做  ' },
+    });
+    const wish = order.wishRequests.find((w) => w.id === wishId)!;
+    expect(wish.status).toBe('ACCEPTED');
+    expect(wish.replyNote).toBe('明天做');
+    expect(wish.repliedBy).toBe(chef.user.id);
+    expect(wish.repliedAt).toBe('2026-02-02T10:00:00.000Z');
+  });
+
+  it('declines a wish and nulls a blank replyNote', async () => {
+    const { h, chef, family, created, wishId } = await seedWishOrder();
+    const order = await h.orders.replyWish({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+      wishId,
+      body: { status: 'DECLINED', replyNote: '   ' },
+    });
+    const wish = order.wishRequests.find((w) => w.id === wishId)!;
+    expect(wish.status).toBe('DECLINED');
+    expect(wish.replyNote).toBeNull();
+  });
+
+  it('broadcasts order.wish.replied to the family room', async () => {
+    const { h, chef, family, created, wishId } = await seedWishOrder();
+    const { orders, emitted } = withRecordingRealtime(h);
+    await orders.replyWish({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+      wishId,
+      body: { status: 'ACCEPTED', replyNote: '安排' },
+    });
+    const replied = emitted.find((e) => e.event === WS_EVENTS.ORDER_WISH_REPLIED);
+    expect(replied).toBeDefined();
+    expect(replied!.room).toBe(`family:${family.id}`);
+    expect(replied!.payload).toMatchObject({
+      orderId: created.orderId,
+      wishId,
+      dishName: '可乐鸡翅',
+      status: 'ACCEPTED',
+      byChefName: '大厨',
+      replyNote: '安排',
+    });
+  });
+
+  it('throws E4008 for an unknown wishId', async () => {
+    const { h, chef, family, created } = await seedWishOrder();
+    await expectAppError(
+      () =>
+        h.orders.replyWish({
+          familyId: family.id,
+          chefId: chef.user.id,
+          chefName: '大厨',
+          orderId: created.orderId,
+          wishId: '00000000-0000-4000-8000-0000000000ff',
+          body: { status: 'ACCEPTED' },
+        }),
+      ERROR_CODES.ORDER_WISH_NOT_FOUND,
+    );
+  });
+
+  it('throws E4004 when the order is COMPLETED', async () => {
+    const { h, chef, family, created, wishId } = await seedWishOrder();
+    await h.orders.decideItem({
+      familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+      orderId: created.orderId, itemId: created.items[0]!.id,
+      body: { action: 'CONFIRM' },
+    });
+    await h.orders.lock({ familyId: family.id, chefId: chef.user.id, chefName: '大厨', orderId: created.orderId });
+    await h.orders.approve({ familyId: family.id, chefId: chef.user.id, orderId: created.orderId });
+    await h.orders.complete({ familyId: family.id, chefId: chef.user.id, orderId: created.orderId });
+
+    await expectAppError(
+      () =>
+        h.orders.replyWish({
+          familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+          orderId: created.orderId, wishId, body: { status: 'ACCEPTED' },
+        }),
+      ERROR_CODES.ORDER_STATE_CONFLICT,
+    );
+  });
+
+  it('throws E4004 when the order is CANCELLED', async () => {
+    const { h, chef, family, created, wishId } = await seedWishOrder();
+    await h.orders.cancel({
+      familyId: family.id, orderId: created.orderId,
+      chefId: chef.user.id, chefName: '大厨',
+    });
+    await expectAppError(
+      () =>
+        h.orders.replyWish({
+          familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+          orderId: created.orderId, wishId, body: { status: 'ACCEPTED' },
+        }),
+      ERROR_CODES.ORDER_STATE_CONFLICT,
+    );
+  });
+
+  it('blocks a chef who does not own the order (E2011)', async () => {
+    const { h, chef, family, created, wishId } = await seedWishOrder();
+    const state = (h.repos as unknown as {
+      _state: { mealOrders: { id: string; chefUserId: string | null }[] };
+    })._state;
+    const row = state.mealOrders.find((o) => o.id === created.orderId)!;
+    row.chefUserId = '00000000-0000-4000-8000-000000000099';
+
+    await expectAppError(
+      () =>
+        h.orders.replyWish({
+          familyId: family.id, chefId: chef.user.id, chefName: '大厨',
+          orderId: created.orderId, wishId, body: { status: 'ACCEPTED' },
+        }),
+      ERROR_CODES.FAMILY_CHEF_STATE_CONFLICT,
+    );
+  });
+
+  it('keeps an OPEN order alive when withdrawing the last dish item if active wishes remain', async () => {
+    const { h, diner, family, created } = await seedWishOrder();
+    const res = await h.orders.removeItem({
+      familyId: family.id,
+      userId: diner.user.id,
+      orderId: created.orderId,
+      itemId: created.items[0]!.id,
+    });
+    expect(res).toEqual({ removed: true, orderCancelled: false });
+
+    const detail = await h.orders.detail(family.id, created.orderId);
+    expect(detail.status).toBe('OPEN');
+    expect(detail.items).toHaveLength(0);
+    expect(detail.wishRequests).toHaveLength(1);
+  });
+
+  it('allows wish-only orders with an ACCEPTED wish to lock, approve, and complete', async () => {
+    const { h, chef, diner, family } = await seedFamily();
+    const created = await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner.user.id,
+      userName: '食客',
+      body: { ...MEAL, items: [], wishes: [{ dishName: '妈妈牌红烧排骨' }] },
+    });
+    const wishId = created.wishRequests![0]!.id;
+
+    // 未接单前锁单开火 → 无有效菜品（E4003）
+    await h.orders.lock({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+    });
+    await expectAppError(
+      () =>
+        h.orders.approve({
+          familyId: family.id,
+          chefId: chef.user.id,
+          orderId: created.orderId,
+        }),
+      ERROR_CODES.ORDER_NO_CONFIRMED_ITEMS,
+    );
+
+    // 接单后（LOCKED 状态下 O16 仍允许回复）即可正常开火并完结
+    await h.orders.replyWish({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+      wishId,
+      body: { status: 'ACCEPTED', replyNote: '安排' },
+    });
+    const approved = await h.orders.approve({
+      familyId: family.id,
+      chefId: chef.user.id,
+      orderId: created.orderId,
+    });
+    expect(approved.status).toBe('APPROVED');
+
+    const completed = await h.orders.complete({
+      familyId: family.id,
+      chefId: chef.user.id,
+      orderId: created.orderId,
+    });
+    expect(completed.status).toBe('COMPLETED');
   });
 });

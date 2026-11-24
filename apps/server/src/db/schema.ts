@@ -353,6 +353,14 @@ export const mealOrders = pgTable(
     mealType: mealTypeEnum('meal_type').notNull(),
     status: orderStatusEnum('status').notNull().default('OPEN'),
     note: text('note'),
+    /** 用餐元数据（v1.2）：就餐人数，NULL 表示未填写。 */
+    dinersCount: integer('diners_count'),
+    /** 期望开饭时间 HH:mm，NULL 表示未填写。 */
+    expectedServeTime: varchar('expected_serve_time', { length: 16 }),
+    /** 口味/忌口标签（去重保序）。 */
+    tasteTags: jsonb('taste_tags').notNull().default(sql`'[]'::jsonb`),
+    /** 临时心愿菜（OrderWish[]），单餐上限 20 条。 */
+    wishRequests: jsonb('wish_requests').notNull().default(sql`'[]'::jsonb`),
     /** 本单归属厨师快照（不等于 locked_by；单厨师制下恒等）。 */
     chefUserId: uuid('chef_user_id').references(() => users.id),
     lockedBy: uuid('locked_by').references(() => users.id),
@@ -367,6 +375,10 @@ export const mealOrders = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
+    check(
+      'meal_orders_diners_count_range',
+      sql`${t.dinersCount} IS NULL OR (${t.dinersCount} BETWEEN 1 AND 20)`,
+    ),
     // 同一家庭同一餐次最多一张「活跃」订单（CANCELLED 除外）
     uniqueIndex('uq_order_slot_active')
       .on(t.familyId, t.mealDate, t.mealType)

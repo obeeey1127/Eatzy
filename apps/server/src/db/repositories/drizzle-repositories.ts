@@ -12,6 +12,7 @@ import {
   sql,
 } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import type { OrderWish } from '@eatzy/shared';
 import * as schema from '../schema';
 import {
   chefHandoverRequests,
@@ -208,6 +209,18 @@ function toReviewRecord(
   };
 }
 
+/** jsonb 列容错：历史脏数据可能不是数组，统一收敛为 string[]。 */
+function toStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((v): v is string => typeof v === 'string');
+}
+
+/** jsonb 列容错：心愿菜历史脏数据统一收敛为 OrderWish[]。 */
+function toWishArray(value: unknown): OrderWish[] {
+  if (!Array.isArray(value)) return [];
+  return value as OrderWish[];
+}
+
 function toMealOrderRecord(
   row: typeof mealOrders.$inferSelect,
 ): MealOrderRecord {
@@ -218,6 +231,10 @@ function toMealOrderRecord(
     mealType: row.mealType,
     status: row.status,
     note: row.note ?? null,
+    dinersCount: row.dinersCount ?? null,
+    expectedServeTime: row.expectedServeTime ?? null,
+    tasteTags: toStringArray(row.tasteTags),
+    wishRequests: toWishArray(row.wishRequests),
     chefUserId: row.chefUserId ?? null,
     lockedBy: row.lockedBy ?? null,
     lockedAt: row.lockedAt ?? null,
@@ -1339,6 +1356,10 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
             mealDate: input.mealDate,
             mealType: input.mealType,
             note: input.note,
+            dinersCount: input.dinersCount ?? null,
+            expectedServeTime: input.expectedServeTime ?? null,
+            tasteTags: input.tasteTags ?? [],
+            wishRequests: input.wishRequests ?? [],
             chefUserId: input.chefUserId ?? null,
           })
           .returning();
@@ -1355,6 +1376,31 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         .where(
           and(eq(mealOrders.familyId, familyId), eq(mealOrders.id, orderId)),
         );
+    },
+    async updateMetadataAndWishes(familyId, orderId, patch) {
+      const [row] = await db
+        .update(mealOrders)
+        .set({
+          ...(patch.note !== undefined ? { note: patch.note } : {}),
+          ...(patch.dinersCount !== undefined
+            ? { dinersCount: patch.dinersCount }
+            : {}),
+          ...(patch.expectedServeTime !== undefined
+            ? { expectedServeTime: patch.expectedServeTime }
+            : {}),
+          ...(patch.tasteTags !== undefined
+            ? { tasteTags: patch.tasteTags }
+            : {}),
+          ...(patch.wishRequests !== undefined
+            ? { wishRequests: patch.wishRequests }
+            : {}),
+          updatedAt: now(),
+        })
+        .where(
+          and(eq(mealOrders.familyId, familyId), eq(mealOrders.id, orderId)),
+        )
+        .returning();
+      return row ? toMealOrderRecord(row) : null;
     },
     async countUnfinished(familyId) {
       const [row] = await db

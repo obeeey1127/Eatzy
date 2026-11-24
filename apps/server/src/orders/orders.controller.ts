@@ -17,6 +17,7 @@ import {
   CreateOrAppendOrderRequestSchema,
   OrderItemDecisionRequestSchema,
   OrderQuerySchema,
+  ReplyOrderWishRequestSchema,
   ToggleShoppingItemRequestSchema,
   UpdateOrderItemRequestSchema,
   UuidSchema,
@@ -31,6 +32,7 @@ import {
   type OrderItemDecisionRequest,
   type OrderListResponse,
   type OrderQuery,
+  type ReplyOrderWishRequest,
   type ShoppingListItem,
   type ShoppingListResponse,
   type ToggleShoppingItemRequest,
@@ -271,6 +273,28 @@ export class OrdersController {
       familyId: ctx.familyId,
       userId: user.id,
       orderId,
+      body,
+    });
+  }
+
+  // O16 —— 大厨回复心愿菜（ACCEPTED / DECLINED）
+  @Post(':orderId/wishes/:wishId/reply')
+  @HttpCode(200)
+  @UseGuards(ChefGuard)
+  replyWish(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+    @Param('wishId', new ZodValidationPipe(UuidSchema)) wishId: string,
+    @Body(new ZodValidationPipe(ReplyOrderWishRequestSchema))
+    body: ReplyOrderWishRequest,
+  ): Promise<MealOrder> {
+    return this.orders.replyWish({
+      familyId: ctx.familyId,
+      chefId: user.id,
+      chefName: user.nickname,
+      orderId,
+      wishId,
       body,
     });
   }
