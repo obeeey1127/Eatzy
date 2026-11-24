@@ -13,8 +13,10 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useKeepAwake } from 'expo-keep-awake';
 import {
   Alert,
+  Animated,
   BackHandler,
   Linking,
+  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -114,6 +116,9 @@ export default function KitchenCookScreen() {
   const [customMinutes, setCustomMinutes] = useState('15');
   const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const vibratedTimerIdsRef = useRef<Set<string>>(new Set());
+  const dishFade = useRef(new Animated.Value(1)).current;
+  const dishSlide = useRef(new Animated.Value(0)).current;
+  const prevIndexRef = useRef(0);
 
   /** 只有「已同意 / 已微调」的菜才会进厨房，驳回的不做 */
   const cookItems = useMemo<OrderItem[]>(() => {
@@ -132,6 +137,54 @@ export default function KitchenCookScreen() {
   const wishOnlyMode = cookItems.length === 0 && acceptedWishes.length > 0;
   const safeIndex = cookItems.length === 0 ? 0 : Math.min(index, cookItems.length - 1);
   const current = cookItems[safeIndex] ?? null;
+
+  // 切菜时顺滑的水平滑动过渡动画 + 支持手势左右滑切上一道/下一道
+  useEffect(() => {
+    const prev = prevIndexRef.current;
+    if (prev === safeIndex) {
+      return;
+    }
+    const dir = safeIndex > prev ? 1 : -1;
+    prevIndexRef.current = safeIndex;
+    dishSlide.setValue(dir * 28);
+    dishFade.setValue(0.35);
+    Animated.parallel([
+      Animated.spring(dishSlide, {
+        toValue: 0,
+        tension: 120,
+        friction: 16,
+        useNativeDriver: true,
+      }),
+      Animated.timing(dishFade, {
+        toValue: 1,
+        duration: 180,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [dishFade, dishSlide, safeIndex]);
+
+  const cookLenRef = useRef(cookItems.length);
+  cookLenRef.current = cookItems.length;
+  const safeIndexRef = useRef(safeIndex);
+  safeIndexRef.current = safeIndex;
+
+  const dishSwipeResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_evt, gesture) =>
+          cookLenRef.current >= 2 &&
+          Math.abs(gesture.dx) > 26 &&
+          Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
+        onPanResponderRelease: (_evt, gesture) => {
+          if (gesture.dx < -40 && safeIndexRef.current < cookLenRef.current - 1) {
+            setIndex((val) => Math.min(cookLenRef.current - 1, val + 1));
+          } else if (gesture.dx > 40 && safeIndexRef.current > 0) {
+            setIndex((val) => Math.max(0, val - 1));
+          }
+        },
+      }),
+    [],
+  );
 
   const detailById = useMemo(() => {
     const map = new Map<string, DishDetail>();
@@ -608,11 +661,18 @@ export default function KitchenCookScreen() {
           </ScrollView>
         ) : null}
 
+        <View style={styles.bodyScroll} {...dishSwipeResponder.panHandlers}>
         <ScrollView
           style={styles.bodyScroll}
           contentContainerStyle={styles.content}
           showsVerticalScrollIndicator={false}
         >
+          <Animated.View
+            style={[
+              styles.animatedDishBody,
+              { opacity: dishFade, transform: [{ translateX: dishSlide }] },
+            ]}
+          >
           <DiningMetaBar
             dinersCount={order.dinersCount}
             expectedServeTime={order.expectedServeTime}
@@ -706,7 +766,9 @@ export default function KitchenCookScreen() {
               </Text>
             </Card>
           ) : null}
+          </Animated.View>
         </ScrollView>
+        </View>
 
         {/* 底部防误触大按钮（≥56pt，间距 ≥12pt）；切菜绝不清零倒计时 */}
         {allDone ? (
@@ -1019,6 +1081,9 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 0,
     zIndex: 1,
+  },
+  animatedDishBody: {
+    gap: space.sm,
   },
   switcherContent: {
     gap: space.xs,

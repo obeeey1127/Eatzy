@@ -16,8 +16,11 @@
  * 购物车会被裁到当前厨师菜单内——后端 O2 强校验归属，前端不能让人选了又报 E3004。
  */
 import { Redirect, useRouter } from 'expo-router';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  Animated,
+  Dimensions,
+  Easing,
   Modal,
   Pressable,
   ScrollView,
@@ -25,6 +28,7 @@ import {
   Text,
   TextInput,
   View,
+  type GestureResponderEvent,
 } from 'react-native';
 import {
   AUTO_REVIEW_DAYS,
@@ -50,6 +54,7 @@ import {
   DishStatusTag,
   EmptyState,
   FloatingCartBar,
+  SegmentedCapsule,
   TabScaffold,
   TagBadge,
   summarizeCategories,
@@ -71,6 +76,16 @@ import {
   useAppStore,
 } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+
+/** 飞入左下角购物篮的小球轨迹 */
+interface FlyingDot {
+  id: number;
+  label: string;
+  startX: number;
+  startY: number;
+}
+
+let flySeq = 0;
 
 /** 汇总卡里的一道已点菜：菜名 + 份数 + 点菜人昵称 */
 interface ExistingDishSummary {
@@ -121,6 +136,17 @@ export default function DinerScreen() {
   const [wishName, setWishName] = useState('');
   const [wishRemark, setWishRemark] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [flyingDots, setFlyingDots] = useState<FlyingDot[]>([]);
+  const [cartPulseNonce, setCartPulseNonce] = useState(0);
+
+  const launchFlyToCart = (dishName: string, event?: GestureResponderEvent) => {
+    const win = Dimensions.get('window');
+    const startX = event?.nativeEvent?.pageX ?? win.width * 0.5;
+    const startY = event?.nativeEvent?.pageY ?? win.height * 0.45;
+    flySeq += 1;
+    const id = flySeq;
+    setFlyingDots((prev) => [...prev.slice(-4), { id, label: dishName.slice(0, 1) || '+', startX, startY }]);
+  };
 
   const today = todayCalendarDate();
   const tomorrow = addDaysToCalendarDate(today, 1);
@@ -338,6 +364,7 @@ export default function DinerScreen() {
   }
 
   return (
+    <View style={styles.screenWrap}>
     <TabScaffold
       title={mealHeadline(cartMealDate, cartMealType)}
       subtitle={`${mealSlotLabel(cartMealDate, cartMealType)} · ${dishes.length} 道菜`}
@@ -372,6 +399,7 @@ export default function DinerScreen() {
       footer={
         <FloatingCartBar
           count={cartTotalCount}
+          pulseNonce={cartPulseNonce}
           caption={
             cart.length === 0
               ? `${mealSlotLabel(cartMealDate, cartMealType)} · 只有 ${cartWishes.length} 道心愿菜`
@@ -442,42 +470,31 @@ export default function DinerScreen() {
         </Card>
       ) : null}
 
-      {/* ② 餐次选择：压紧成两短行（日期一行、餐次一行），给菜品卡片腾出首屏空间 */}
+      {/* ② 餐次选择：日期 + 早中晚大胶囊滑动切换，与厨房端视觉统一 */}
       <View style={styles.slotBlock}>
-        <View style={styles.slotRow}>
-          {[today, tomorrow].map((date) => {
-            const active = cartMealDate === date;
-            return (
-              <Pressable
-                key={date}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                onPress={() => setMealSlot(date, cartMealType)}
-                style={[styles.slotChip, active ? styles.slotChipActive : null]}
-              >
-                <Text style={[styles.slotText, active ? styles.slotTextActive : null]}>
-                  {date === today ? '今天' : '明天'}
-                </Text>
-              </Pressable>
-            );
-          })}
-          <View style={styles.slotSpacer} />
-          {MEAL_TYPES.map((mealType: MealType) => {
-            const active = cartMealType === mealType;
-            return (
-              <Pressable
-                key={mealType}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                onPress={() => setMealSlot(cartMealDate, mealType)}
-                style={[styles.slotChip, active ? styles.slotChipActive : null]}
-              >
-                <Text style={[styles.slotText, active ? styles.slotTextActive : null]}>
-                  {MEAL_TYPE_LABELS[mealType]}
-                </Text>
-              </Pressable>
-            );
-          })}
+        <View style={styles.slotCapsuleRow}>
+          <SegmentedCapsule
+            options={[
+              { key: today, label: '今天' },
+              { key: tomorrow, label: '明天' },
+            ]}
+            value={cartMealDate}
+            onChange={(date) => setMealSlot(date, cartMealType)}
+            size="sm"
+            tone="card"
+            style={styles.dateCapsule}
+          />
+          <SegmentedCapsule
+            options={MEAL_TYPES.map((mealType) => ({
+              key: mealType,
+              label: MEAL_TYPE_LABELS[mealType],
+            }))}
+            value={cartMealType}
+            onChange={(mealType) => setMealSlot(cartMealDate, mealType)}
+            size="sm"
+            tone="ink"
+            style={styles.mealCapsule}
+          />
         </View>
       </View>
 
@@ -580,12 +597,13 @@ export default function DinerScreen() {
               inCart={cartDishIds.has(dish.id)}
               disabled={slotEnded}
               onPress={() => router.push({ pathname: '/dish/[dishId]', params: { dishId: dish.id } })}
-              onAdd={() => {
+              onAdd={(event) => {
                 if (slotEnded) {
                   showToast('该餐次已结束，不可再创建或加菜', 'warn');
                   return;
                 }
                 addToCart(dish);
+                launchFlyToCart(dish.name, event);
               }}
               onRemove={() => removeFromCart(dish.id)}
               onBlocked={(taker) =>
@@ -882,6 +900,83 @@ export default function DinerScreen() {
         excludeDishIds={existingDishes.map((row) => row.dishId)}
       />
     </TabScaffold>
+
+    {/* 点「＋」时的抛物线飞入购物车动效覆盖层（不拦截触摸） */}
+    <View pointerEvents="none" style={styles.flyOverlay}>
+      {flyingDots.map((dot) => (
+        <FlyToCartBall
+          key={dot.id}
+          dot={dot}
+          onArrive={() => {
+            setCartPulseNonce((n) => n + 1);
+            setFlyingDots((prev) => prev.filter((item) => item.id !== dot.id));
+          }}
+        />
+      ))}
+    </View>
+    </View>
+  );
+}
+
+/** 抛物线飞入左下角购物篮的朱砂徽标 */
+function FlyToCartBall({ dot, onArrive }: { dot: FlyingDot; onArrive: () => void }) {
+  const progress = useRef(new Animated.Value(0)).current;
+  const onArriveRef = useRef(onArrive);
+  onArriveRef.current = onArrive;
+
+  const win = Dimensions.get('window');
+  const targetX = 46;
+  const targetY = Math.max(120, win.height - 110);
+
+  useEffect(() => {
+    Animated.timing(progress, {
+      toValue: 1,
+      duration: 420,
+      easing: Easing.bezier(0.22, 1, 0.36, 1),
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (finished) {
+        onArriveRef.current();
+      }
+    });
+  }, [progress]);
+
+  const dx = targetX - dot.startX;
+  const dy = targetY - dot.startY;
+  // 中途向上扬起形成轻盈抛物线弧度
+  const peakY = Math.min(0, dy * 0.3) - 52;
+
+  const translateX = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, dx],
+  });
+  const translateY = progress.interpolate({
+    inputRange: [0, 0.42, 1],
+    outputRange: [0, peakY, dy],
+  });
+  const scale = progress.interpolate({
+    inputRange: [0, 0.35, 1],
+    outputRange: [1, 1.18, 0.48],
+  });
+  const opacity = progress.interpolate({
+    inputRange: [0, 0.82, 1],
+    outputRange: [1, 1, 0.15],
+  });
+
+  return (
+    <Animated.View
+      style={[
+        styles.flyBall,
+        {
+          left: dot.startX - 13,
+          top: dot.startY - 13,
+          opacity,
+          transform: [{ translateX }, { translateY }, { scale }],
+        },
+      ]}
+    >
+      <Text style={styles.flyBallText}>{dot.label}</Text>
+    </Animated.View>
   );
 }
 
@@ -993,12 +1088,21 @@ function DishCard({
   /** 餐次已结束时禁止加入 */
   disabled?: boolean;
   onPress: () => void;
-  onAdd: () => void;
+  onAdd: (event: GestureResponderEvent) => void;
   onRemove: () => void;
   onBlocked: (takerName: string) => void;
 }) {
   const taker = ordered?.requesters[0] ?? '家人';
   const takenByFamily = ordered !== null;
+  const btnScale = useRef(new Animated.Value(1)).current;
+
+  const popButton = () => {
+    btnScale.stopAnimation();
+    Animated.sequence([
+      Animated.timing(btnScale, { toValue: 0.84, duration: 70, useNativeDriver: true }),
+      Animated.spring(btnScale, { toValue: 1, tension: 240, friction: 10, useNativeDriver: true }),
+    ]).start();
+  };
   return (
     <Card padding={0} style={styles.dishCard} onPress={onPress}>
       <View style={styles.dishCover}>
@@ -1043,27 +1147,37 @@ function DishCard({
               <Text style={[styles.addButtonText, styles.addButtonTextDone]}>已点</Text>
             </Pressable>
           ) : inCart ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`从待选移出 ${dish.name}`}
-              onPress={onRemove}
-              hitSlop={6}
-              style={[styles.addButton, styles.addButtonOn]}
-            >
-              <Text style={[styles.addButtonText, styles.addButtonTextOn]}>✓</Text>
-            </Pressable>
+            <Animated.View style={{ transform: [{ scale: btnScale }] }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`从待选移出 ${dish.name}`}
+                onPress={() => {
+                  popButton();
+                  onRemove();
+                }}
+                hitSlop={6}
+                style={[styles.addButton, styles.addButtonOn]}
+              >
+                <Text style={[styles.addButtonText, styles.addButtonTextOn]}>✓</Text>
+              </Pressable>
+            </Animated.View>
           ) : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`把 ${dish.name} 加进本餐待选`}
-              onPress={onAdd}
-              hitSlop={6}
-              style={[styles.addButton, disabled ? styles.addButtonDone : null]}
-            >
-              <Text style={[styles.addButtonText, disabled ? styles.addButtonTextDone : null]}>
-                {disabled ? '止' : '＋'}
-              </Text>
-            </Pressable>
+            <Animated.View style={{ transform: [{ scale: btnScale }] }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`把 ${dish.name} 加进本餐待选`}
+                onPress={(event) => {
+                  popButton();
+                  onAdd(event);
+                }}
+                hitSlop={6}
+                style={[styles.addButton, disabled ? styles.addButtonDone : null]}
+              >
+                <Text style={[styles.addButtonText, disabled ? styles.addButtonTextDone : null]}>
+                  {disabled ? '止' : '＋'}
+                </Text>
+              </Pressable>
+            </Animated.View>
           )}
         </View>
       </View>
@@ -1072,6 +1186,43 @@ function DishCard({
 }
 
 const styles = StyleSheet.create({
+  screenWrap: {
+    flex: 1,
+  },
+  flyOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 99,
+  },
+  flyBall: {
+    position: 'absolute',
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: colors.cinnabar,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  flyBallText: {
+    fontFamily: fonts.brand,
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.onCinnabar,
+  },
+  slotCapsuleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
+  dateCapsule: {
+    flex: 1,
+  },
+  mealCapsule: {
+    flex: 1.6,
+  },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',

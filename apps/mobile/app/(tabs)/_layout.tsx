@@ -11,7 +11,7 @@
  *  可见性，切换角色时容器不重建，体验才连贯。
  */
 import { Redirect, Tabs } from 'expo-router';
-import { StyleSheet, Text } from 'react-native';
+import { Pressable, StyleSheet, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { BowlIcon, BookIcon, FlameIcon, PersonIcon, ReceiptIcon } from '../../src/components/icons';
@@ -60,6 +60,30 @@ export default function TabsLayout() {
     <Tabs
       screenOptions={{
         headerShown: false,
+        animation: 'none',
+        // 底部 TabBar 不做任何点击涟漪/缩放/透明度动画，保持沉稳直切
+        tabBarButton: ({
+          children,
+          style,
+          onPress,
+          onLongPress,
+          accessibilityState,
+          accessibilityLabel,
+          testID,
+        }) => (
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityState={accessibilityState}
+            accessibilityLabel={accessibilityLabel}
+            testID={testID}
+            onPress={onPress}
+            onLongPress={onLongPress}
+            android_ripple={undefined}
+            style={style}
+          >
+            {children}
+          </Pressable>
+        ),
         tabBarActiveTintColor: colors.cinnabar,
         tabBarInactiveTintColor: colors.inkMuted,
         tabBarStyle: {

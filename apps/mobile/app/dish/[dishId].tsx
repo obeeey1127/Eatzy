@@ -41,7 +41,12 @@ import {
   TagBadge,
 } from '../../src/components';
 import { resolveImageUrl } from '../../src/services/remote';
-import { selectDishDetail, takenDishesInSlot, useAppStore } from '../../src/store/useAppStore';
+import {
+  selectDishDetail,
+  selectMyRole,
+  takenDishesInSlot,
+  useAppStore,
+} from '../../src/store/useAppStore';
 import { isMealSlotEnded, mealSlotLabel } from '../../src/services/mock-data';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
 
@@ -65,8 +70,11 @@ function formatAmount(ingredient: DishIngredient): string {
 
 export default function DishDetailScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ dishId?: string }>();
+  const params = useLocalSearchParams<{ dishId?: string; source?: string }>();
   const dishId = params.dishId ?? '';
+  const myRole = useAppStore(selectMyRole);
+  // 从菜库进入或大厨查看时只展示纯菜式详情，不显示「加入本餐待选」，避免混淆到底加到哪一餐
+  const hideOrderingFooter = params.source === 'library' || myRole === 'CHEF';
 
   const detail = useAppStore((state) => selectDishDetail(state, dishId));
   const userId = useAppStore((state) => state.user?.id ?? null);
@@ -163,48 +171,50 @@ export default function DishDetailScreen() {
         ) : null
       }
       footer={
-        <View style={styles.footerRow}>
-          {slotEnded ? (
-            <Button
-              label={`${slotLabel}已结束，不可加菜`}
-              size="lg"
-              fullWidth
-              variant="secondary"
-              disabled
-              onPress={() => undefined}
-            />
-          ) : takenBy ? (
-            <Button
-              label={`这顿已被 ${takenBy.requesterName} 点过了`}
-              size="lg"
-              fullWidth
-              variant="secondary"
-              disabled
-              onPress={() => undefined}
-            />
-          ) : inCart ? (
-            <Button
-              label="已在待选（点此移出）"
-              size="lg"
-              fullWidth
-              variant="secondary"
-              onPress={() => removeFromCart(detail.id)}
-            />
-          ) : (
-            <Button
-              label="加入本餐待选"
-              size="lg"
-              fullWidth
-              onPress={() => {
-                addToCart(detailToSummary(detail));
-                showToast(`「${detail.name}」已加入${slotLabel}待选`, 'success');
-              }}
-            />
-          )}
-          <Text style={[typography.caption, styles.footerHint]}>
-            一顿饭里每样菜只能选一次，有人选了就换一道。
-          </Text>
-        </View>
+        hideOrderingFooter ? undefined : (
+          <View style={styles.footerRow}>
+            {slotEnded ? (
+              <Button
+                label={`${slotLabel}已结束，不可加菜`}
+                size="lg"
+                fullWidth
+                variant="secondary"
+                disabled
+                onPress={() => undefined}
+              />
+            ) : takenBy ? (
+              <Button
+                label={`这顿已被 ${takenBy.requesterName} 点过了`}
+                size="lg"
+                fullWidth
+                variant="secondary"
+                disabled
+                onPress={() => undefined}
+              />
+            ) : inCart ? (
+              <Button
+                label={`已在${slotLabel}待选（点此移出）`}
+                size="lg"
+                fullWidth
+                variant="secondary"
+                onPress={() => removeFromCart(detail.id)}
+              />
+            ) : (
+              <Button
+                label={`加入${slotLabel}待选`}
+                size="lg"
+                fullWidth
+                onPress={() => {
+                  addToCart(detailToSummary(detail));
+                  showToast(`「${detail.name}」已加入${slotLabel}待选`, 'success');
+                }}
+              />
+            )}
+            <Text style={[typography.caption, styles.footerHint]}>
+              一顿饭里每样菜只能选一次，有人选了就换一道。
+            </Text>
+          </View>
+        )
       }
     >
       {/* 封面：有图用图，没图用「菜名首字 + 瓷盘」占位，比灰块更像菜单 */}

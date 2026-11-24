@@ -13,8 +13,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   DISH_CATEGORY_LABELS,
+  MEAL_TYPES,
+  MEAL_TYPE_LABELS,
   type DishSummary,
   type MealOrder,
+  type MealType,
   type OrderItem,
   type OrderStatus,
   type OrderWish,
@@ -30,10 +33,17 @@ import {
   ItemStatusTag,
   OrderStatusTag,
   OrderWishes,
+  SegmentedCapsule,
+  SegmentedSwipePager,
   TabScaffold,
   TagBadge,
 } from '../../src/components';
-import { mealSlotLabel, getOrderAnchorTimestamp, todayCalendarDate } from '../../src/services/mock-data';
+import {
+  defaultMealSlot,
+  mealSlotLabel,
+  getOrderAnchorTimestamp,
+  todayCalendarDate,
+} from '../../src/services/mock-data';
 import {
   selectMyDishes,
   selectMyRole,
@@ -56,14 +66,6 @@ type DecideHandler = (item: OrderItem, mode: 'REJECT' | 'ADJUST') => void;
 
 /** 活跃 = 还需要大厨动手的餐次；COMPLETED / CANCELLED 不再堆在看板上 */
 const ACTIVE_STATUSES: OrderStatus[] = ['OPEN', 'LOCKED', 'APPROVED'];
-
-const FOCUS_STATUS_LABEL: Record<OrderStatus, string> = {
-  OPEN: '待审批',
-  LOCKED: '已锁单',
-  APPROVED: '已开火',
-  COMPLETED: '已完成',
-  CANCELLED: '已取消',
-};
 
 function isActiveOrder(order: MealOrder): boolean {
   return ACTIVE_STATUSES.includes(order.status);
@@ -113,7 +115,7 @@ export default function KitchenScreen() {
 
   const unfinishedCount = useAppStore(selectUnfinishedOrderCount);
 
-  /** 离当前时间点最近的一餐：默认聚焦它，而不是把三餐全铺出来 */
+  /** 离当前时间点最近的一餐：首次进入厨房时自动落在对应日期与餐次 */
   const nearestOrder = useMemo(() => {
     const now = Date.now();
     return (
@@ -124,26 +126,64 @@ export default function KitchenScreen() {
     );
   }, [activeOrders]);
 
-  /**
-   * 手动选中的餐次。只存 id：一旦这一单完结 / 取消，
-   * `focusedOrder` 会自动回落给 nearestOrder，不需要在事件里手改。
-   */
-  const [pinnedOrderId, setPinnedOrderId] = useState<string | null>(null);
-  useEffect(() => {
-    if (pinnedOrderId && !activeOrders.some((order) => order.id === pinnedOrderId)) {
-      setPinnedOrderId(null);
-    }
-  }, [activeOrders, pinnedOrderId]);
+  const initialSlot = useMemo(() => defaultMealSlot(), []);
+  const [selectedDate, setSelectedDate] = useState<string>(
+    () => nearestOrder?.mealDate ?? initialSlot.mealDate,
+  );
+  const [selectedMeal, setSelectedMeal] = useState<MealType>(
+    () => nearestOrder?.mealType ?? initialSlot.mealType,
+  );
+  const hasAutoAlignedRef = useMemo(() => ({ done: false }), []);
 
-  const focusedOrder = useMemo(() => {
-    const pinned = pinnedOrderId
-      ? activeOrders.find((order) => order.id === pinnedOrderId)
-      : undefined;
-    return pinned ?? nearestOrder;
-  }, [activeOrders, nearestOrder, pinnedOrderId]);
+  // 远端订单首次拉回后，若当前还没手动切过且存在活跃订单，自动对焦到离此刻最近的那一餐
+  useEffect(() => {
+    if (!hasAutoAlignedRef.done && nearestOrder) {
+      hasAutoAlignedRef.done = true;
+      setSelectedDate(nearestOrder.mealDate);
+      setSelectedMeal(nearestOrder.mealType);
+    }
+  }, [hasAutoAlignedRef, nearestOrder]);
+
+  /** 可选日期：始终含今天 + 所有有未完结订单的日期 */
+  const availableDates = useMemo(() => {
+    const set = new Set<string>([today]);
+    for (const order of activeOrders) {
+      set.add(order.mealDate);
+    }
+    return Array.from(set).sort();
+  }, [activeOrders, today]);
+
+  useEffect(() => {
+    if (!availableDates.includes(selectedDate)) {
+      setSelectedDate(availableDates[0] ?? today);
+    }
+  }, [availableDates, selectedDate, today]);
+
+  /** 当前选中日期下，按早/中/晚映射活跃订单 */
+  const orderByMeal = useMemo(() => {
+    const map = new Map<MealType, MealOrder>();
+    for (const order of activeOrders) {
+      if (order.mealDate === selectedDate && !map.has(order.mealType)) {
+        map.set(order.mealType, order);
+      }
+    }
+    return map;
+  }, [activeOrders, selectedDate]);
+
+  const focusedOrder = orderByMeal.get(selectedMeal) ?? null;
 
   /** 「大厨加菜」只能往聚焦这一单的 OPEN 状态里加：LOCKED/APPROVED 要先解锁（§5 风险 13） */
   const addTargetOrder = focusedOrder && focusedOrder.status === 'OPEN' ? focusedOrder : null;
+
+  const mealOptions = useMemo(
+    () =>
+      MEAL_TYPES.map((mealType) => ({
+        key: mealType,
+        label: MEAL_TYPE_LABELS[mealType],
+        dot: orderByMeal.has(mealType),
+      })),
+    [orderByMeal],
+  );
 
   // 深链守卫：食客直接打开 /(tabs)/kitchen 时回点餐页
   if (myRole === 'DINER') {
@@ -321,45 +361,51 @@ export default function KitchenScreen() {
         />
       </Card>
 
-      {activeOrders.length === 0 ? (
-        <EmptyState
-          illustration="empty-orders"
-          title="现在没有待处理的餐次"
-          description="等家人点一单，或者先把拿手菜放进菜库，下一顿就有得点。"
-          actionLabel="去菜库添菜"
-          onAction={() => router.push('/(tabs)/dishes')}
+      {/* 日期切换大胶囊（存在跨天未完结订单时展示） */}
+      {availableDates.length >= 2 ? (
+        <SegmentedCapsule
+          options={availableDates.map((date) => ({
+            key: date,
+            label: date === today ? '今天' : date.slice(5).replace('-', '/'),
+            dot: activeOrders.some((order) => order.mealDate === date),
+          }))}
+          value={selectedDate}
+          onChange={(nextDate) => {
+            hasAutoAlignedRef.done = true;
+            setSelectedDate(nextDate);
+          }}
+          tone="card"
+          size="sm"
         />
-      ) : (
-        <>
-          {/* 多个未完结餐次时才给一排切换胶囊：一屏永远只炸一张单，不再满屏堆叠 */}
-          {activeOrders.length >= 2 ? (
-            <View style={styles.focusChips}>
-              {activeOrders.map((order) => {
-                const active = focusedOrder?.id === order.id;
-                return (
-                  <Pressable
-                    key={order.id}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                    onPress={() => setPinnedOrderId(order.id)}
-                    style={[styles.focusChip, active ? styles.focusChipActive : null]}
-                  >
-                    <Text
-                      style={[styles.focusChipText, active ? styles.focusChipTextActive : null]}
-                      numberOfLines={1}
-                    >
-                      {mealSlotLabel(order.mealDate, order.mealType)} ·{' '}
-                      {FOCUS_STATUS_LABEL[order.status]}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          ) : null}
+      ) : null}
 
-          {focusedOrder ? renderOrder(focusedOrder) : null}
-        </>
-      )}
+      {/* 大胶囊包裹早/中/晚 + 左右滑动切换餐次卡片（滑块跟手滑动） */}
+      <SegmentedSwipePager
+        options={mealOptions}
+        value={selectedMeal}
+        onChange={(nextMeal) => {
+          hasAutoAlignedRef.done = true;
+          setSelectedMeal(nextMeal);
+        }}
+        tone="ink"
+        size="md"
+        hint="左右滑动卡片或上方胶囊切换早 / 午 / 晚餐"
+        renderPage={(option) => {
+          const mealOrder = orderByMeal.get(option.key) ?? null;
+          if (mealOrder) {
+            return renderOrder(mealOrder);
+          }
+          return (
+            <EmptyState
+              illustration="empty-orders"
+              title={`${mealSlotLabel(selectedDate, option.key)}暂时没人点单`}
+              description="左右滑看看其他餐次，或者先去菜库添两道拿手菜，下一顿就有得点。"
+              actionLabel="去菜库添菜"
+              onAction={() => router.push('/(tabs)/dishes')}
+            />
+          );
+        }}
+      />
 
       {/* 大厨加菜：只列自己的菜（加菜必须通过归属校验），绑定当前聚焦的这一单 */}
       <BottomSheet

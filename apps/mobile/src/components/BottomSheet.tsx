@@ -4,8 +4,9 @@
  * 为什么抽出来：Wave 3 有 6 个页面要弹浮层，每个页面自己写一遍 Modal + scrim + 圆角 +
  * 键盘避让，会写出 6 套略有差异的边距。统一在这里控制，视觉走查只改一处。
  */
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import {
+  Animated,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -46,6 +47,21 @@ export function BottomSheet({
   maxHeightRatio = 0.88,
   contentStyle,
 }: BottomSheetProps) {
+  const slideY = useRef(new Animated.Value(36)).current;
+
+  useEffect(() => {
+    if (!visible) {
+      return;
+    }
+    slideY.setValue(36);
+    Animated.spring(slideY, {
+      toValue: 0,
+      tension: 120,
+      friction: 16,
+      useNativeDriver: true,
+    }).start();
+  }, [slideY, visible]);
+
   return (
     <Modal
       visible={visible}
@@ -59,41 +75,48 @@ export function BottomSheet({
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <Pressable style={styles.scrim} onPress={onClose} accessibilityLabel="关闭浮层">
-          {/* 内层 Pressable 只为吞掉冒泡，点内容区不会误关 */}
-          <Pressable
-            style={[styles.sheet, { maxHeight: `${Math.round(maxHeightRatio * 100)}%` }]}
-            onPress={() => undefined}
+          {/* 内层 Animated.View + Pressable 实现顺滑上滑过渡且吞掉冒泡 */}
+          <Animated.View
+            style={[
+              styles.sheet,
+              {
+                maxHeight: `${Math.round(maxHeightRatio * 100)}%`,
+                transform: [{ translateY: slideY }],
+              },
+            ]}
           >
-            <View style={styles.handle} />
-            {title ? (
-              <View style={styles.header}>
-                <View style={styles.headerText}>
-                  <Text style={[typography.h2, styles.title]}>{title}</Text>
-                  {subtitle ? (
-                    <Text style={[typography.caption, styles.subtitle]}>{subtitle}</Text>
-                  ) : null}
+            <Pressable style={styles.sheetInner} onPress={() => undefined}>
+              <View style={styles.handle} />
+              {title ? (
+                <View style={styles.header}>
+                  <View style={styles.headerText}>
+                    <Text style={[typography.h2, styles.title]}>{title}</Text>
+                    {subtitle ? (
+                      <Text style={[typography.caption, styles.subtitle]}>{subtitle}</Text>
+                    ) : null}
+                  </View>
+                  <Pressable onPress={onClose} hitSlop={10} accessibilityLabel="收起">
+                    <Text style={[typography.caption, styles.close]}>收起 ▾</Text>
+                  </Pressable>
                 </View>
-                <Pressable onPress={onClose} hitSlop={10} accessibilityLabel="收起">
-                  <Text style={[typography.caption, styles.close]}>收起 ▾</Text>
-                </Pressable>
-              </View>
-            ) : null}
+              ) : null}
 
-            {scrollable ? (
-              <ScrollView
-                style={styles.flex}
-                contentContainerStyle={[styles.content, contentStyle]}
-                showsVerticalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled"
-              >
-                {children}
-              </ScrollView>
-            ) : (
-              <View style={[styles.content, contentStyle]}>{children}</View>
-            )}
+              {scrollable ? (
+                <ScrollView
+                  style={styles.flex}
+                  contentContainerStyle={[styles.content, contentStyle]}
+                  showsVerticalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                >
+                  {children}
+                </ScrollView>
+              ) : (
+                <View style={[styles.content, contentStyle]}>{children}</View>
+              )}
 
-            {footer ? <View style={styles.footer}>{footer}</View> : null}
-          </Pressable>
+              {footer ? <View style={styles.footer}>{footer}</View> : null}
+            </Pressable>
+          </Animated.View>
         </Pressable>
       </KeyboardAvoidingView>
     </Modal>
@@ -116,7 +139,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.lg,
     paddingTop: space.xs,
     paddingBottom: space.xl,
+  },
+  sheetInner: {
     gap: space.sm,
+    flexShrink: 1,
   },
   handle: {
     alignSelf: 'center',

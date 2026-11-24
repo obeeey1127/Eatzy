@@ -48,3 +48,15 @@ export { HandoverBanner } from './HandoverBanner';
 export { FormField, type FormFieldProps } from './FormField';
 export { ConsentRow, type ConsentRowProps } from './ConsentRow';
 export { TabScaffold, type TabScaffoldProps } from './TabScaffold';
+export {
+  SegmentedCapsule,
+  SegmentedSwipePager,
+  type SegmentedCapsuleProps,
+  type SegmentedOption,
+  type SegmentedSwipePagerProps,
+} from './SegmentedCapsule';
+export {
+  DateRangeFilterBar,
+  type DateFilterPreset,
+  type DateRangeFilterBarProps,
+} from './DateRangeFilterBar';

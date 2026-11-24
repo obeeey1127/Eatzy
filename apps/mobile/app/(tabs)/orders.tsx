@@ -1,19 +1,15 @@
 /**
- * P11 我的订单（食客视角）：按日期查询本人点单（默认今天，减轻查询压力）+ 电商式三档餐后评价。
- *
- * v1.5 升级：
- *  - 需求 #9：默认仅展示当天订单，支持切换「今天 / 昨天 / 近 7 天 / 按日 ‹ YYYY-MM-DD ›」按需查询；
- *  - 需求 #7：彻底移除「去菜库写复盘」入口，已完结订单内每道菜直接三档打分（优 / 良 / 中），
- *    并显示「剩 N 天自动默认好评」倒计时提示。
+ * P11 我的订单（食客视角）：默认只查今天，支持点击中间日期栏按具体某一天或起止日期区间查询。
  */
 import { Redirect, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { AUTO_REVIEW_DAYS, MEAL_TYPE_LABELS, type MealOrder } from '@eatzy/shared';
 
 import {
   Button,
   Card,
+  DateRangeFilterBar,
   DiningMetaBar,
   DishFeedbackBar,
   EmptyState,
@@ -21,6 +17,7 @@ import {
   OrderStatusTag,
   OrderWishes,
   TabScaffold,
+  type DateFilterPreset,
 } from '../../src/components';
 import {
   addDaysToCalendarDate,
@@ -34,22 +31,6 @@ import {
   type OrderDateRange,
 } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
-
-type PresetKey = 'TODAY' | 'YESTERDAY' | 'WEEK' | 'CUSTOM';
-
-function rangeForPreset(preset: PresetKey, customDate: string): OrderDateRange {
-  const today = todayCalendarDate();
-  if (preset === 'TODAY') {
-    return { date: today };
-  }
-  if (preset === 'YESTERDAY') {
-    return { date: addDaysToCalendarDate(today, -1) };
-  }
-  if (preset === 'WEEK') {
-    return { fromDate: addDaysToCalendarDate(today, -6), toDate: today };
-  }
-  return { date: customDate };
-}
 
 function reviewDaysLeft(order: MealOrder): number {
   const completedMs = Date.parse(order.completedAt ?? order.updatedAt);
@@ -68,13 +49,10 @@ export default function OrdersScreen() {
   const userId = useAppStore((state) => state.user?.id ?? null);
   const loadOrdersByDateRange = useAppStore((state) => state.loadOrdersByDateRange);
 
-  const [preset, setPreset] = useState<PresetKey>('TODAY');
-  const [customDate, setCustomDate] = useState(todayCalendarDate);
-
-  const activeRange = useMemo(
-    () => rangeForPreset(preset, customDate),
-    [preset, customDate],
-  );
+  const [preset, setPreset] = useState<DateFilterPreset>('TODAY');
+  const [activeRange, setActiveRange] = useState<OrderDateRange>(() => ({
+    date: todayCalendarDate(),
+  }));
 
   useEffect(() => {
     void loadOrdersByDateRange(activeRange);
@@ -108,100 +86,41 @@ export default function OrdersScreen() {
     return <Redirect href="/(tabs)/kitchen" />;
   }
 
-  const shiftCustomDate = (delta: number) => {
-    setPreset('CUSTOM');
-    setCustomDate((prev) => addDaysToCalendarDate(prev, delta));
-  };
-
   return (
     <TabScaffold
       title="我的订单"
       subtitle={
         myOrders.length > 0
-          ? `${preset === 'TODAY' ? '今天' : preset === 'YESTERDAY' ? '昨天' : preset === 'WEEK' ? '近 7 天' : customDate} · ${myOrders.length} 个餐次`
-          : '默认只查今天，可按日期切换历史'
+          ? `${myOrders.length} 个餐次 · 点击日期可查单日或区间`
+          : '默认只查今天，点日期可查任意单日或区间'
       }
     >
-      {/* v1.5 需求 #9：日期筛选栏（默认当天，减轻全量查询压力） */}
-      <View style={styles.filterBlock}>
-        <View style={styles.presetRow}>
-          {(
-            [
-              { key: 'TODAY' as PresetKey, label: '今天' },
-              { key: 'YESTERDAY' as PresetKey, label: '昨天' },
-              { key: 'WEEK' as PresetKey, label: '近 7 天' },
-            ]
-          ).map((item) => {
-            const active = preset === item.key;
-            return (
-              <Pressable
-                key={item.key}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                onPress={() => setPreset(item.key)}
-                style={[styles.presetChip, active ? styles.presetChipActive : null]}
-              >
-                <Text style={[styles.presetText, active ? styles.presetTextActive : null]}>
-                  {item.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-        <View style={styles.dateStepper}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="前一天"
-            onPress={() => shiftCustomDate(-1)}
-            style={styles.stepBtn}
-          >
-            <Text style={styles.stepBtnText}>‹ 前一天</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setPreset('CUSTOM')}
-            style={[
-              styles.dateDisplay,
-              preset === 'CUSTOM' ? styles.dateDisplayActive : null,
-            ]}
-          >
-            <Text
-              style={[
-                styles.dateDisplayText,
-                preset === 'CUSTOM' ? styles.dateDisplayTextActive : null,
-              ]}
-            >
-              {preset === 'WEEK'
-                ? `${addDaysToCalendarDate(todayCalendarDate(), -6)} ~ ${todayCalendarDate()}`
-                : activeRange.date ?? customDate}
-            </Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="后一天"
-            onPress={() => shiftCustomDate(1)}
-            style={styles.stepBtn}
-          >
-            <Text style={styles.stepBtnText}>后一天 ›</Text>
-          </Pressable>
-        </View>
-      </View>
+      <DateRangeFilterBar
+        preset={preset}
+        range={activeRange}
+        onChange={(nextPreset, nextRange) => {
+          setPreset(nextPreset);
+          setActiveRange(nextRange);
+        }}
+      />
 
       {myOrders.length === 0 ? (
         <EmptyState
           illustration="empty-orders"
-          title={preset === 'TODAY' ? '今天还没有点过菜' : '这个日期没有订单记录'}
+          title={preset === 'TODAY' ? '今天还没有点过菜' : '这段时间没有订单记录'}
           description={
             preset === 'TODAY'
-              ? '挑几道想吃的，提交后大厨会在「厨房」里看到；想查之前的点上方「昨天 / 近 7 天」。'
-              : '换个日期看看，或者回到今天去点餐。'
+              ? '挑几道想吃的，提交后大厨会在「厨房」里看到；想查之前的点上方日期栏选择区间。'
+              : '换个日期区间看看，或者回到今天去点餐。'
           }
           actionLabel={preset === 'TODAY' ? '去点餐' : '看近 7 天'}
           onAction={() => {
             if (preset === 'TODAY') {
               router.replace('/(tabs)/diner');
             } else {
+              const today = todayCalendarDate();
               setPreset('WEEK');
+              setActiveRange({ fromDate: addDaysToCalendarDate(today, -6), toDate: today });
             }
           }}
         />
@@ -328,7 +247,6 @@ export default function OrdersScreen() {
                 </Text>
               ) : null}
 
-              {/* v1.5 需求 #7：食客直接在本单评价，不再跳去菜库写复盘 */}
               {order.status === 'COMPLETED' && ratableItems.length > 0 ? (
                 <Text
                   style={[
@@ -350,79 +268,6 @@ export default function OrdersScreen() {
 }
 
 const styles = StyleSheet.create({
-  filterBlock: {
-    gap: space.xs,
-  },
-  presetRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.xs,
-  },
-  presetChip: {
-    flex: 1,
-    minHeight: 36,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    backgroundColor: colors.bgCard,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: space.sm,
-  },
-  presetChipActive: {
-    backgroundColor: colors.ink,
-    borderColor: colors.ink,
-  },
-  presetText: {
-    fontFamily: fonts.body,
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.inkSoft,
-  },
-  presetTextActive: {
-    color: colors.bgCard,
-  },
-  dateStepper: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.xs,
-  },
-  stepBtn: {
-    minHeight: 34,
-    paddingHorizontal: space.sm,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    backgroundColor: colors.bgCard,
-    justifyContent: 'center',
-  },
-  stepBtnText: {
-    fontFamily: fonts.body,
-    fontSize: 12,
-    color: colors.inkSoft,
-    fontWeight: '600',
-  },
-  dateDisplay: {
-    flex: 1,
-    minHeight: 34,
-    borderRadius: radius.pill,
-    backgroundColor: colors.bgSunken,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: space.sm,
-  },
-  dateDisplayActive: {
-    backgroundColor: colors.cinnabarWash,
-  },
-  dateDisplayText: {
-    fontFamily: fonts.body,
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.ink,
-  },
-  dateDisplayTextActive: {
-    color: colors.cinnabar,
-  },
   orderCard: {
     gap: space.sm,
   },
