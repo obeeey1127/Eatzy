@@ -1,23 +1,22 @@
 /**
- * 本餐「是否回家吃饭」（v1.8 Item #5）。
+ * 本餐「是否回家吃饭」（v1.9 极致瘦身版）。
  *
  * 一份组件吃三种视角，因为这三段文案必须永远一致——分散到厨房看板与三餐看板各写一遍，
  * 必然出现「厨房说 2 人、食客看到 3 人」这种最伤信任的偏差。
  *
- *  大厨（CHEF）：只读，展示 `🏠 本餐回家吃饭：N 人` + 已确认成员昵称胶囊。
- *  食客（DINER）：
- *    未确认 → 暖色引导卡 + 两颗全字按钮（我回家吃 / 这顿不回）；
- *    已回家 → ✓ 已确认 + 轻按钮「改不回家」；
- *    不回家 → 灰字说明（仅可查看，不能点菜）+ 轻按钮「改成回家吃」。
+ *  v1.9 高度纪律（v1.8 那版把空间全吃光了，菜品列表被挤到首屏之外）：
+ *    只读 / 已确认 → 一条 38~42pt 的紧凑单行胶囊条，最多右侧一枚 28pt 文字切换胶囊；
+ *    未确认       → 紧凑两行（标题 + 人数 / 并排两颗 sm 按钮），表态完就收回单行。
+ *  绝不再用 44pt 高的 Button 堆叠成卡片。
  */
-import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import type {
   AttendanceDisplayStatus,
   AttendanceStatus,
   MealSlotAttendance,
 } from '@eatzy/shared';
 
-import { colors, fonts, hairline, radius, space, typography } from '../theme/tokens';
+import { colors, fonts, hairline, radius, space } from '../theme/tokens';
 import { Button } from './Button';
 
 export interface MealAttendancePanelProps {
@@ -32,7 +31,10 @@ export interface MealAttendancePanelProps {
   /** 「今天晚餐」这类人类可读标签，用在按钮反馈文案里 */
   mealLabel: string;
   isChef: boolean;
-  /** 大厨视角：只显示人数与名单，不显示食客操作条 */
+  /**
+   * 只读：大厨视角，或**餐次已结束**的食客视角。
+   * 只展示一行人数信息，任何「我回家吃 / 这顿不回 / 改不回」都不出现。
+   */
   readOnly?: boolean;
   busy?: boolean;
   onSetStatus: (status: AttendanceStatus) => void;
@@ -42,7 +44,6 @@ export interface MealAttendancePanelProps {
 export function MealAttendancePanel({
   slot,
   myStatus,
-  mealLabel,
   isChef,
   readOnly = false,
   busy = false,
@@ -53,179 +54,176 @@ export function MealAttendancePanel({
   const diningCount = Math.max(1, slot?.diningCount ?? diningMembers.length ?? 1);
   const effectiveStatus: AttendanceDisplayStatus =
     myStatus ?? slot?.myStatus ?? 'UNCONFIRMED';
+  const diningNames = diningMembers.map((member) => member.nickname).join('、');
 
-  return (
-    <View style={[styles.root, style]}>
-      {/* 人数行：无论哪个视角，这一行都是同一句话 */}
-      <View style={styles.headRow}>
-        <Text style={styles.headTitle}>🏠 本餐回家吃饭：{diningCount} 人</Text>
-        {isChef ? <Text style={styles.headHint}>含大厨</Text> : null}
+  // 只读（大厨 / 餐次已结束）：一行说清人数与名单，不带任何按钮
+  if (readOnly || isChef) {
+    return (
+      <View style={[styles.bar, style]}>
+        <Text style={styles.barMain} numberOfLines={1}>
+          🏠 本餐 {diningCount} 人用餐
+          {diningNames.length > 0 ? (
+            <Text style={styles.barSub}>（{diningNames}）</Text>
+          ) : null}
+        </Text>
       </View>
+    );
+  }
 
-      {diningMembers.length > 0 ? (
-        <View style={styles.memberRow}>
-          {diningMembers.map((member) => (
-            <View key={member.userId} style={styles.memberPill}>
-              <Text style={styles.memberPillText} numberOfLines={1}>
-                {member.nickname}
-              </Text>
-            </View>
-          ))}
+  // 未确认：唯一允许占两行的场景，因为这里「等你表态」
+  if (effectiveStatus === 'UNCONFIRMED') {
+    return (
+      <View style={[styles.prompt, style]}>
+        <View style={styles.promptHead}>
+          <Text style={styles.promptTitle} numberOfLines={1}>
+            🏠 本餐回家吃饭吗？
+          </Text>
+          <Text style={styles.promptCount} numberOfLines={1}>
+            已有 {diningCount} 人
+          </Text>
         </View>
-      ) : null}
+        <View style={styles.promptActions}>
+          <Button
+            label="🏠 我回家吃"
+            size="sm"
+            style={styles.promptButton}
+            loading={busy}
+            onPress={() => onSetStatus('DINING')}
+          />
+          <Button
+            label="🚶 这顿不回"
+            variant="secondary"
+            size="sm"
+            style={styles.promptButton}
+            disabled={busy}
+            onPress={() => onSetStatus('NOT_DINING')}
+          />
+        </View>
+      </View>
+    );
+  }
 
-      {readOnly || isChef ? null : (
-        <>
-          {effectiveStatus === 'UNCONFIRMED' ? (
-            <View style={styles.callout}>
-              <Text style={styles.calloutTitle}>这顿饭你回家吃吗？</Text>
-              <Text style={[typography.caption, styles.calloutDesc]}>
-                确认回家吃饭后即可点菜，大厨也会按人数备菜。
-              </Text>
-              <View style={styles.actionRow}>
-                <Button
-                  label="🏠 我回家吃"
-                  size="md"
-                  style={styles.actionButton}
-                  loading={busy}
-                  onPress={() => onSetStatus('DINING')}
-                />
-                <Button
-                  label="🚶 这顿不回"
-                  variant="secondary"
-                  size="md"
-                  style={styles.actionButton}
-                  disabled={busy}
-                  onPress={() => onSetStatus('NOT_DINING')}
-                />
-              </View>
-            </View>
-          ) : effectiveStatus === 'DINING' ? (
-            <View style={styles.statusRow}>
-              <Text style={styles.diningText}>✓ 已确认{mealLabel}回家吃饭</Text>
-              <Button
-                label="改不回家"
-                variant="ghost"
-                size="sm"
-                compact
-                disabled={busy}
-                onPress={() => onSetStatus('NOT_DINING')}
-              />
-            </View>
-          ) : (
-            <View style={styles.statusRow}>
-              <Text style={[typography.caption, styles.notDiningText]}>
-                已标记{mealLabel}不回家吃饭（仅可查看，不能点菜）
-              </Text>
-              <Button
-                label="改成回家吃"
-                variant="ghost"
-                size="sm"
-                compact
-                disabled={busy}
-                onPress={() => onSetStatus('DINING')}
-              />
-            </View>
-          )}
-        </>
-      )}
+  const dining = effectiveStatus === 'DINING';
+
+  // 已确认：一条紧凑胶囊条，右侧只留一枚 28pt 文字切换
+  return (
+    <View style={[styles.bar, style]}>
+      <Text style={styles.barMain} numberOfLines={1}>
+        {dining ? `🏠 回家吃 · ${diningCount}人` : '🚶 本餐不回 · 仅查看'}
+        <Text style={styles.barSub}>
+          {dining
+            ? diningNames.length > 0
+              ? `（${diningNames}）`
+              : ''
+            : ` · ${diningCount}人吃`}
+        </Text>
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={dining ? '改成这顿不回家吃' : '改成回家吃'}
+        accessibilityState={{ disabled: busy, busy }}
+        disabled={busy}
+        // 28pt 高 + 8pt hitSlop = 44pt 热区，既保住紧凑高度又不丢触控规范
+        hitSlop={8}
+        onPress={() => onSetStatus(dining ? 'NOT_DINING' : 'DINING')}
+        style={({ pressed }) => [
+          styles.switchChip,
+          pressed ? styles.switchChipPressed : null,
+          busy ? styles.switchChipBusy : null,
+        ]}
+      >
+        <Text style={styles.switchChipText}>
+          {busy ? '切换中…' : dining ? '改不回' : '改回家'}
+        </Text>
+      </Pressable>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: {
+  // 单行胶囊条：38~42pt 总高，把纵向空间还给菜品列表
+  bar: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: space.xs,
+    minHeight: 38,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderWidth: hairline,
     borderColor: colors.line,
-    borderRadius: radius.md,
-    backgroundColor: colors.bgSunken,
-    paddingHorizontal: space.sm,
-    paddingVertical: space.xs,
-  },
-  headRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  headTitle: {
-    flexShrink: 1,
-    fontFamily: fonts.body,
-    fontSize: 14,
-    fontWeight: '700',
-    color: colors.ink,
-  },
-  headHint: {
-    fontFamily: fonts.body,
-    fontSize: 11,
-    color: colors.inkMuted,
-  },
-  memberRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 4,
-  },
-  memberPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
     borderRadius: radius.pill,
-    backgroundColor: colors.mossWash,
-    borderWidth: hairline,
-    borderColor: colors.moss,
-    maxWidth: '100%',
+    backgroundColor: colors.bgSunken,
   },
-  memberPillText: {
-    fontFamily: fonts.body,
-    fontSize: 11,
-    lineHeight: 16,
-    fontWeight: '600',
-    color: colors.moss,
-  },
-  // 未确认：暖色引导卡（唯一一处用赭黄实底的地方，因为这是「等你表态」）
-  callout: {
-    gap: 4,
-    borderRadius: radius.sm,
-    backgroundColor: colors.amberWash,
-    borderWidth: hairline,
-    borderColor: colors.amber,
-    paddingHorizontal: space.sm,
-    paddingVertical: space.xs,
-    marginTop: 2,
-  },
-  calloutTitle: {
-    fontFamily: fonts.body,
-    fontSize: 14,
-    fontWeight: '700',
-    color: colors.ink,
-  },
-  calloutDesc: {
-    color: colors.inkSoft,
-  },
-  actionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.xs,
-    marginTop: 2,
-  },
-  actionButton: {
+  barMain: {
     flex: 1,
-  },
-  statusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: space.xs,
-  },
-  diningText: {
-    flexShrink: 1,
     fontFamily: fonts.body,
     fontSize: 13,
+    lineHeight: 18,
     fontWeight: '700',
-    color: colors.moss,
+    color: colors.ink,
   },
-  notDiningText: {
-    flexShrink: 1,
-    color: colors.inkSoft,
+  barSub: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '400',
+    color: colors.inkMuted,
+  },
+  switchChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    minHeight: 28,
+    justifyContent: 'center',
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgCard,
+  },
+  switchChipPressed: {
+    backgroundColor: colors.cinnabarWash,
+  },
+  // 弱网 / 慢请求时给明确反馈：按钮变淡 + 文案变「切换中…」，不再毫无反应
+  switchChipBusy: {
+    opacity: 0.55,
+  },
+  switchChipText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.cinnabar,
+  },
+  // 未确认：紧凑两行，不再套一层暖色卡片
+  prompt: {
+    gap: space.xs,
+    padding: 10,
+    borderWidth: hairline,
+    borderColor: colors.amber,
+    borderRadius: radius.md,
+    backgroundColor: colors.amberWash,
+  },
+  promptHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
+  promptTitle: {
+    flex: 1,
+    fontFamily: fonts.body,
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  promptCount: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.inkMuted,
+  },
+  promptActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
+  promptButton: {
+    flex: 1,
   },
 });
 

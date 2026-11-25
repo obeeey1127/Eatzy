@@ -6,7 +6,16 @@
  *  - 搭配 SegmentedSwipePager 时，左右滑动下方卡片会实时驱动胶囊内滑块逐像素跟手移动；
  *  - 纯 React Native Animated 实现，iOS / Android / Web 三端一致、零新增原生依赖。
  */
-import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import {
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import {
   Animated,
   PanResponder,
@@ -43,6 +52,12 @@ export interface SegmentedCapsuleProps<T extends string = string> {
   tone?: 'ink' | 'card';
   /** 尺寸：md 默认 42pt，sm 紧凑 34pt */
   size?: 'sm' | 'md';
+  /**
+   * 允许「再次点击已选中项」也回调 onChange 的 key 白名单（默认空）。
+   * 为「自选区间」这类**动作型**选项准备：它既是当前状态，又必须能反复唤起选择器，
+   * 否则已经处于 CUSTOM 态时再点就毫无反应（v1.9 修的就是这个）。
+   */
+  allowReselectKeys?: readonly T[];
   style?: StyleProp<ViewStyle>;
 }
 
@@ -55,6 +70,7 @@ export function SegmentedCapsule<T extends string = string>({
   scrollProgress,
   tone = 'ink',
   size = 'md',
+  allowReselectKeys,
   style,
 }: SegmentedCapsuleProps<T>) {
   const count = Math.max(1, options.length);
@@ -201,8 +217,9 @@ export function SegmentedCapsule<T extends string = string>({
             accessibilityState={{ selected: active }}
             onPress={() => {
               // 点已在选中的胶囊不该再跑一次 onChange：重复触发会把父页的
-              // setState（如餐次）重跑一遍，在 Web 上还会白澀一个滚动帧（v1.7 review P1-1）
-              if (active) {
+              // setState（如餐次）重跑一遍，在 Web 上还会白澀一个滚动帧（v1.7 review P1-1）。
+              // 例外：allowReselectKeys 里的「动作型」选项必须能重复触发。
+              if (active && !allowReselectKeys?.includes(option.key)) {
                 return;
               }
               onChange(option.key);
@@ -248,6 +265,28 @@ export interface SegmentedSwipePagerProps<T extends string = string> {
   pagerStyle?: StyleProp<ViewStyle>;
   /** 可选提示文案（如「左右滑动切换早中晚餐」） */
   hint?: string;
+  /**
+   * 为 true 时不内部渲染胶囊。
+   * v1.9 吸顶：胶囊被页面提到 `TabScaffold` 的 stickyHeader 里固定住了，
+   * 这里只负责滑动容器本体，否则会出现「两颗胶囊」并且进度不同步。
+   */
+  hideCapsule?: boolean;
+  /**
+   * 外部进度值：传入后水平滑动进度直接写进它，
+   * 吸顶的 `<SegmentedCapsule scrollProgress={externalProgress} />` 才能逐像素跟手。
+   */
+  externalProgress?: Animated.Value;
+  /**
+   * 命令式句柄：点吸顶胶囊时调 `scrollToKey(next)`，
+   * 既能触发 onChange，又能保持 `scrollTo({ animated: true })` 的顺滑动画
+   * （而不会被「外部 value 变化 → 无动画对齐」的 effect 打断）。
+   */
+  pagerRef?: RefObject<SegmentedSwipePagerHandle<T> | null>;
+}
+
+export interface SegmentedSwipePagerHandle<T extends string = string> {
+  /** 按 key 平滑滚到对应页；会同时触发 onChange */
+  scrollToKey: (key: T) => void;
 }
 
 export function SegmentedSwipePager<T extends string = string>({
@@ -260,6 +299,9 @@ export function SegmentedSwipePager<T extends string = string>({
   capsuleStyle,
   pagerStyle,
   hint,
+  hideCapsule = false,
+  externalProgress,
+  pagerRef,
 }: SegmentedSwipePagerProps<T>) {
   const activeIndex = Math.max(
     0,
@@ -268,7 +310,8 @@ export function SegmentedSwipePager<T extends string = string>({
 
   const [pageWidth, setPageWidth] = useState(0);
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
-  const scrollProgress = useRef(new Animated.Value(activeIndex)).current;
+  const internalProgress = useRef(new Animated.Value(activeIndex)).current;
+  const scrollProgress = externalProgress ?? internalProgress;
   /** 防抖提交定时器（Web 端滑动全靠它落页） */
   const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 父组件传进来的 value 随时变，防抖回调必须读最新值，不然会反复提交同一个页码 */
@@ -296,6 +339,16 @@ export function SegmentedSwipePager<T extends string = string>({
   // 无动画 scrollTo 把它们打断，否则就是 P1-2 那个动画被吃掉的老毛病。
   useEffect(() => {
     if (pageWidth <= 0) {
+      // 还没首帧布局：吸顶胶囊用的是外部 progress，这里补一个弹簧兜底，
+      // 否则点胶囊后滑块不动，得等布局完成才有反应。
+      if (externalProgress) {
+        Animated.spring(externalProgress, {
+          toValue: activeIndex,
+          tension: 120,
+          friction: 16,
+          useNativeDriver: true,
+        }).start();
+      }
       return;
     }
     if (selfDrivenIndexRef.current === activeIndex) {
@@ -304,7 +357,7 @@ export function SegmentedSwipePager<T extends string = string>({
     }
     scrollRef.current?.scrollTo({ x: activeIndex * pageWidth, y: 0, animated: false });
     scrollProgress.setValue(activeIndex);
-  }, [activeIndex, pageWidth, scrollProgress]);
+  }, [activeIndex, externalProgress, pageWidth, scrollProgress]);
 
   const handleCapsuleChange = (nextKey: T) => {
     const nextIndex = options.findIndex((item) => item.key === nextKey);
@@ -324,6 +377,16 @@ export function SegmentedSwipePager<T extends string = string>({
       }).start();
     }
   };
+
+  // 吸顶胶囊在页面外面，只能通过句柄驱动这里滚动；走的就是同一条
+  // handleCapsuleChange（onChange + 顺滑 scrollTo），动画不会被对齐 effect 打断。
+  const handleCapsuleChangeRef = useRef(handleCapsuleChange);
+  handleCapsuleChangeRef.current = handleCapsuleChange;
+  useImperativeHandle(
+    pagerRef,
+    () => ({ scrollToKey: (key: T) => handleCapsuleChangeRef.current(key) }),
+    [pagerRef],
+  );
 
   const commitPageFromOffset = (offsetX: number) => {
     if (pageWidth <= 0) {
@@ -376,15 +439,17 @@ export function SegmentedSwipePager<T extends string = string>({
 
   return (
     <View style={styles.pagerWrap}>
-      <SegmentedCapsule
-        options={options}
-        value={value}
-        onChange={handleCapsuleChange}
-        scrollProgress={pageWidth > 0 ? scrollProgress : undefined}
-        tone={tone}
-        size={size}
-        style={capsuleStyle}
-      />
+      {hideCapsule ? null : (
+        <SegmentedCapsule
+          options={options}
+          value={value}
+          onChange={handleCapsuleChange}
+          scrollProgress={pageWidth > 0 ? scrollProgress : undefined}
+          tone={tone}
+          size={size}
+          style={capsuleStyle}
+        />
+      )}
 
       {hint ? <Text style={styles.swipeHint}>{hint}</Text> : null}
 

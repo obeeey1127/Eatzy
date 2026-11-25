@@ -21,8 +21,8 @@ import {
 
 import { colors, fonts, hairline, radius, space, typography } from '../theme/tokens';
 
-/** 家常菜最常用的四档口味，比 shared 的 QUICK_TASTE_TAGS 更聚焦「单菜」粒度 */
-export const QUICK_DISH_REMARK_TAGS = ['少辣', '不要香菜', '少盐', '清淡'] as const;
+/** 家常菜最常用的五档口味，比 shared 的 QUICK_TASTE_TAGS 更聚焦「单菜」粒度 */
+export const QUICK_DISH_REMARK_TAGS = ['少辣', '不要香菜', '少盐', '清淡', '原味'] as const;
 
 export interface DishRemarkPickerProps {
   tags: string[];

@@ -253,9 +253,14 @@ export default function DishesScreen() {
     <TabScaffold
       title={isMine ? '我的菜库' : '家人的菜库'}
       subtitle={
-        isMine
-          ? `共 ${myDishes.length} 道我的拿手菜`
-          : `共 ${otherDishes.length} 道家人的菜（只读浏览）`
+        // 口径必须和胶囊徽标一致：搜索词、分类、家人成员任一生效都算「筛选态」
+        keyword.trim().length > 0 ||
+        categoryFilter !== 'ALL' ||
+        selectedMemberId !== 'ALL'
+          ? `匹配 ${filteredMine.length + filteredFamily.length} 道（我的 ${filteredMine.length} · 家人 ${filteredFamily.length}）`
+          : isMine
+            ? `共 ${myDishes.length} 道我的拿手菜`
+            : `共 ${otherDishes.length} 道家人的菜（只读浏览）`
       }
       headerRight={
         isMine ? (
@@ -308,8 +313,10 @@ export default function DishesScreen() {
       {/* 大胶囊滑块 + 左右滑动切换「我的菜库 / 家人的菜库」 */}
       <SegmentedSwipePager
         options={[
-          { key: 'MINE', label: '我的菜库', badge: myDishes.length },
-          { key: 'FAMILY', label: '家人的菜库', badge: otherDishes.length },
+          // v1.9：胶囊上的数字必须跟着搜索 / 分类筛选走，
+          // 否则搜「番茄」只剩 2 道，Tab 上还写着「我的菜库（37）」.
+          { key: 'MINE', label: '我的菜库', badge: filteredMine.length },
+          { key: 'FAMILY', label: '家人的菜库', badge: filteredFamily.length },
         ]}
         value={scope}
         onChange={(nextScope) => {

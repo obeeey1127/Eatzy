@@ -24,13 +24,20 @@ import {
   selectPendingApprovalCount,
   useAppStore,
 } from '../store/useAppStore';
-import { colors, space, typography } from '../theme/tokens';
+import { colors, hairline, space, typography } from '../theme/tokens';
 
 export interface TabScaffoldProps {
   title: string;
   subtitle?: string;
   /** 标题右侧的小工具（搜索、筛选等） */
   headerRight?: ReactNode;
+  /**
+   * 吸顶区（v1.9）：固定渲染在标题行与内容滚动区之间，不随内容滚走。
+   * 三餐 / 厨房把「早 | 午 | 晚」胶囊放这里，滚到顶就钉住。
+   * 故意不用 ScrollView 的 stickyHeaderIndices：RN Web 上会多算一层 gap，
+   * 三端（iOS / Android / Web）表现不一致，而这里是零兼容坑的纯布局方案。
+   */
+  stickyHeader?: ReactNode;
   children: ReactNode;
   /** 底部浮层（购物车条 / 主行动按钮） */
   footer?: ReactNode;
@@ -42,6 +49,7 @@ export function TabScaffold({
   title,
   subtitle,
   headerRight,
+  stickyHeader,
   children,
   footer,
   contentStyle,
@@ -104,6 +112,8 @@ export function TabScaffold({
         {headerRight}
       </View>
 
+      {stickyHeader ? <View style={styles.sticky}>{stickyHeader}</View> : null}
+
       {scrollable ? (
         <ScrollView
           contentContainerStyle={[styles.content, contentStyle]}
@@ -144,6 +154,13 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     color: colors.inkMuted,
+  },
+  sticky: {
+    backgroundColor: colors.bg,
+    paddingHorizontal: space.lg,
+    paddingBottom: space.xs,
+    borderBottomWidth: hairline,
+    borderBottomColor: colors.line,
   },
   content: {
     paddingHorizontal: space.lg,

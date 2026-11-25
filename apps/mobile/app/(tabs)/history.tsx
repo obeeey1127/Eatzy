@@ -34,7 +34,7 @@ import { resolveDishImageUrl } from '../../src/services/dish-image';
 import { addDaysToCalendarDate, mealSlotLabel, todayCalendarDate } from '../../src/services/mock-data';
 import {
   matchesOrderDateRange,
-  selectChefMenu,
+  selectActiveDishes,
   selectMyRole,
   useAppStore,
   type OrderDateRange,
@@ -69,7 +69,10 @@ export default function HistoryScreen() {
   const ordersByFamily = useAppStore((state) => state.ordersByFamily);
   const activeFamilyId = useAppStore((state) => state.activeFamilyId);
   const loadOrdersByDateRange = useAppStore((state) => state.loadOrdersByDateRange);
-  const dishes = useAppStore(selectChefMenu);
+  // v1.9：历史记录里的菜品封面必须用「全家的菜」来反查。
+  // 用 selectChefMenu 时，一旦换过大厨，旧订单里的菜就不在当前大厨的菜单里，
+  // resolveDishImageUrl 反查不到就退回占位字，历史封面全部丢失。
+  const dishes = useAppStore(selectActiveDishes);
 
   const isChef = myRole === 'CHEF';
   const today = todayCalendarDate();

@@ -9,8 +9,8 @@
  *  - 「取消这单」收进卡片内部次级操作行（O15），不再露在卡片外面。
  */
 import { Redirect, useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   DISH_CATEGORY_LABELS,
   MEAL_TYPES,
@@ -38,6 +38,7 @@ import {
   SegmentedSwipePager,
   TabScaffold,
   TagBadge,
+  type SegmentedSwipePagerHandle,
 } from '../../src/components';
 import {
   defaultMealSlot,
@@ -228,6 +229,16 @@ export default function KitchenScreen() {
     [orderByMeal],
   );
 
+  /**
+   * v1.9 吸顶：胶囊被提到 `TabScaffold.stickyHeader`，
+   * 滑动进度通过 externalProgress 写回胶囊，点击胶囊则走 pagerRef.scrollToKey，
+   * 保证「点胶囊」与「滑卡片」两条路径共用同一套顺滑动画。
+   */
+  const mealPagerRef = useRef<SegmentedSwipePagerHandle<MealType> | null>(null);
+  const mealScrollProgress = useRef(
+    new Animated.Value(Math.max(0, MEAL_TYPES.indexOf(selectedMeal))),
+  ).current;
+
   // 深链守卫：食客直接打开 /(tabs)/kitchen 时回「三餐」看板
   if (myRole === 'DINER') {
     return <Redirect href="/(tabs)/orders" />;
@@ -410,29 +421,53 @@ export default function KitchenScreen() {
           onPress={() => setMoreOpen(true)}
         />
       }
-    >
-      {/* 日期切换大胶囊（存在跨天未完结订单时展示） */}
-      {availableDates.length >= 2 ? (
-        <SegmentedCapsule
-          options={availableDates.map((date) => ({
-            key: date,
-            label: date === today ? '今天' : date.slice(5).replace('-', '/'),
-            dot: activeOrders.some((order) => order.mealDate === date),
-          }))}
-          value={selectedDate}
-          onChange={(nextDate) => {
-            hasAutoAlignedRef.done = true;
-            setSelectedDate(nextDate);
-          }}
-          tone="card"
-          size="sm"
-        />
-      ) : null}
+      stickyHeader={
+        <View style={styles.stickyStack}>
+          {/* 日期切换大胶囊（存在跨天未完结订单时展示） */}
+          {availableDates.length >= 2 ? (
+            <SegmentedCapsule
+              options={availableDates.map((date) => ({
+                key: date,
+                label: date === today ? '今天' : date.slice(5).replace('-', '/'),
+                dot: activeOrders.some((order) => order.mealDate === date),
+              }))}
+              value={selectedDate}
+              onChange={(nextDate) => {
+                hasAutoAlignedRef.done = true;
+                setSelectedDate(nextDate);
+              }}
+              tone="card"
+              size="sm"
+            />
+          ) : null}
 
+          {/* 早 / 中 / 晚胶囊：吸顶，往下滑到顶就钉住 */}
+          <SegmentedCapsule
+            options={mealOptions}
+            value={selectedMeal}
+            onChange={(nextMeal) => {
+              hasAutoAlignedRef.done = true;
+              const pager = mealPagerRef.current;
+              if (pager) {
+                pager.scrollToKey(nextMeal);
+              } else {
+                setSelectedMeal(nextMeal);
+              }
+            }}
+            scrollProgress={mealScrollProgress}
+            tone="ink"
+            size="md"
+          />
+        </View>
+      }
+    >
       {/* 大胶囊包裹早/中/晚 + 左右滑动切换餐次卡片（滑块跟手滑动） */}
       <SegmentedSwipePager
         options={mealOptions}
         value={selectedMeal}
+        hideCapsule
+        externalProgress={mealScrollProgress}
+        pagerRef={mealPagerRef}
         onChange={(nextMeal) => {
           hasAutoAlignedRef.done = true;
           setSelectedMeal(nextMeal);
@@ -1306,6 +1341,10 @@ function AddDishRow({ dish, disabled, added, onAdd }: AddDishRowProps) {
 }
 
 const styles = StyleSheet.create({
+  // 吸顶区：日期胶囊 + 早/中/晚胶囊紧凑并列
+  stickyStack: {
+    gap: space.xs,
+  },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',

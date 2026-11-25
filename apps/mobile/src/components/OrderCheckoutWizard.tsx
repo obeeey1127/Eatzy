@@ -5,8 +5,8 @@
  *  ① **彻底去掉「用餐人数」填写项**：人数完全由「本餐回家吃饭人数」决定（大厨默认计入，
  *     恒 >= 1），向导顶部只留一枚只读徽章。让用户填人数会和出勤表打架——
  *     他说 4 人、实际只有 2 人确认，大厨按 4 人备菜就是浪费。
- *  ② **口味备注前移到挑菜当下**：单菜口味标签在菜单页选好，向导第 1 步只做「核对 + 微调」，
- *     不再让用户在第一步从零逐行敲备注框。
+ *  ② **口味备注前移到挑菜当下**：单菜口味标签在「点＋」的口味卡里选好（v1.9 DishAddSheet），
+ *     向导第 1 步只做「确认菜品与口味 + 按需展开微调」，不再让用户从零逐行敲备注框。
  *
  * 三条不能破坏的底线：
  *  - 「跳过细节，直接提交」永远在第 1 步，不强制任何人填满三步；
@@ -51,8 +51,10 @@ import { DishThumb } from './DishThumb';
 type WizardStep = 1 | 2 | 3;
 
 const STEPS: { key: WizardStep; label: string }[] = [
-  { key: 1, label: '核对菜品' },
-  { key: 2, label: '开饭与口味' },
+  // v1.9：口味已经在「点＋」的口味卡里选好了，这一步是「确认 + 微调」，
+  // 而不是「到提交才第一次选口味」
+  { key: 1, label: '确认菜品与口味' },
+  { key: 2, label: '开饭与忌口' },
   { key: 3, label: '留言确认' },
 ];
 
@@ -101,6 +103,8 @@ export function OrderCheckoutWizard({
   const [step, setStep] = useState<WizardStep>(1);
   const [wishName, setWishName] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  /** 第 1 步里当前展开「微调口味」的那一行（一次只开一行，避免整屏输入框） */
+  const [expandedRemarkId, setExpandedRemarkId] = useState<string | null>(null);
 
   /** 步骤内容滚动容器：换步必须回到顶部，否则第 3 步会继承第 1 步的滚到下半截 */
   const bodyScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
@@ -117,6 +121,7 @@ export function OrderCheckoutWizard({
     directionRef.current = 1;
     setStep(1);
     setWishName('');
+    setExpandedRemarkId(null);
     slide.setValue(1);
   }, [slide, visible]);
 
@@ -320,46 +325,68 @@ export function OrderCheckoutWizard({
                         还没挑菜，往下写一道心愿菜也可以直接发大厨。
                       </Text>
                     ) : (
-                      cart.map((line) => (
-                        <View key={line.dishId} style={styles.cartLine}>
-                          <View style={styles.cartLineTop}>
-                            <DishThumb
-                              name={line.dishName}
-                              uri={resolveDishImageUrl(
-                                { dishId: line.dishId, dishCoverUrl: line.coverUrl },
-                                dishes,
-                              )}
-                              size={44}
-                            />
-                            <View style={styles.cartLineText}>
-                              <Text style={styles.cartLineName} numberOfLines={1}>
-                                {line.dishName}
-                              </Text>
-                              {/* 挑菜时选好的口味以胶囊回显，这里只做微调 */}
-                              <Text style={[typography.caption, styles.cartLineHint]}>
-                                {(line.remarkTags ?? []).length > 0
-                                  ? `已选：${(line.remarkTags ?? []).join('、')}`
-                                  : '还没选口味，下面可以补'}
-                              </Text>
+                      cart.map((line) => {
+                        const lineTags = line.remarkTags ?? [];
+                        const expanded = expandedRemarkId === line.dishId;
+                        return (
+                          <View key={line.dishId} style={styles.cartLine}>
+                            <View style={styles.cartLineTop}>
+                              <DishThumb
+                                name={line.dishName}
+                                uri={resolveDishImageUrl(
+                                  { dishId: line.dishId, dishCoverUrl: line.coverUrl },
+                                  dishes,
+                                )}
+                                size={44}
+                              />
+                              <View style={styles.cartLineText}>
+                                <Text style={styles.cartLineName} numberOfLines={1}>
+                                  {line.dishName}
+                                </Text>
+                                {/* 口味是「点菜当下」就选好的，这里只回显 + 微调 */}
+                                <Text style={[typography.caption, styles.cartLineHint]}>
+                                  {lineTags.length > 0
+                                    ? `已选口味：${lineTags.join('、')}`
+                                    : '点菜时没选口味，可以在这里补'}
+                                  {line.remark ? ` · ${line.remark}` : ''}
+                                </Text>
+                              </View>
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={`将 ${line.dishName} 移出待选`}
+                                onPress={() => removeFromCart(line.dishId)}
+                                hitSlop={6}
+                                style={styles.cartRemove}
+                              >
+                                <Text style={styles.cartRemoveText}>移除</Text>
+                              </Pressable>
                             </View>
+                            {/* 微调默认收起：第 1 步的定位是「确认」，不是「从零填口味」 */}
                             <Pressable
                               accessibilityRole="button"
-                              accessibilityLabel={`将 ${line.dishName} 移出待选`}
-                              onPress={() => removeFromCart(line.dishId)}
+                              accessibilityState={{ expanded }}
+                              accessibilityLabel={`${expanded ? '收起' : '展开'} ${line.dishName} 的口味微调`}
+                              onPress={() =>
+                                setExpandedRemarkId(expanded ? null : line.dishId)
+                              }
                               hitSlop={6}
-                              style={styles.cartRemove}
+                              style={styles.remarkToggle}
                             >
-                              <Text style={styles.cartRemoveText}>移除</Text>
+                              <Text style={styles.remarkToggleText}>
+                                {expanded ? '收起口味微调 ▴' : '微调口味 ▾'}
+                              </Text>
                             </Pressable>
+                            {expanded ? (
+                              <DishRemarkPicker
+                                tags={lineTags}
+                                onToggle={(tag) => toggleCartRemarkTag(line.dishId, tag)}
+                                note={line.remark}
+                                onChangeNote={(text) => setCartRemark(line.dishId, text)}
+                              />
+                            ) : null}
                           </View>
-                          <DishRemarkPicker
-                            tags={line.remarkTags ?? []}
-                            onToggle={(tag) => toggleCartRemarkTag(line.dishId, tag)}
-                            note={line.remark}
-                            onChangeNote={(text) => setCartRemark(line.dishId, text)}
-                          />
-                        </View>
-                      ))
+                        );
+                      })
                     )}
 
                     {/* 心愿菜：紧凑一块，不用再单开一个弹窗 */}
@@ -769,6 +796,18 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 16,
     color: colors.inkSoft,
+  },
+  // 口味微调的展开入口：默认收起，第 1 步保持「确认」的轻量感
+  remarkToggle: {
+    alignSelf: 'flex-start',
+    paddingVertical: 2,
+    paddingHorizontal: 2,
+  },
+  remarkToggleText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.cinnabar,
   },
   wishBlock: {
     gap: 6,

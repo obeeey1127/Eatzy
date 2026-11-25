@@ -455,8 +455,14 @@ export interface AppActions {
   /**
    * 加入本餐待选。v1.4 起每样菜在顾饭里只能选一次（后端 E4009），
    * 所以不再接受份数参数，恒定 quantity = 1。
+   *
+   * v1.9：`initial` 让「点＋就弹口味卡」的 DishAddSheet 一次性把口味写进去，
+   * 不用先进购物车再逐颗点胶囊（参数可选，所有既有调用方保持兼容）。
    */
-  addToCart: (dish: DishSummary) => void;
+  addToCart: (
+    dish: DishSummary,
+    initial?: { remarkTags?: string[]; remark?: string },
+  ) => void;
   /** 从待选里移出某道菜（卡片上的 ✓ 与购物车面板的「移除」都走它） */
   removeFromCart: (dishId: string) => void;
   /**
@@ -468,6 +474,11 @@ export interface AppActions {
   setCartRemark: (dishId: string, remark: string) => void;
   /** v1.8：挑菜当下直接点选快捷口味标签（再点一次取消） */
   toggleCartRemarkTag: (dishId: string, tag: string) => void;
+  /** v1.9：DishAddSheet 保存时一次性写入标签 + 自由备注（避免逐颗 toggle 的多余重渲染） */
+  setCartLineRemark: (
+    dishId: string,
+    next: { remarkTags?: string[]; remark?: string },
+  ) => void;
   setCartNote: (note: string) => void;
   clearCart: () => void;
   applyBlindbox: (plan: BlindboxPlan) => void;
@@ -2392,9 +2403,27 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     get().pruneCartConflicts();
   },
 
-  addToCart(dish) {
+  addToCart(dish, initial) {
     const state = get();
     const familyId = state.activeFamilyId;
+
+    // v1.9 review P1-1：跨截单时刻的兜底守卫。
+    // 口味卡弹层可能开着就跨过了截单时刻（或日期胶囊刚切到已结束的餐次），
+    // 这一层是最后一道闸：只要这一餐已结束，就绝不允许再往购物车里写。
+    // （大厨加菜路径已由 canChefAddToSlot = !slotEnded 拦过，不会误伤。）
+    const slotOrders = familyId ? (state.ordersByFamily[familyId] ?? []) : [];
+    const slotState = isMealSlotEnded(state.cartMealDate, state.cartMealType, slotOrders);
+    if (slotState.ended) {
+      const why =
+        slotState.reason === 'COMPLETED'
+          ? '已经收尾了'
+          : slotState.reason === 'PAST_TIME'
+            ? '已过截单时间'
+            : '已结束';
+      get().showToast(`这一餐${why}，换下一餐再点吧`, 'warn');
+      return;
+    }
+
     const taken = takenDishesInSlot(
       familyId ? (state.ordersByFamily[familyId] ?? []) : [],
       state.cartMealDate,
@@ -2427,10 +2456,14 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           dishName: dish.name,
           // 每样菜固定 1 道：份数交给「用餐人数」体现，重复选同一道没有意义
           quantity: 1,
-          remark: '',
+          // 口味在「点＋」的弹层里就选好了，这里直接落库，避免用户到提交时才第一次选
+          remark: (initial?.remark ?? '').trim(),
           // 菜品缩略图优先：三餐看板与向导里的缩略图都要用同一张，不重复解析
           coverUrl: dish.thumbUrl ?? dish.coverUrl ?? null,
-          remarkTags: [],
+          remarkTags: (initial?.remarkTags ?? [])
+            .map((tag) => tag.trim())
+            .filter((tag) => tag.length > 0)
+            .slice(0, 6),
         },
       ],
     }));
@@ -2492,10 +2525,29 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     }));
   },
 
+  setCartLineRemark(dishId, next) {
+    set((state) => ({
+      cart: state.cart.map((line) => {
+        if (line.dishId !== dishId) {
+          return line;
+        }
+        return {
+          ...line,
+          remarkTags: next.remarkTags
+            ? next.remarkTags
+                .map((tag) => tag.trim())
+                .filter((tag) => tag.length > 0)
+                .slice(0, 6)
+            : (line.remarkTags ?? []),
+          remark: next.remark ?? line.remark,
+        };
+      }),
+    }));
+  },
+
   setCartNote(note) {
     set({ cartNote: note });
   },
-
   clearCart() {
     set({ ...EMPTY_CART_DRAFT });
   },

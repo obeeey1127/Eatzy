@@ -35,6 +35,7 @@ export {
   QUICK_DISH_REMARK_TAGS,
   type DishRemarkPickerProps,
 } from './DishRemarkPicker';
+export { DishAddSheet, type DishAddSheetProps } from './DishAddSheet';
 export { MealAttendancePanel, type MealAttendancePanelProps } from './MealAttendancePanel';
 export { EmptyState, type EmptyStateProps } from './EmptyState';
 export {
@@ -64,6 +65,7 @@ export {
   SegmentedSwipePager,
   type SegmentedCapsuleProps,
   type SegmentedOption,
+  type SegmentedSwipePagerHandle,
   type SegmentedSwipePagerProps,
 } from './SegmentedCapsule';
 export {
