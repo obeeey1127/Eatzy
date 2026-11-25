@@ -10,7 +10,7 @@
  */
 import { Redirect, useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Animated, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   DISH_CATEGORY_LABELS,
   MEAL_TYPES,
@@ -653,82 +653,14 @@ export default function KitchenScreen() {
         />
       </BottomSheet>
 
-      <Modal
+      {/* v1.9.2：手写 Modal + scrim + 卡片壳已统一到 <BottomSheet />，
+          让驳回 / 微调弹层也拿到 KeyboardAvoidingView + 顶部安全区保护 */}
+      <BottomSheet
         visible={draft !== null}
-        transparent
-        animationType="fade"
-        statusBarTranslucent
-        onRequestClose={() => setDraft(null)}
-      >
-        <Pressable style={styles.scrim} onPress={() => setDraft(null)}>
-          <Pressable style={styles.sheet} onPress={() => undefined}>
-            <View style={styles.sheetHandle} />
-            <Text style={[typography.h2, styles.sheetTitle]}>
-              {draft?.mode === 'REJECT' ? '驳回' : '微调'}「{draft?.dishName}」
-            </Text>
-
-            {draft?.mode === 'REJECT' ? (
-              <>
-                <Text style={[typography.caption, styles.sheetHint]}>
-                  驳回要写一句理由，家人才知道换成什么。比如「今天排骨没了，换可乐鸡翅？」
-                </Text>
-                <TextInput
-                  value={draft.reason}
-                  onChangeText={(text) => setDraft({ ...draft, reason: text })}
-                  placeholder="写个理由"
-                  placeholderTextColor={colors.inkMuted}
-                  maxLength={200}
-                  style={styles.textArea}
-                  multiline
-                />
-              </>
-            ) : draft ? (
-              <>
-                <View style={styles.stepperRow}>
-                  <Text style={[typography.body, styles.stepperLabel]}>份数</Text>
-                  <View style={styles.stepper}>
-                    <Pressable
-                      accessibilityLabel="减少份数"
-                      onPress={() =>
-                        setDraft({ ...draft, quantity: Math.max(1, draft.quantity - 1) })
-                      }
-                      style={styles.stepButton}
-                      hitSlop={6}
-                    >
-                      <Text style={styles.stepText}>−</Text>
-                    </Pressable>
-                    <Text style={styles.stepValue}>{draft.quantity}</Text>
-                    <Pressable
-                      accessibilityLabel="增加份数"
-                      onPress={() =>
-                        setDraft({ ...draft, quantity: Math.min(20, draft.quantity + 1) })
-                      }
-                      style={styles.stepButton}
-                      hitSlop={6}
-                    >
-                      <Text style={styles.stepText}>＋</Text>
-                    </Pressable>
-                  </View>
-                </View>
-                <TextInput
-                  value={draft.remark}
-                  onChangeText={(text) => setDraft({ ...draft, remark: text })}
-                  placeholder="改备注（可留空）"
-                  placeholderTextColor={colors.inkMuted}
-                  maxLength={200}
-                  style={styles.textArea}
-                />
-                <TextInput
-                  value={draft.reason}
-                  onChangeText={(text) => setDraft({ ...draft, reason: text })}
-                  placeholder="微调原因（可留空，会留痕给家人看）"
-                  placeholderTextColor={colors.inkMuted}
-                  maxLength={200}
-                  style={styles.textArea}
-                />
-              </>
-            ) : null}
-
+        onClose={() => setDraft(null)}
+        title={draft ? `${draft.mode === 'REJECT' ? '驳回' : '微调'}「${draft.dishName}」` : ''}
+        footer={
+          <>
             <Button
               label="确认"
               size="lg"
@@ -738,9 +670,67 @@ export default function KitchenScreen() {
               }}
             />
             <Button label="先不处理" variant="ghost" size="sm" onPress={() => setDraft(null)} />
-          </Pressable>
-        </Pressable>
-      </Modal>
+          </>
+        }
+      >
+        {draft?.mode === 'REJECT' ? (
+          <>
+            <Text style={[typography.caption, styles.sheetHint]}>
+              驳回要写一句理由，家人才知道换成什么。比如「今天排骨没了，换可乐鸡翅？」
+            </Text>
+            <TextInput
+              value={draft.reason}
+              onChangeText={(text) => setDraft({ ...draft, reason: text })}
+              placeholder="写个理由"
+              placeholderTextColor={colors.inkMuted}
+              maxLength={200}
+              style={styles.textArea}
+              multiline
+            />
+          </>
+        ) : draft ? (
+          <>
+            <View style={styles.stepperRow}>
+              <Text style={[typography.body, styles.stepperLabel]}>份数</Text>
+              <View style={styles.stepper}>
+                <Pressable
+                  accessibilityLabel="减少份数"
+                  onPress={() => setDraft({ ...draft, quantity: Math.max(1, draft.quantity - 1) })}
+                  style={styles.stepButton}
+                  hitSlop={6}
+                >
+                  <Text style={styles.stepText}>−</Text>
+                </Pressable>
+                <Text style={styles.stepValue}>{draft.quantity}</Text>
+                <Pressable
+                  accessibilityLabel="增加份数"
+                  onPress={() => setDraft({ ...draft, quantity: Math.min(20, draft.quantity + 1) })}
+                  style={styles.stepButton}
+                  hitSlop={6}
+                >
+                  <Text style={styles.stepText}>＋</Text>
+                </Pressable>
+              </View>
+            </View>
+            <TextInput
+              value={draft.remark}
+              onChangeText={(text) => setDraft({ ...draft, remark: text })}
+              placeholder="改备注（可留空）"
+              placeholderTextColor={colors.inkMuted}
+              maxLength={200}
+              style={styles.textArea}
+            />
+            <TextInput
+              value={draft.reason}
+              onChangeText={(text) => setDraft({ ...draft, reason: text })}
+              placeholder="微调原因（可留空，会留痕给家人看）"
+              placeholderTextColor={colors.inkMuted}
+              maxLength={200}
+              style={styles.textArea}
+            />
+          </>
+        ) : null}
+      </BottomSheet>
 
       {/* v1.5 需求 #13：收尾包含已答应心愿菜时，邀请大厨一键收入自己的菜库 */}
       <BottomSheet
@@ -1626,31 +1616,6 @@ const styles = StyleSheet.create({
   },
   completedHint: {
     color: colors.moss,
-  },
-  scrim: {
-    flex: 1,
-    backgroundColor: colors.scrim,
-    justifyContent: 'flex-end',
-  },
-  sheet: {
-    backgroundColor: colors.bgCard,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
-    paddingHorizontal: space.lg,
-    paddingTop: space.xs,
-    paddingBottom: space.xl,
-    gap: space.sm,
-  },
-  sheetHandle: {
-    alignSelf: 'center',
-    width: 40,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.line,
-    marginBottom: space.xs,
-  },
-  sheetTitle: {
-    fontFamily: fonts.brand,
   },
   sheetHint: {
     color: colors.inkMuted,

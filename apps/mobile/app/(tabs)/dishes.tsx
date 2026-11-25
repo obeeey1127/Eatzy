@@ -249,9 +249,12 @@ export default function DishesScreen() {
     );
   };
 
+  // 切「我的 / 家人的」、切分类、切家人筛选后一律归顶：
+  // 两边卡数差得极大（我的 37 张 ↔ 家人的 2 张），不归顶就会停在底部「一片空白」
   return (
     <TabScaffold
       title={isMine ? '我的菜库' : '家人的菜库'}
+      scrollResetKey={`${scope}#${categoryFilter}#${selectedMemberId}`}
       subtitle={
         // 口径必须和胶囊徽标一致：搜索词、分类、家人成员任一生效都算「筛选态」
         keyword.trim().length > 0 ||

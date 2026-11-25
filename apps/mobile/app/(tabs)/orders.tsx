@@ -18,7 +18,6 @@ import {
   Animated,
   Dimensions,
   Easing,
-  Modal,
   Pressable,
   StyleSheet,
   Text,
@@ -43,6 +42,7 @@ import {
 
 import {
   BlindboxModal,
+  BottomSheet,
   Button,
   Card,
   DiningMetaBar,
@@ -662,38 +662,14 @@ export default function OrdersScreen() {
         }}
       />
 
-      {/* ✨ 留个心愿菜 */}
-      <Modal
+      {/* ✨ 留个心愿菜（v1.9.2：迁到统一 BottomSheet，获得键盘避让 + 顶部安全区） */}
+      <BottomSheet
         visible={wishOpen}
-        transparent
-        animationType="fade"
-        statusBarTranslucent
-        onRequestClose={() => setWishOpen(false)}
-      >
-        <Pressable style={styles.scrim} onPress={() => setWishOpen(false)}>
-          <Pressable style={styles.wishSheet} onPress={() => undefined}>
-            <View style={styles.sheetHandle} />
-            <Text style={[typography.h2, styles.sheetTitle]}>✨ 留个心愿菜</Text>
-            <Text style={[typography.caption, styles.blockHint]}>
-              想吃但菜库里没有？写下来，大厨看到会回复「记下了」或「下次吧」。
-            </Text>
-            <TextInput
-              value={wishName}
-              onChangeText={setWishName}
-              placeholder="想吃的菜名（必填），比如 玉米排骨汤"
-              placeholderTextColor={colors.inkMuted}
-              maxLength={40}
-              style={styles.wishInput}
-              autoFocus
-            />
-            <TextInput
-              value={wishRemark}
-              onChangeText={setWishRemark}
-              placeholder="补一句（可不填）：想喝热汤 / 少放盐"
-              placeholderTextColor={colors.inkMuted}
-              maxLength={120}
-              style={styles.wishInput}
-            />
+        onClose={() => setWishOpen(false)}
+        title="✨ 留个心愿菜"
+        subtitle="想吃但菜库里没有？写下来，大厨看到会回复「记下了」或「下次吧」。"
+        footer={
+          <>
             <Button
               label="加入本单待选"
               size="lg"
@@ -715,9 +691,27 @@ export default function OrdersScreen() {
               }}
             />
             <Button label="先不写" variant="ghost" size="sm" onPress={() => setWishOpen(false)} />
-          </Pressable>
-        </Pressable>
-      </Modal>
+          </>
+        }
+      >
+        <TextInput
+          value={wishName}
+          onChangeText={setWishName}
+          placeholder="想吃的菜名（必填），比如 玉米排骨汤"
+          placeholderTextColor={colors.inkMuted}
+          maxLength={40}
+          style={styles.wishInput}
+          autoFocus
+        />
+        <TextInput
+          value={wishRemark}
+          onChangeText={setWishRemark}
+          placeholder="补一句（可不填）：想喝热汤 / 少放盐"
+          placeholderTextColor={colors.inkMuted}
+          maxLength={120}
+          style={styles.wishInput}
+        />
+      </BottomSheet>
 
       <BlindboxModal
         visible={blindboxOpen}
@@ -1806,35 +1800,7 @@ const styles = StyleSheet.create({
   hintText: {
     color: colors.inkSoft,
   },
-  // 浮层
-  scrim: {
-    flex: 1,
-    backgroundColor: colors.scrim,
-    justifyContent: 'flex-end',
-  },
-  wishSheet: {
-    backgroundColor: colors.bgCard,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
-    paddingHorizontal: space.lg,
-    paddingTop: space.xs,
-    paddingBottom: space.xl,
-    gap: space.sm,
-  },
-  sheetHandle: {
-    alignSelf: 'center',
-    width: 40,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.line,
-    marginBottom: space.xs,
-  },
-  sheetTitle: {
-    flexShrink: 1,
-  },
-  blockHint: {
-    color: colors.inkMuted,
-  },
+  // 浮层里的两个输入框（弹层本体已统一用 <BottomSheet />，页面不再自建 scrim / 卡片壳）
   wishInput: {
     fontFamily: fonts.body,
     fontSize: 15,

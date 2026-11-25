@@ -10,9 +10,21 @@
  *     于是「点＋的口味卡」「自选区间日历」只剩标题和底部按钮，主体内容完全消失。
  *     现在改成**按窗口像素算出来的具体 maxHeight**，短内容按自身高度撑开，
  *     长内容固定头尾、中间内滚，iOS / Android / Web 三端一致。
- *  ② 遮罩与卡片曾经是父子 `Pressable`，在 react-native-web 上点卡片内部任何位置
- *     都会冒泡到遮罩把浮层关掉。现在遮罩是卡片**同级**的一层 `Pressable`，
- *     卡片自身不再需要「吞冒泡」的壳。
+ *  ② 遮罩改成与卡片**同级**的一层 `Pressable`，卡片内部不再套一个「吞冒泡」的 `Pressable`。
+ *     这里只是结构更简洁、层级与原生命中测试一致：react-native-web 0.21.4 的
+ *     `PressResponder` 在非 `disabled` 时本来就会自己 `stopPropagation()`，
+ *     并不会因为父子嵌套就误关（早期注释把它写成「必然冒泡」是不准确的）。
+ *
+ * v1.9.2 收的体验债：
+ *  ③ 去掉手工 `chromeReserve`（曾静态扣掉 ~236px，iPhone SE 上可用高度只剩 351，
+ *     单日日历最后一行落在折叠线外）。现在只给 `ScrollView` 一个绝对 maxHeight，
+ *     由 `flexShrink` 让它在 header / footer 之后吃掉剩余空间——Yoga 3.2.1 实测：
+ *     header / footer 设 `flexShrink: 0` 后永不被挤出屏幕，小屏可多拿约 20~45px 真实高度
+ *     （具体随安全区高度与 footer 按钮数变化）。
+ *  ④ 顶部接安全区：`transparent + statusBarTranslucent` 下键盘弹起、内容过高时 sheet 会顶到 y=0，
+ *     标题与「收起 ▾」会和状态栏 / 灵动岛重叠。scrim 现在带 `Math.max(insets.top, 12)` 内边距，
+ *     高度预算也算的是「去掉状态栏后的可用高度」。
+ *  ⑤ iOS 下 `ScrollView` 开启 `automaticallyAdjustKeyboardInsets`，辅助底部输入框滚入视野。
  */
 import { useEffect, useRef, type ReactNode } from 'react';
 import {
@@ -29,6 +41,8 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
+
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { colors, hairline, radius, space, typography } from '../theme/tokens';
 
@@ -60,6 +74,7 @@ export function BottomSheet({
 }: BottomSheetProps) {
   const slideY = useRef(new Animated.Value(36)).current;
   const { height: windowHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
 
   useEffect(() => {
     if (!visible) {
@@ -76,11 +91,12 @@ export function BottomSheet({
 
   // 高度预算必须算成**具体像素**：外层只给百分比 maxHeight 时，容器高度仍是 auto，
   // 里面任何 flexBasis: 0 的子项（包括 ScrollView 的默认样式）都会被压成 0px。
-  // 标题行 ≈ 76（含 handle / 主副标题 / 收起），底部按钮区 ≈ 116（lg + md 两颗 + 分隔线），
-  // 再留 44 给内边距与安全区。
-  const maxSheetHeight = Math.round(windowHeight * maxHeightRatio);
-  const chromeReserve = (title ? 76 : 16) + (footer ? 116 : 16) + 44;
-  const maxScrollHeight = Math.max(200, maxSheetHeight - chromeReserve);
+  // 预算基数扣掉 insets.top：scrim 已经为安全区留了内边距，这里再按整屏算会溢出一截。
+  //
+  // 不再预扣 header / footer 的「估算高度」：以前静态扣 ~236px，小屏（iPhone SE 667pt）
+  // 下 ScrollView 只剩 351，单日日历最后一行掉到折叠线外。现在 ScrollView 只吃 maxHeight
+  // 这个上界，真实高度由 flex 分配（header / footer 的 flexShrink 为 0，ScrollView 为 1）。
+  const maxSheetHeight = Math.round((windowHeight - insets.top) * maxHeightRatio);
 
   return (
     <Modal
@@ -94,7 +110,7 @@ export function BottomSheet({
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={styles.scrim}>
+        <View style={[styles.scrim, { paddingTop: Math.max(insets.top, 12) }]}>
           {/* 背景遮罩单独一层、与卡片同级：卡片内部怎么点都不会冒泡到这里把浮层关掉 */}
           <Pressable
             style={StyleSheet.absoluteFill}
@@ -130,10 +146,12 @@ export function BottomSheet({
             {scrollable ? (
               // 严禁 flex: 1 —— 见文件头 ① 的说明
               <ScrollView
-                style={[styles.scroll, { maxHeight: maxScrollHeight }]}
+                style={[styles.scroll, { maxHeight: maxSheetHeight }]}
                 contentContainerStyle={[styles.content, contentStyle]}
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
+                // iOS 键盘弹起时把正在输入的底部输入框自动滚进视野（Android 由系统 adjustResize 处理）
+                automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
               >
                 {children}
               </ScrollView>
@@ -196,6 +214,8 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: space.sm,
+    // 绝不参与收缩：高度不够时只压中间的 ScrollView，头尾永远留在屏幕内
+    flexShrink: 0,
   },
   headerText: {
     flex: 1,
@@ -220,6 +240,8 @@ const styles = StyleSheet.create({
     borderTopWidth: hairline,
     borderTopColor: colors.line,
     paddingTop: space.sm,
+    // 同上：按钮区永远完整可见，收缩压力全部交给内容区
+    flexShrink: 0,
   },
 });
 

@@ -318,6 +318,15 @@ export function SegmentedSwipePager<T extends string = string>({
    */
   const [pageHeights, setPageHeights] = useState<Record<string, number>>({});
   const activePageHeight = pageHeights[value] ?? 0;
+  /**
+   * 跨页滑动途中（松手落页前）的临时高度（v1.9.2）。
+   * `value` 只在松手 / 防抖后才提交，所以短页拖向长页时，进来的一半长页会被
+   * 短暂裁在短页高度，松手才突然弹开（视觉突变）。
+   * 这里在跨页区间内取相邻两页较大的高度，落回整页立刻置 `null`，
+   * 回到「严格以当前激活页高度为底」——停在短页时绝无底部空白。
+   */
+  const [dragHeight, setDragHeight] = useState<number | null>(null);
+  const viewportHeight = dragHeight ?? activePageHeight;
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const internalProgress = useRef(new Animated.Value(activeIndex)).current;
   const scrollProgress = externalProgress ?? internalProgress;
@@ -397,9 +406,17 @@ export function SegmentedSwipePager<T extends string = string>({
     [pagerRef],
   );
 
-  const commitPageFromOffset = (offsetX: number) => {
+  const commitPageFromOffset = (
+    offsetX: number,
+    optionsOverride: { settleDragHeight?: boolean } = {},
+  ) => {
     if (pageWidth <= 0) {
       return;
+    }
+    // 落页即回到「当前页自身高度」：默认清空跨页临时高度；
+    // 但 onScrollEndDrag 时惯性/回弹还会继续触发 onScroll，不提前清以免出现瞬间塌缩闪动（T-031 P2-1）
+    if (optionsOverride.settleDragHeight !== false) {
+      setDragHeight(null);
     }
     const nextIndex = Math.max(
       0,
@@ -440,15 +457,20 @@ export function SegmentedSwipePager<T extends string = string>({
    * 单页测量回调：变化超过 1px 才写 state，避免亚像素抖动把 onLayout 变成死循环。
    * 测量容器本身不被拉伸（`pagerContent` 的 alignItems: 'flex-start'），
    * 所以它上报的高度永远等于该页内容的真实高度，内容动态增减也能实时跟上。
+   *
+   * 允许记录 `0`：合法空页（比如今天还没点菜的餐次）高度就是 0，
+   * 用 `hasOwn` 判断「是否已测量过」而不是 `> 0`，否则空页永远记不上、首帧还会跳一下。
    */
   const handlePageLayout = (key: T, height: number) => {
-    const next = Math.ceil(height);
-    if (next <= 0) {
-      return;
-    }
-    setPageHeights((prev) =>
-      Math.abs((prev[key] ?? -1) - next) > 1 ? { ...prev, [key]: next } : prev,
-    );
+    const next = Math.max(0, Math.ceil(height));
+    setPageHeights((prev) => {
+      const measured = Object.prototype.hasOwnProperty.call(prev, key);
+      const current = prev[key];
+      if (measured && current !== undefined && Math.abs(current - next) <= 1) {
+        return prev;
+      }
+      return { ...prev, [key]: next };
+    });
   };
 
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -458,8 +480,50 @@ export function SegmentedSwipePager<T extends string = string>({
     const offsetX = event.nativeEvent.contentOffset.x;
     const clamped = Math.max(0, Math.min(options.length - 1, offsetX / pageWidth));
     scrollProgress.setValue(clamped);
+
+    // 跨页区间内按相邻两页较高的那个撑高度，消掉短→长页的裁切与松手突变；
+    // 落回整页（|progress - round| < 0.02）立刻清空，交还给 activePageHeight。
+    const settled = Math.abs(clamped - Math.round(clamped)) < 0.02;
+    let nextDragHeight: number | null = null;
+    if (!settled) {
+      const floorIndex = Math.floor(clamped);
+      const ceilIndex = Math.min(options.length - 1, Math.ceil(clamped));
+      if (floorIndex !== ceilIndex) {
+        const floorKey = options[floorIndex]?.key;
+        const ceilKey = options[ceilIndex]?.key;
+        if (floorKey !== undefined && ceilKey !== undefined) {
+          const floorHeight = pageHeights[floorKey];
+          const ceilHeight = pageHeights[ceilKey];
+          if (floorHeight !== undefined && ceilHeight !== undefined) {
+            nextDragHeight = Math.max(floorHeight, ceilHeight);
+          }
+        }
+      }
+    }
+    // 只在值真的变了才写 state：onScroll 每帧都跑，避免高频重渲染
+    setDragHeight((prev) => (prev === nextDragHeight ? prev : nextDragHeight));
+
     scheduleCommit(offsetX);
   };
+
+  /**
+   * 统一的测量包装：`collapsable={false}` 保证这个 View 在原生端真实存在，onLayout 才会上报。
+   * 不变量：被包住的 page 根节点禁止 `flex: 1` / `height: '100%'`，必须保持 auto 高度；
+   * 否则测量会被父容器拉满或塌缩为 0，`pageHeights` 就再也不能代表「这一页真实内容高度」，
+   * 短页底部空白 / 高度跳动会全部反弹。
+   */
+  const renderMeasuredPage = (
+    option: SegmentedOption<T>,
+    index: number,
+    isActive: boolean,
+  ) => (
+    <View
+      collapsable={false}
+      onLayout={(event) => handlePageLayout(option.key, event.nativeEvent.layout.height)}
+    >
+      {renderPage(option, index, isActive)}
+    </View>
+  );
 
   return (
     <View style={styles.pagerWrap}>
@@ -480,8 +544,8 @@ export function SegmentedSwipePager<T extends string = string>({
       <View
         style={[
           styles.viewport,
-          // 高度锁到当前激活页：短页面底部不再被相邻长页面顶出空白
-          activePageHeight > 0 ? { height: activePageHeight } : null,
+          // 高度锁到当前页（跨页途中锁到相邻两页的较大值）：短页面底部不再被相邻长页面顶出空白
+          viewportHeight > 0 ? { height: viewportHeight } : null,
           pagerStyle,
         ]}
         onLayout={(event) => {
@@ -500,7 +564,7 @@ export function SegmentedSwipePager<T extends string = string>({
             showsHorizontalScrollIndicator={false}
             decelerationRate="fast"
             scrollEventThrottle={16}
-            style={activePageHeight > 0 ? { height: activePageHeight } : undefined}
+            style={viewportHeight > 0 ? { height: viewportHeight } : undefined}
             // 关键：让每一页按自身固有高度排版，而不是被相邻长页面一起拉高
             contentContainerStyle={styles.pagerContent}
             onScroll={handleScroll}
@@ -512,7 +576,10 @@ export function SegmentedSwipePager<T extends string = string>({
               // 原生端手指一松就提交，不再按 velocity 卡条件：
               // 以前 vx ≥ 0.05 时不提交，如果后续没有 momentum 事件（快速短拖常见），
               // 页码就永远停在旧值上（v1.7 review P0-1 的另一半）。
-              commitPageFromOffset(event.nativeEvent.contentOffset.x);
+              // 此时惯性/回弹仍在滚动中，dragHeight 留给 onMomentumScrollEnd / 防抖落页再清（T-031 P2-1）。
+              commitPageFromOffset(event.nativeEvent.contentOffset.x, {
+                settleDragHeight: false,
+              });
             }}
             contentOffset={{ x: activeIndex * pageWidth, y: 0 }}
           >
@@ -523,21 +590,16 @@ export function SegmentedSwipePager<T extends string = string>({
                 // 非激活页整页隔离开：不可见页上的按钮不能被误触到
                 pointerEvents={index === activeIndex ? 'auto' : 'none'}
               >
-                {/* 测量容器：collapsable={false} 保证它在原生端真实存在，onLayout 才会上报 */}
-                <View
-                  collapsable={false}
-                  onLayout={(event) =>
-                    handlePageLayout(option.key, event.nativeEvent.layout.height)
-                  }
-                >
-                  {renderPage(option, index, index === activeIndex)}
-                </View>
+                {renderMeasuredPage(option, index, index === activeIndex)}
               </View>
             ))}
           </ScrollView>
         ) : (
           <View style={styles.page}>
-            {options[activeIndex] ? renderPage(options[activeIndex], activeIndex, true) : null}
+            {/* 首帧兜底分支同样挂测量容器：提前记下激活页高度，消掉首帧测量后的高度跳动 */}
+            {options[activeIndex]
+              ? renderMeasuredPage(options[activeIndex], activeIndex, true)
+              : null}
           </View>
         )}
       </View>
