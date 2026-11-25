@@ -164,6 +164,16 @@ export function DateRangeFilterBar({ preset, range, onChange }: DateRangeFilterB
     openPicker('RANGE');
   };
 
+  /**
+   * 点中间那颗「📅 … ▾」时间胶囊：**永远**完整弹出日历（v1.9.1 问题 3）。
+   * 多日区间直接用 RANGE 打开并回填整段起止日；单日（TODAY / CUSTOM 单天）用 SINGLE 打开，
+   * 顶部仍可一键切「具体某一天 / 日期区间（起止日）」。
+   * 以前用户点了没反应，是因为 BottomSheet 里的日历被压成了 0px 高（见 BottomSheet 文件头）。
+   */
+  const openCalendarFromPill = () => {
+    openPicker(multiDay ? 'RANGE' : undefined);
+  };
+
   const shiftByDay = (delta: number) => {
     const base = range.date ?? range.toDate ?? today;
     const nextDate = addDaysToCalendarDate(base, delta);
@@ -311,7 +321,7 @@ export function DateRangeFilterBar({ preset, range, onChange }: DateRangeFilterB
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="点击选择具体日期或日期区间"
-          onPress={() => openPicker(preset === 'CUSTOM' ? 'RANGE' : undefined)}
+          onPress={openCalendarFromPill}
           style={[
             styles.dateDisplay,
             preset === 'CUSTOM' ? styles.dateDisplayActive : null,

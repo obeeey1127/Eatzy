@@ -4,8 +4,7 @@
  * 所有 Tab 页共用它，保证「家庭名 / 角色切换 / 通知」永远在同一个位置，
  * Wave 3 往 children 里填业务内容即可，不用重复处理视角逻辑。
  */
-import type { ReactNode } from 'react';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, type ComponentRef, type ReactNode } from 'react';
 import { useRouter } from 'expo-router';
 import {
   ScrollView,
@@ -43,6 +42,12 @@ export interface TabScaffoldProps {
   footer?: ReactNode;
   contentStyle?: StyleProp<ViewStyle>;
   scrollable?: boolean;
+  /**
+   * 变化时把内容区自动滚回顶部（v1.9.1）。
+   * 三餐 / 厨房在切日期或切餐次时传入，否则从滑到底部的长页面
+   * 切到只有一张短卡片的页面时，纵向偏移还停在下面，看上去就像「一片空白」。
+   */
+  scrollResetKey?: string | number;
 }
 
 export function TabScaffold({
@@ -54,8 +59,10 @@ export function TabScaffold({
   footer,
   contentStyle,
   scrollable = true,
+  scrollResetKey,
 }: TabScaffoldProps) {
   const router = useRouter();
+  const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const activeFamilyId = useAppStore((state) => state.activeFamilyId);
   const families = useAppStore((state) => state.families);
   const members = useAppStore(selectActiveMembersStable);
@@ -77,6 +84,14 @@ export function TabScaffold({
       })),
     [families],
   );
+
+  // 切日期 / 切餐次后视角归顶：短页面的底部就是最后一张卡片，不会再滑进空白区
+  useEffect(() => {
+    if (scrollResetKey === undefined) {
+      return;
+    }
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [scrollResetKey]);
 
   return (
     <SafeAreaView style={styles.root} edges={['top']}>
@@ -116,9 +131,12 @@ export function TabScaffold({
 
       {scrollable ? (
         <ScrollView
+          ref={scrollRef}
           contentContainerStyle={[styles.content, contentStyle]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          // 内容没超出一屏时禁止 iOS 橡皮筋向下拖出空白（v1.9.1）
+          alwaysBounceVertical={false}
         >
           {children}
         </ScrollView>

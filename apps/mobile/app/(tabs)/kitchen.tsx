@@ -412,6 +412,8 @@ export default function KitchenScreen() {
     <TabScaffold
       title="厨房看板"
       subtitle={`今天 · ${today} · ${activeOrders.length} 个餐次待处理`}
+      // 切日期 / 切餐次后视角归顶，避免短页面底部被上一页的纵向偏移拖出空白（v1.9.1）
+      scrollResetKey={`${selectedDate}#${selectedMeal}`}
       headerRight={
         <Button
           label="更多 ⋯"

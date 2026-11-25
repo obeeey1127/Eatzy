@@ -309,6 +309,15 @@ export function SegmentedSwipePager<T extends string = string>({
   );
 
   const [pageWidth, setPageWidth] = useState(0);
+  /**
+   * 每页的**真实内容高度**（v1.9.1）。
+   * 早 / 午 / 晚三页并排渲染在同一个横向 ScrollView 里，flex row 默认
+   * `alignItems: 'stretch'`，整条横向容器的交叉轴尺寸 = 最高那一页（比如晚餐 15 道菜），
+   * 于是只有一张短卡片的早餐页底下会拖出上千像素纯空白，外层纵向 ScrollView 能一直滑进空白。
+   * 现在按 key 记录每页自身高度，把横向容器精确约束到**当前激活页**的高度。
+   */
+  const [pageHeights, setPageHeights] = useState<Record<string, number>>({});
+  const activePageHeight = pageHeights[value] ?? 0;
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const internalProgress = useRef(new Animated.Value(activeIndex)).current;
   const scrollProgress = externalProgress ?? internalProgress;
@@ -427,6 +436,21 @@ export function SegmentedSwipePager<T extends string = string>({
     [],
   );
 
+  /**
+   * 单页测量回调：变化超过 1px 才写 state，避免亚像素抖动把 onLayout 变成死循环。
+   * 测量容器本身不被拉伸（`pagerContent` 的 alignItems: 'flex-start'），
+   * 所以它上报的高度永远等于该页内容的真实高度，内容动态增减也能实时跟上。
+   */
+  const handlePageLayout = (key: T, height: number) => {
+    const next = Math.ceil(height);
+    if (next <= 0) {
+      return;
+    }
+    setPageHeights((prev) =>
+      Math.abs((prev[key] ?? -1) - next) > 1 ? { ...prev, [key]: next } : prev,
+    );
+  };
+
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (pageWidth <= 0) {
       return;
@@ -454,7 +478,12 @@ export function SegmentedSwipePager<T extends string = string>({
       {hint ? <Text style={styles.swipeHint}>{hint}</Text> : null}
 
       <View
-        style={[styles.viewport, pagerStyle]}
+        style={[
+          styles.viewport,
+          // 高度锁到当前激活页：短页面底部不再被相邻长页面顶出空白
+          activePageHeight > 0 ? { height: activePageHeight } : null,
+          pagerStyle,
+        ]}
         onLayout={(event) => {
           const w = event.nativeEvent.layout.width;
           if (Math.abs(w - pageWidth) > 0.5) {
@@ -471,6 +500,9 @@ export function SegmentedSwipePager<T extends string = string>({
             showsHorizontalScrollIndicator={false}
             decelerationRate="fast"
             scrollEventThrottle={16}
+            style={activePageHeight > 0 ? { height: activePageHeight } : undefined}
+            // 关键：让每一页按自身固有高度排版，而不是被相邻长页面一起拉高
+            contentContainerStyle={styles.pagerContent}
             onScroll={handleScroll}
             onMomentumScrollEnd={(event) => {
               // 幂等兜底：松手后惯性滚动停住的终点也提交一次（与防抖提交同价）
@@ -491,7 +523,15 @@ export function SegmentedSwipePager<T extends string = string>({
                 // 非激活页整页隔离开：不可见页上的按钮不能被误触到
                 pointerEvents={index === activeIndex ? 'auto' : 'none'}
               >
-                {renderPage(option, index, index === activeIndex)}
+                {/* 测量容器：collapsable={false} 保证它在原生端真实存在，onLayout 才会上报 */}
+                <View
+                  collapsable={false}
+                  onLayout={(event) =>
+                    handlePageLayout(option.key, event.nativeEvent.layout.height)
+                  }
+                >
+                  {renderPage(option, index, index === activeIndex)}
+                </View>
               </View>
             ))}
           </ScrollView>
@@ -585,6 +625,10 @@ const styles = StyleSheet.create({
   viewport: {
     width: '100%',
     overflow: 'hidden',
+  },
+  pagerContent: {
+    // 交叉轴（纵向）不再 stretch：每页高度 = 自身内容高度
+    alignItems: 'flex-start',
   },
   page: {
     paddingHorizontal: 1,

@@ -461,6 +461,9 @@ export default function OrdersScreen() {
             ? `今天已安排 ${scheduledCount} 餐`
             : '挑一餐点几道想吃的'
         }
+        // 切日期 / 切餐次后视角归顶：短页面（如早餐只有一张卡）底部就是最后一张卡片，
+        // 不会再把上一页的纵向偏移带过来滑进空白区（v1.9.1）
+        scrollResetKey={`${selectedDate}#${selectedMeal}`}
         headerRight={
           // 今天 / 明天 不占纵向空间：跟「三餐」标题挤在同一行
           <View style={styles.dateCapsule}>

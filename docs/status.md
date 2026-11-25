@@ -5,7 +5,7 @@
 
 ## 1. 当前阶段
 
-- **当前状态**：`✅ v1.9 移动端 6 项交互与 Bug 精修（已结束餐次隐藏回家询问 / 记录「自选区间」两步闭环与跨周期翻页 / 点「＋」弹窗选口味卡片 / 已选回家区域极简单行瘦身 / 早午晚餐大胶囊吸顶+横滑同步 / 菜库搜索筛选实时徽标计数 + Claude 终审 2 P1 & 5 P2 全部闭环）验收放行`
+- **当前状态**：`✅ v1.9.1 移动端 3 项实测布局修复（BottomSheet flex:1 塌缩修复彻底恢复点「＋」口味卡与自选区间日历主体 / SegmentedSwipePager 按激活页动态锁高消除短页面底部空白滚动 + TabScaffold 防过拉与切餐归顶 + Claude Yoga 3.2.1/Chrome 实测终审 0 P0 / 0 P1 一次通过）验收放行`
 - **交付成果总览**：
   - **架构与设计文档**：`docs/requirements.md`、`docs/01-architecture.md` ~ `docs/05-single-chef-handover-spec.md`、`docs/phase3-review.md`、`docs/retrospective-mvp.md` ✅
   - **共享契约（`@eatzy/shared`）**：20+ 组枚举、39 错误码（新增 `E4011` 食客未确认回家吃饭禁点餐）、餐次出勤 RSVP（`ATTENDANCE_STATUSES` / `MealSlotAttendance` / `WS_EVENTS.MEAL_ATTENDANCE_UPDATED`）、`OrderItem.dishCoverUrl`（**11/11 单测通过**）✅
@@ -33,7 +33,8 @@
 | v1.6-交互滑动与动效精修 | 大胶囊跟手滑块 + 左右滑动切换卡片（厨房早中晚 / 菜库我的与家人 / 烹饪模式切菜）+ 日历单日/区间查询（去昨天）+ 菜库纯详情页去待选 + 点「+」抛物线飞入购物车与弹窗过渡动效 + 底部 TabBar 零点击动画 | Antigravity | ✅ **已验收放行** | `@eatzy/mobile`（`032af34`，`SegmentedCapsule` + `DateRangeFilterBar` + 三端门禁全绿） |
 | v1.7-厨房/点单/三餐看板升级 | 厨房交接移至「更多 ⋯」释放首屏 + 大厨空餐次直接定菜建单 + 食客 3 步引导式提交点单向导 + 食客专属「今日三餐」左右滑动看板 + Claude 审查 1 P0 & 7 P1 全量闭环 | Antigravity + Pi + Claude | ✅ **已验收放行** | `@eatzy/mobile`（`326495e`，三端门禁全绿） |
 | v1.8-底部记录Tab/三餐一站式点餐/回家吃饭RSVP | 全角色统一 4 Tab（记录升独立 Tab、去食客点餐 Tab）+ 回家吃饭 RSVP 全栈闭环（大厨默认≥1人/E4011 门禁/自动算人数）+ 厨房去顶部加菜并卡片内选菜或新建 + 菜品图文卡 + 点餐时选口味与无人数向导 | Antigravity + Claude + Pi | ✅ **已验收放行** | `@eatzy/shared`（`711e68f`，11/11）+ `@eatzy/server`（`828af00`，0006 迁移 + 18 文件 324 单测全绿）+ `@eatzy/mobile`（`6368a4c`，Claude 审查 1 P0 & 7 P1 全部闭环，三端打包全绿） |
-| v1.9-移动端6项交互与Bug精修 | 已结束餐次隐藏回家询问 + 记录「自选区间」两步闭环与跨周期翻页 + 点「＋」弹菜式口味卡（`DishAddSheet`）+ 已选回家区域单行瘦身 + 早午晚餐胶囊吸顶与横滑同步 + 菜库搜索筛选实时徽标计数 | Antigravity + Pi + Claude | ✅ **已验收放行** | `@eatzy/mobile`（Claude 审查 2 P1 & 5 P2 全部闭环，`expo-doctor` 20/20 + Android / iOS / Web 三端打包全绿） |
+| v1.9-移动端6项交互与Bug精修 | 已结束餐次隐藏回家询问 + 记录「自选区间」两步闭环与跨周期翻页 + 点「＋」弹菜式口味卡（`DishAddSheet`）+ 已选回家区域单行瘦身 + 早午晚餐胶囊吸顶与横滑同步 + 菜库搜索筛选实时徽标计数 | Antigravity + Pi + Claude | ✅ **已验收放行** | `@eatzy/mobile`（`618394b`，Claude 审查 2 P1 & 5 P2 全部闭环，`expo-doctor` 20/20 + 三端打包全绿） |
+| v1.9.1-实测布局修复 | 修复 `BottomSheet` `flex:1` 导致点「＋」口味卡与自选区间日历内容塌缩为 0px（改 `flexGrow:0/flexShrink:1` + 像素 `maxHeight` + 同级遮罩）+ `SegmentedSwipePager` 按激活页动态锁高消除短页底部空白滚动 + `TabScaffold` 防过拉与切餐归顶 | Antigravity + Pi + Claude | ✅ **已验收放行** | `@eatzy/mobile`（Claude Yoga 3.2.1 / Chrome 实测终审 **0 P0 / 0 P1** 一次放行，`expo-doctor` 20/20 + Android / iOS / Web 三端打包全绿） |
 | Phase 5 | 腾讯云 4G 实机部署、真机联调与 APK 分发 | 用户 + Antigravity | ⏳ 待启动 | 尚未部署至服务器，待本轮体验优化完成后部署 |
 
 ---
@@ -82,3 +83,5 @@
 | T-025 | Claude（架构师 · 终审把关） | v1.8 移动端 7 项升级终审 Code Review | ✅ 已闭环 | 精准揪出 `orders.tsx` 自动对焦餐次与购物车脱钩 P0-1 及 7 项 P1，均已打回 Pi 修复并复验通过；见 [T-025 Claude: v1.8 移动端 7 项升级终审 Code Review 把关](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3Ad238b308-4877-4090-9506-1fb586822929%3Adelegate-task%3Aeatzy-v18-claude-mobile-code-review) |
 | T-026 | Pi（移动端主力 · DeepSeek V4.1 Flash） | v1.9 移动端 6 项交互与 Bug 精修（已结束隐藏 RSVP / 自选区间 / 点+选口味卡 / 紧凑 RSVP / 吸顶胶囊+横滑同步 / 搜索筛选计数 + 审查返工） | ✅ 已验收 | 12 改 + 1 新增 `DishAddSheet.tsx`，按 T-027 返工修完 2 P1 + 5 P2，`pnpm verify:mobile` 三端打包 `EXIT=0`；见 [T-026 Pi: v1.9 移动端 6 项交互与 Bug 精修 (吸顶胶囊/点+选口味卡/紧凑RSVP/已结束隐藏/自选区间修复/搜索计...](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A70778778-983e-43ae-8ce6-3d48fecb2d90%3Adelegate-task%3Aeatzy-v19-pi-mobile-six-fixes) |
 | T-027 | Claude（架构师 · 终审把关） | v1.9 移动端 6 项精修终审 Code Review | ✅ 已闭环 | 0 P0、2 P1（跨截单确认守卫、出勤切换 busy 反馈）及 5 项高价值 P2 全部打回 Pi 修复并复验通过；见 [T-027 Claude: v1.9 移动端 6 项精修终审 Code Review 把关](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A70778778-983e-43ae-8ce6-3d48fecb2d90%3Adelegate-task%3Aeatzy-v19-claude-mobile-code-review) |
+| T-028 | Pi（移动端主力 · DeepSeek V4.1 Flash） | v1.9.1 移动端 3 项实测布局修复（`BottomSheet` 0px 塌缩 / `SegmentedSwipePager` 动态页高防空白滚动 / 自选区间日历显示） | ✅ 已验收 | 改动 6 个文件，`pnpm verify:mobile` 三端打包 `EXIT=0`；见 [T-028 Pi: v1.9.1 移动端 3 项实测布局修复 (BottomSheet塌缩/SwipePager动态页高防空白滚动/自选区...](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3Afcc9b95b-b423-482b-8dfe-1c31df5dabdd%3Adelegate-task%3Aeatzy-v191-pi-fix-sheet-pager-calendar) |
+| T-029 | Claude（架构师 · 终审把关） | v1.9.1 移动端 3 项布局修复只读 Code Review | ✅ 一次放行 | Yoga 3.2.1 + Chrome Flexbox 实测验证 **0 P0 / 0 P1** 一次通过（记录 7 条 P2 备后续收口）；见 [T-029 Claude: v1.9.1 移动端 3 项布局修复终审 Code Review 把关](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3Afcc9b95b-b423-482b-8dfe-1c31df5dabdd%3Adelegate-task%3Aeatzy-v191-claude-mobile-code-review) |

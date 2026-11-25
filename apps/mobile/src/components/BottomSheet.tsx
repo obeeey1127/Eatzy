@@ -3,6 +3,16 @@
  *
  * 为什么抽出来：Wave 3 有 6 个页面要弹浮层，每个页面自己写一遍 Modal + scrim + 圆角 +
  * 键盘避让，会写出 6 套略有差异的边距。统一在这里控制，视觉走查只改一处。
+ *
+ * v1.9.1 修的是两个会让整张浮层「看起来是空的」的硬 Bug：
+ *  ① 内容区 `<ScrollView style={{ flex: 1 }}>` 在 auto-height 容器里
+ *     （外层只有 `maxHeight` 百分比、没有具体高度）会被 `flexBasis: 0` 直接压成 0px，
+ *     于是「点＋的口味卡」「自选区间日历」只剩标题和底部按钮，主体内容完全消失。
+ *     现在改成**按窗口像素算出来的具体 maxHeight**，短内容按自身高度撑开，
+ *     长内容固定头尾、中间内滚，iOS / Android / Web 三端一致。
+ *  ② 遮罩与卡片曾经是父子 `Pressable`，在 react-native-web 上点卡片内部任何位置
+ *     都会冒泡到遮罩把浮层关掉。现在遮罩是卡片**同级**的一层 `Pressable`，
+ *     卡片自身不再需要「吞冒泡」的壳。
  */
 import { useEffect, useRef, type ReactNode } from 'react';
 import {
@@ -15,6 +25,7 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -48,6 +59,7 @@ export function BottomSheet({
   contentStyle,
 }: BottomSheetProps) {
   const slideY = useRef(new Animated.Value(36)).current;
+  const { height: windowHeight } = useWindowDimensions();
 
   useEffect(() => {
     if (!visible) {
@@ -62,6 +74,14 @@ export function BottomSheet({
     }).start();
   }, [slideY, visible]);
 
+  // 高度预算必须算成**具体像素**：外层只给百分比 maxHeight 时，容器高度仍是 auto，
+  // 里面任何 flexBasis: 0 的子项（包括 ScrollView 的默认样式）都会被压成 0px。
+  // 标题行 ≈ 76（含 handle / 主副标题 / 收起），底部按钮区 ≈ 116（lg + md 两颗 + 分隔线），
+  // 再留 44 给内边距与安全区。
+  const maxSheetHeight = Math.round(windowHeight * maxHeightRatio);
+  const chromeReserve = (title ? 76 : 16) + (footer ? 116 : 16) + 44;
+  const maxScrollHeight = Math.max(200, maxSheetHeight - chromeReserve);
+
   return (
     <Modal
       visible={visible}
@@ -74,50 +94,56 @@ export function BottomSheet({
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <Pressable style={styles.scrim} onPress={onClose} accessibilityLabel="关闭浮层">
-          {/* 内层 Animated.View + Pressable 实现顺滑上滑过渡且吞掉冒泡 */}
+        <View style={styles.scrim}>
+          {/* 背景遮罩单独一层、与卡片同级：卡片内部怎么点都不会冒泡到这里把浮层关掉 */}
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={onClose}
+            accessibilityRole="button"
+            accessibilityLabel="关闭浮层"
+          />
+
           <Animated.View
             style={[
               styles.sheet,
               {
-                maxHeight: `${Math.round(maxHeightRatio * 100)}%`,
+                maxHeight: maxSheetHeight,
                 transform: [{ translateY: slideY }],
               },
             ]}
           >
-            <Pressable style={styles.sheetInner} onPress={() => undefined}>
-              <View style={styles.handle} />
-              {title ? (
-                <View style={styles.header}>
-                  <View style={styles.headerText}>
-                    <Text style={[typography.h2, styles.title]}>{title}</Text>
-                    {subtitle ? (
-                      <Text style={[typography.caption, styles.subtitle]}>{subtitle}</Text>
-                    ) : null}
-                  </View>
-                  <Pressable onPress={onClose} hitSlop={10} accessibilityLabel="收起">
-                    <Text style={[typography.caption, styles.close]}>收起 ▾</Text>
-                  </Pressable>
+            <View style={styles.handle} />
+            {title ? (
+              <View style={styles.header}>
+                <View style={styles.headerText}>
+                  <Text style={[typography.h2, styles.title]}>{title}</Text>
+                  {subtitle ? (
+                    <Text style={[typography.caption, styles.subtitle]}>{subtitle}</Text>
+                  ) : null}
                 </View>
-              ) : null}
+                <Pressable onPress={onClose} hitSlop={10} accessibilityLabel="收起">
+                  <Text style={[typography.caption, styles.close]}>收起 ▾</Text>
+                </Pressable>
+              </View>
+            ) : null}
 
-              {scrollable ? (
-                <ScrollView
-                  style={styles.flex}
-                  contentContainerStyle={[styles.content, contentStyle]}
-                  showsVerticalScrollIndicator={false}
-                  keyboardShouldPersistTaps="handled"
-                >
-                  {children}
-                </ScrollView>
-              ) : (
-                <View style={[styles.content, contentStyle]}>{children}</View>
-              )}
+            {scrollable ? (
+              // 严禁 flex: 1 —— 见文件头 ① 的说明
+              <ScrollView
+                style={[styles.scroll, { maxHeight: maxScrollHeight }]}
+                contentContainerStyle={[styles.content, contentStyle]}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+              >
+                {children}
+              </ScrollView>
+            ) : (
+              <View style={[styles.content, contentStyle]}>{children}</View>
+            )}
 
-              {footer ? <View style={styles.footer}>{footer}</View> : null}
-            </Pressable>
+            {footer ? <View style={styles.footer}>{footer}</View> : null}
           </Animated.View>
-        </Pressable>
+        </View>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -133,6 +159,14 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
+    width: '100%',
+    // 遮罩是同级 absoluteFill 层：给它一个更高的 zIndex，
+    // 保证 Web（positioned 元素按 DOM 顺序叠加）与原生端都点在卡片上而不是遮罩上
+    zIndex: 1,
+    // 键盘弹出时 KeyboardAvoidingView 会把可用高度压小，maxHeight 是绝对值不会自己收，
+    // flexShrink 让卡片跟着收，再由内部 ScrollView 吸收（flexShrink: 1）
+    flexShrink: 1,
+    gap: space.sm,
     backgroundColor: colors.bgCard,
     borderTopLeftRadius: radius.lg,
     borderTopRightRadius: radius.lg,
@@ -140,8 +174,13 @@ const styles = StyleSheet.create({
     paddingTop: space.xs,
     paddingBottom: space.xl,
   },
-  sheetInner: {
-    gap: space.sm,
+  /**
+   * ScrollView 的默认样式（RN 与 react-native-web 都有）带 `flexGrow: 1`，
+   * 在 auto-height 容器里会抢高度甚至塌缩。这里显式归零 flexGrow、
+   * 保留 flexShrink 让超长内容在 maxHeight 处被裁切并内滚。
+   */
+  scroll: {
+    flexGrow: 0,
     flexShrink: 1,
   },
   handle: {
