@@ -271,6 +271,23 @@ export default function OrdersScreen() {
   const cartTotal = cartOnThisSlot ? cart.reduce((total, line) => total + line.quantity, 0) : 0;
   const scheduledCount = todayOrdersByMeal.size;
 
+  /** 本餐在界面上怎么称呼（今天早餐 / 今天晚餐 / 明天午餐） */
+  const slotLabel = mealSlotLabel(selectedDate, selectedMeal);
+  /** 本餐已有拼单中订单 = 这次是「加菜」而不是「点菜」 */
+  const isAppendHere = selectedOrder?.status === 'OPEN';
+  /** 购物车所属餐次的订单：吸底条的按钮文案要跟着它说话，不是跟着当前选中餐次 */
+  const cartSlotOrder =
+    familyOrders.find(
+      (order) =>
+        order.mealDate === cartMealDate &&
+        order.mealType === cartMealType &&
+        order.status !== 'CANCELLED',
+    ) ?? null;
+
+  const openSheet = (view: MealOrderSheetView) => {
+    setSheetView(view);
+  };
+
   /**
    * v2.0 A1：改「不回家」前必须二次确认。
    * 只有「本餐已有我的有效菜」或「订单已锁单/开火」才需要问——
@@ -355,7 +372,7 @@ export default function OrdersScreen() {
     const key = `${selectedDate}#${mealType}`;
     if (!autoOpenedSlotsRef.current.has(key)) {
       autoOpenedSlotsRef.current.add(key);
-      setSheetView('MENU');
+      openSheet('MENU');
     }
   };
 
@@ -462,17 +479,19 @@ export default function OrdersScreen() {
                     ? `含 ${cartWishes.length} 道心愿菜`
                     : `${cart.length} 道待提交`
                 }`}
-                ctaLabel="去提交"
+                // 需求 4：待提交状态也说清「加菜」还是「首次提交」
+                ctaLabel={cartSlotOrder?.status === 'OPEN' ? '确认加菜' : '去提交'}
                 // 左侧点回菜单继续加菜，右侧「去提交」直达提交向导
-                onPress={() => setSheetView('MENU')}
-                onCtaPress={() => setSheetView('CHECKOUT')}
+                onPress={() => openSheet('MENU')}
+                onCtaPress={() => openSheet('CHECKOUT')}
               />
             ) : (
               <Button
-                label="🍽️ 看看大厨今日菜单 · 去点菜"
+                // 需求 4：按钮直接点名「为哪一餐点菜 / 给哪一餐加菜」
+                label={isAppendHere ? `＋ 给${slotLabel}加菜` : `🍽️ 为${slotLabel}点菜`}
                 size="lg"
                 fullWidth
-                onPress={() => setSheetView('MENU')}
+                onPress={() => openSheet('MENU')}
               />
             )
           ) : footerStatus ? (
@@ -533,7 +552,7 @@ export default function OrdersScreen() {
                   }
                   showToast('今明两天的餐次都结束了，等新的一天再点吧', 'info');
                 }}
-                onOpenMenu={() => setSheetView('MENU')}
+                onOpenMenu={() => openSheet('MENU')}
               />
             );
           }}
@@ -552,9 +571,20 @@ export default function OrdersScreen() {
         mealType={selectedMeal}
         existingOrder={selectedOrder}
         slotEnded={selectedSlotState.ended}
-        onSubmitted={(orderId) => {
+        onSubmitted={(_orderId, meta) => {
+          // 需求 5：关 Sheet 留在三餐页，直接看到刚更新 / 刚创建的当前餐次卡片；
+          // 优先取真实提交时的餐次槽位与服务端/store 返回的 appendedToExisting（T-039B P3-2/P3-3）
           setSheetView(null);
-          router.push({ pathname: '/order/result', params: { orderId } });
+          const label = mealSlotLabel(
+            meta?.mealDate ?? selectedDate,
+            meta?.mealType ?? selectedMeal,
+          );
+          showToast(
+            meta?.appendedToExisting
+              ? `已加菜到${label}`
+              : `已为${label}提交点单，大厨会尽快看单`,
+            'success',
+          );
         }}
         onGoToDishes={() => router.navigate('/(tabs)/dishes')}
       />
@@ -685,7 +715,7 @@ function MealBoard({
           illustration="empty-orders"
           title={`${mealLabel}还没开单`}
           description="点一道想吃的，大厨就会收到这顿饭的拼单。"
-          actionLabel="🍽️ 看看大厨今日菜单"
+          actionLabel={`🍽️ 为${mealLabel}点菜`}
           onAction={onOpenMenu}
           illustrationWidth={140}
         />

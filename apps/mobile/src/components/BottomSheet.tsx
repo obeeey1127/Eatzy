@@ -43,6 +43,7 @@ import {
 } from 'react-native';
 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { X } from 'lucide-react-native';
 
 import { colors, hairline, radius, space, typography } from '../theme/tokens';
 
@@ -137,8 +138,15 @@ export function BottomSheet({
                     <Text style={[typography.caption, styles.subtitle]}>{subtitle}</Text>
                   ) : null}
                 </View>
-                <Pressable onPress={onClose} hitSlop={10} accessibilityLabel="收起">
-                  <Text style={[typography.caption, styles.close]}>收起 ▾</Text>
+                {/* 关闭按钮从「收起 ▾」文字换成常用圆形 × 图标：所有浮层视觉一致、触控区更大 */}
+                <Pressable
+                  onPress={onClose}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="关闭"
+                  style={styles.closeButton}
+                >
+                  <X size={18} strokeWidth={2.2} color={colors.inkSoft} />
                 </Pressable>
               </View>
             ) : null}
@@ -234,9 +242,15 @@ const styles = StyleSheet.create({
   subtitle: {
     color: colors.inkMuted,
   },
-  close: {
-    color: colors.inkMuted,
-    paddingTop: 4,
+  /** 圆形图标关闭按钮：36pt 触控区（配 hitSlop 实际更大），比「收起 ▾」更接近系统习惯 */
+  closeButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.bgSunken,
+    flexShrink: 0,
   },
   content: {
     gap: space.sm,

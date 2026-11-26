@@ -27,6 +27,8 @@ import {
   type MealType,
 } from '@eatzy/shared';
 
+import { ChevronLeft } from 'lucide-react-native';
+
 import { resolveDishImageUrl } from '../services/dish-image';
 import { mealSlotLabel } from '../services/mock-data';
 import {
@@ -41,7 +43,7 @@ import { Button } from './Button';
 import { DishTasteContent } from './DishTasteContent';
 import { DishThumb } from './DishThumb';
 import { EmptyState } from './EmptyState';
-import { OrderCheckoutSteps } from './OrderCheckoutSteps';
+import { OrderCheckoutSteps, type OrderSubmittedMeta } from './OrderCheckoutSteps';
 import { TagBadge } from './TagBadge';
 
 export type MealOrderSheetView = 'MENU' | 'TASTE' | 'WISH' | 'BLINDBOX' | 'CHECKOUT';
@@ -55,8 +57,8 @@ export interface MealOrderSheetProps {
   existingOrder: MealOrder | null;
   /** 餐次已结束（截单 / 完成） */
   slotEnded: boolean;
-  /** 提交成功：页面负责关 Sheet 并跳结果页 */
-  onSubmitted: (orderId: string) => void;
+  /** 提交成功：页面负责关 Sheet 并给出 Toast（携带真实提交餐次与是否追加） */
+  onSubmitted: (orderId: string, meta?: OrderSubmittedMeta) => void;
   /** 拿手菜不够时的出口 */
   onGoToDishes: () => void;
   /** 打开时落在哪个视图（「去提交」直接落 CHECKOUT） */
@@ -113,6 +115,12 @@ export function MealOrderSheet({
    */
   const slotCartTotal = onThisSlot ? cartTotal : 0;
   const slotWishCount = onThisSlot ? cartWishes.length : 0;
+  /**
+   * v2.0.1：本餐已经有「拼单中」的单子 = 再次加菜。
+   * 加菜不需要重走「希望开饭时间 / 留言确认」：这两项已经定过了，
+   * 后续随时能在三餐卡片里直接改（O21）。
+   */
+  const isAppend = existingOrder?.status === 'OPEN';
 
   // 每次打开：按入口视图初始化，并清掉上一次的临时草稿态
   useEffect(() => {
@@ -207,14 +215,21 @@ export function MealOrderSheet({
       setView('MENU');
       return;
     }
+    const submittedState = useAppStore.getState();
+    const submittedDate = submittedState.cartMealDate;
+    const submittedMeal = submittedState.cartMealType;
     setWishSending(true);
-    const result = await submitOrder();
+    const result = await submitOrder({ silent: true, omitNote: isAppend });
     setWishSending(false);
     if (!result.ok) {
       showToast(result.message, 'warn');
       return;
     }
-    onSubmitted(result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '');
+    onSubmitted(result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '', {
+      appendedToExisting: result.appendedToExisting ?? isAppend,
+      mealDate: submittedDate,
+      mealType: submittedMeal,
+    });
   };
 
   // ---------------------------------------------------------------- MENU
@@ -471,11 +486,14 @@ export function MealOrderSheet({
   // ---------------------------------------------------------------- 视图切换
 
   const titleByView: Record<MealOrderSheetView, string> = {
-    MENU: '🍽️ 大厨今日菜单',
+    // v2.0.1：标题直接写清「给哪一餐点」，用户从头到尾不用猜
+    MENU: `${mealSlotLabel(mealDate, mealType)} · 大厨菜单`,
     TASTE: tasteTarget?.mode === 'EDIT' ? '调整这道菜的口味' : '加点口味，大厨更好下手',
     WISH: '✨ 留个心愿菜',
     BLINDBOX: '🎲 今晚吃什么？',
-    CHECKOUT: `提交${mealSlotLabel(mealDate, mealType)}`,
+    CHECKOUT: `${isAppend ? '给' : '提交'}${mealSlotLabel(mealDate, mealType)}${
+      isAppend ? '加菜' : ''
+    }`,
   };
 
   const subtitleByView: Record<MealOrderSheetView, string | undefined> = {
@@ -486,7 +504,10 @@ export function MealOrderSheet({
         : '选好口味再放进待选',
     WISH: '想吃但菜库里没有？写下来，大厨会回「记下了」或「下次吧」。',
     BLINDBOX: '按人数和口味摇一桌菜，不满意就换一批',
-    CHECKOUT: '三步确认，随时可以跳过细节直接提交',
+    // 加菜不回退到三步向导：这一屏就是「看一眼新加的菜 → 一键加菜」
+    CHECKOUT: isAppend
+      ? '这一单已经在拼了，新加的菜直接并进去即可'
+      : '三步确认，随时可以跳过细节直接提交',
   };
 
   const body = (() => {
@@ -574,7 +595,7 @@ export function MealOrderSheet({
             </Text>
           </View>
           <Button
-            label="去提交 →"
+            label={isAppend ? '确认加菜 →' : '去提交 →'}
             size="md"
             disabled={slotCartTotal === 0 && slotWishCount === 0}
             onPress={() => setView('CHECKOUT')}
@@ -677,7 +698,8 @@ export function MealOrderSheet({
           hitSlop={6}
           style={styles.backLink}
         >
-          <Text style={styles.backLinkText}>← 回到菜单</Text>
+          <ChevronLeft size={14} strokeWidth={2.6} color={colors.cinnabar} />
+          <Text style={styles.backLinkText}>回到菜单</Text>
         </Pressable>
       ) : null}
       {body}
@@ -692,7 +714,11 @@ const styles = StyleSheet.create({
   },
   backLink: {
     alignSelf: 'flex-start',
-    paddingVertical: 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    minHeight: 44,
   },
   backLinkText: {
     fontFamily: fonts.body,

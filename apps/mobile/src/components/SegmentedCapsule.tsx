@@ -7,6 +7,7 @@
  *  - 纯 React Native Animated 实现，iOS / Android / Web 三端一致、零新增原生依赖。
  */
 import {
+  useContext,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -32,6 +33,7 @@ import {
 } from 'react-native';
 
 import { colors, fonts, hairline, radius, shadow, space } from '../theme/tokens';
+import { TabScaffoldViewportContext } from './TabScaffold';
 
 export interface SegmentedOption<T extends string = string> {
   key: T;
@@ -327,6 +329,40 @@ export function SegmentedSwipePager<T extends string = string>({
    */
   const [dragHeight, setDragHeight] = useState<number | null>(null);
   const viewportHeight = dragHeight ?? activePageHeight;
+  /**
+   * 外层纵向 ScrollView 的可见高度与底部留白（v2.0.1 T-038 需求 1 / T-039B P1-1 & P3-4）。
+   * viewportHeight = 0 表示没有 TabScaffold 骨架，保持旧行为，不猜高度。
+   */
+  const { viewportHeight: scrollViewportHeight, contentBottomPadding } = useContext(
+    TabScaffoldViewportContext,
+  );
+  /**
+   * 横向 ScrollView 相对「TabScaffold 内容区顶部」的真实纵向偏移 = pagerWrap.y + viewport.y。
+   *  - pagerWrap.y 包含页面上方的所有兄弟节点（如菜库的搜索框、分类胶囊、家人筛选）；
+   *  - viewport.y 包含分页器自身的内置胶囊与 swipeHint；
+   *  - 未完成首次测量前保持 null（T-039B P3-1 哨兵），避免首帧以 0 过冲再回落。
+   */
+  const [pagerWrapY, setPagerWrapY] = useState<number | null>(null);
+  const [viewportY, setViewportY] = useState<number | null>(null);
+  const viewportTopOffset =
+    pagerWrapY !== null && viewportY !== null ? pagerWrapY + viewportY : null;
+  /**
+   * 短页最低可撑高度 = 可见视口 - 真实顶部偏移（pagerWrap.y + viewport.y） - 内容区底部留白。
+   * 严格扣满这三项，才能让「顶部兄弟 + 内置胶囊/hint + 分页高度 + paddingBottom」恰好等于可见视口：
+   * 横向分页容器铺满整屏余量（✓ 卡片下方空白区也能左右滑），
+   * 同时短页总内容高度严格 ≤ 一屏（✓ 菜库搜索 0 结果 / 空餐次页绝不会多出一截纵向空白）。
+   */
+  const minSwipeHeight =
+    scrollViewportHeight > 0 && viewportTopOffset !== null
+      ? Math.max(0, Math.round(scrollViewportHeight - viewportTopOffset - contentBottomPadding))
+      : 0;
+  /** 最终高度：长页照旧按真实内容高度滚，短页撑满可见余量 */
+  const resolvedHeight =
+    viewportHeight > 0
+      ? Math.max(viewportHeight, minSwipeHeight)
+      : minSwipeHeight > 0
+        ? minSwipeHeight
+        : 0;
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const internalProgress = useRef(new Animated.Value(activeIndex)).current;
   const scrollProgress = externalProgress ?? internalProgress;
@@ -526,7 +562,13 @@ export function SegmentedSwipePager<T extends string = string>({
   );
 
   return (
-    <View style={styles.pagerWrap}>
+    <View
+      style={styles.pagerWrap}
+      onLayout={(event) => {
+        const y = Math.round(event.nativeEvent.layout.y);
+        setPagerWrapY((prev) => (prev !== null && Math.abs(prev - y) <= 1 ? prev : y));
+      }}
+    >
       {hideCapsule ? null : (
         <SegmentedCapsule
           options={options}
@@ -544,8 +586,9 @@ export function SegmentedSwipePager<T extends string = string>({
       <View
         style={[
           styles.viewport,
-          // 高度锁到当前页（跨页途中锁到相邻两页的较大值）：短页面底部不再被相邻长页面顶出空白
-          viewportHeight > 0 ? { height: viewportHeight } : null,
+          // 高度锁到当前页（跨页途中锁到相邻两页的较大值）：短页面底部不再被相邻长页面顶出空白；
+          // 短页另撑到「可见视口余量」，让整屏任意位置横滑都能切换早 / 午 / 晚
+          resolvedHeight > 0 ? { height: resolvedHeight } : null,
           pagerStyle,
         ]}
         onLayout={(event) => {
@@ -553,6 +596,8 @@ export function SegmentedSwipePager<T extends string = string>({
           if (Math.abs(w - pageWidth) > 0.5) {
             setPageWidth(w);
           }
+          const y = Math.round(event.nativeEvent.layout.y);
+          setViewportY((prev) => (prev !== null && Math.abs(prev - y) <= 1 ? prev : y));
         }}
       >
         {pageWidth > 0 ? (
@@ -564,7 +609,7 @@ export function SegmentedSwipePager<T extends string = string>({
             showsHorizontalScrollIndicator={false}
             decelerationRate="fast"
             scrollEventThrottle={16}
-            style={viewportHeight > 0 ? { height: viewportHeight } : undefined}
+            style={resolvedHeight > 0 ? { height: resolvedHeight } : undefined}
             // 关键：让每一页按自身固有高度排版，而不是被相邻长页面一起拉高
             contentContainerStyle={styles.pagerContent}
             onScroll={handleScroll}

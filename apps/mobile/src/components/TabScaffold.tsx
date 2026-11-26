@@ -4,7 +4,15 @@
  * 所有 Tab 页共用它，保证「家庭名 / 角色切换 / 通知」永远在同一个位置，
  * Wave 3 往 children 里填业务内容即可，不用重复处理视角逻辑。
  */
-import { useEffect, useMemo, useRef, type ComponentRef, type ReactNode } from 'react';
+import {
+  createContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+  type ReactNode,
+} from 'react';
 import { useRouter } from 'expo-router';
 import {
   ScrollView,
@@ -23,6 +31,28 @@ import {
   useAppStore,
 } from '../store/useAppStore';
 import { colors, hairline, space, typography } from '../theme/tokens';
+
+export interface TabScaffoldViewportInfo {
+  /** 外层纵向 ScrollView 的可见视口高度（不含吸顶区 / 标题 / 吸底 footer） */
+  viewportHeight: number;
+  /** 内容容器实际的底部 paddingBottom（默认 space.xxl，允许 contentStyle 覆盖） */
+  contentBottomPadding: number;
+}
+
+/**
+ * 内容滚动区的**可见视口度量**（v2.0.1 T-038 需求 1 / T-039B P3-4）。
+ *
+ * 为什么需要它：`SegmentedSwipePager` 把横向 ScrollView 的高度锁成「当前页内容高度」，
+ * 空餐次卡片只有 ~180pt，于是下半屏落在横向分页容器**外面**——手指滑在卡片下方空白区时
+ * 摸不到分页容器，整屏左右滑动就失效了。分页器必须知道「我现在还能占多高」以及
+ * 「外层内容容器的底部留白」，才能把短页撑满可见余量（同时绝不制造多余纵向滚动）。
+ *
+ * 默认 viewportHeight = 0 表示没有外层骨架（独立使用分页器）时保持旧行为，不猜测高度。
+ */
+export const TabScaffoldViewportContext = createContext<TabScaffoldViewportInfo>({
+  viewportHeight: 0,
+  contentBottomPadding: 0,
+});
 
 export interface TabScaffoldProps {
   title: string;
@@ -62,6 +92,8 @@ export function TabScaffold({
 }: TabScaffoldProps) {
   const router = useRouter();
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  /** 外层纵向 ScrollView 的可见高度（不含吸顶区 / 标题 / 吸底 footer） */
+  const [scrollViewportHeight, setScrollViewportHeight] = useState(0);
   const activeFamilyId = useAppStore((state) => state.activeFamilyId);
   const families = useAppStore((state) => state.families);
   const members = useAppStore(selectActiveMembersStable);
@@ -77,6 +109,17 @@ export function TabScaffold({
   const unreadNotifications = useAppStore((state) => state.notificationsUnread);
 
   const activeFamily = families.find((family) => family.id === activeFamilyId) ?? null;
+
+  /** 解析内容区真实的 paddingBottom，避免分页器跨组件硬编码 space.xxl（T-039B P3-4） */
+  const flattenedContent = StyleSheet.flatten([styles.content, contentStyle]);
+  const contentBottomPadding =
+    typeof flattenedContent?.paddingBottom === 'number'
+      ? flattenedContent.paddingBottom
+      : space.xxl;
+  const viewportInfo = useMemo<TabScaffoldViewportInfo>(
+    () => ({ viewportHeight: scrollViewportHeight, contentBottomPadding }),
+    [scrollViewportHeight, contentBottomPadding],
+  );
 
   const capsuleFamilies: FamilyCapsuleFamily[] = useMemo(
     () =>
@@ -138,8 +181,17 @@ export function TabScaffold({
           keyboardShouldPersistTaps="handled"
           // 内容没超出一屏时禁止 iOS 橡皮筋向下拖出空白（v1.9.1）
           alwaysBounceVertical={false}
+          // 只上报可见高度（ScrollView 自身高度），不掺内容高度：
+          // 分页器据此算「短页还能撑多高」，量的是内容高度的话这个值会被自己撑大而失控
+          onLayout={(event) => {
+            const next = Math.round(event.nativeEvent.layout.height);
+            setScrollViewportHeight((prev) => (Math.abs(prev - next) <= 1 ? prev : next));
+          }}
         >
-          {children}
+          {/* Provider 不产生布局节点：children 仍是内容容器的直接子节点，onLayout 的 y 才是真偏移 */}
+          <TabScaffoldViewportContext.Provider value={viewportInfo}>
+            {children}
+          </TabScaffoldViewportContext.Provider>
         </ScrollView>
       ) : (
         <View style={[styles.flexContent, contentStyle]}>{children}</View>

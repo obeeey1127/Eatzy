@@ -24,7 +24,7 @@ import {
   OrderStatusTag,
   StackScaffold,
 } from '../../src/components';
-import { mealSlotLabel } from '../../src/services/mock-data';
+import { isMealSlotEnded, mealSlotLabel } from '../../src/services/mock-data';
 import {
   selectChefMenu,
   selectCurrentChef,
@@ -225,7 +225,10 @@ export default function OrderDetailScreen() {
         userId={userId}
         dishes={dishes}
         chefName={chef?.nickname ?? null}
-        slotEnded={order.status === 'COMPLETED' || order.status === 'CANCELLED'}
+        slotEnded={
+          order.status === 'CANCELLED' ||
+          isMealSlotEnded(order.mealDate, order.mealType, [order]).ended
+        }
         onGoKitchen={(orderId) =>
           router.push({ pathname: '/kitchen/cook/[orderId]', params: { orderId } })
         }

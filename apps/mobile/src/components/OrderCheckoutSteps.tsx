@@ -15,12 +15,14 @@
  */
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Animated, Easing, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ChevronDown, ChevronUp, X } from 'lucide-react-native';
 import {
   MEAL_CUTOFF_TIMES,
   MEAL_TYPE_LABELS,
   QUICK_SERVE_TIMES_BY_MEAL,
   QUICK_TASTE_TAGS,
   type MealOrder,
+  type MealType,
 } from '@eatzy/shared';
 
 import { resolveDishImageUrl } from '../services/dish-image';
@@ -44,6 +46,12 @@ const STEPS: { key: WizardStep; label: string }[] = [
   { key: 3, label: '留言确认' },
 ];
 
+export interface OrderSubmittedMeta {
+  appendedToExisting?: boolean;
+  mealDate?: string;
+  mealType?: MealType;
+}
+
 export interface OrderCheckoutStepsProps {
   /** 收起整个浮层（提交成功后由调用方关 Sheet / 关 Modal） */
   onClose: () => void;
@@ -51,8 +59,8 @@ export interface OrderCheckoutStepsProps {
   slotEnded: boolean;
   /** 当前餐次已有的订单（OPEN / LOCKED / APPROVED），决定「新建」还是「追加」 */
   existingOrder: MealOrder | null;
-  /** 提交成功：把 orderId 交回页面去跳结果页 */
-  onSubmitted: (orderId: string) => void;
+  /** 提交成功：把 orderId 与真实提交元信息（是否追加、所属餐次）交回页面 */
+  onSubmitted: (orderId: string, meta?: OrderSubmittedMeta) => void;
   /** 隐藏标题行（外层 Sheet 已有标题时可关掉，避免两行标题） */
   hideHeader?: boolean;
 }
@@ -147,6 +155,13 @@ export function OrderCheckoutSteps({
   const lockedOrApproved = existingOrder != null && existingOrder.status !== 'OPEN';
   const cannotOrderNow = slotEnded || lockedOrApproved;
   const isAppend = existingOrder?.status === 'OPEN';
+  /**
+   * v2.0.1（T-038 需求 3）：再次加菜不再走第 2 / 3 步。
+   * 开饭时间与留言在首次点单时已经定过，之后随时能在三餐卡片里直接改（O21），
+   * 一进加菜就再问一遍既是冗余摩擦，又有覆盖掉已经商量好的时间的风险。
+   * 所以追加态钉在第 1 步（确认菜品与口味），并且不渲染步骤条。
+   */
+  const activeStep: WizardStep = isAppend ? 1 : step;
 
   /** 第 3 步的完整汇总：餐次 / 人数 / 时间 */
   const summaryLines = useMemo(() => {
@@ -196,14 +211,23 @@ export function OrderCheckoutSteps({
       showToast(blockedHint ?? '这一餐暂时不能点', 'warn');
       return;
     }
+    // 提交会清空购物车草稿，必须提前记下真实提交的餐次（T-039B P3-2）
+    const submittedDate = cartMealDate;
+    const submittedMeal = cartMealType;
     setSubmitting(true);
-    const result = await submitOrder();
+    // 加菜态跳过留言步：传 omitNote 避免把历史残留的 cartNote 悄悄挂到订单上（T-039B P2-4）；
+    // silent: true 让页面统一弹一句准确 Toast，避免 store 先弹一条再被覆盖。
+    const result = await submitOrder({ silent: true, omitNote: isAppend });
     setSubmitting(false);
     if (!result.ok) {
       showToast(result.message, 'warn');
       return;
     }
-    onSubmitted(result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '');
+    onSubmitted(result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '', {
+      appendedToExisting: result.appendedToExisting ?? isAppend,
+      mealDate: submittedDate,
+      mealType: submittedMeal,
+    });
   };
 
   const submitLabel = slotEnded
@@ -211,7 +235,7 @@ export function OrderCheckoutSteps({
     : lockedOrApproved
       ? '这一餐已锁单 / 开火'
       : isAppend
-        ? '确认追加进本单 ✓'
+        ? `确认加菜（共 ${cartTotalCount} 道）`
         : cart.length === 0
           ? '把心愿菜发给大厨 ✓'
           : '确认提交点单 ✓';
@@ -223,8 +247,14 @@ export function OrderCheckoutSteps({
           <Text style={[typography.h2, styles.sheetTitle]} numberOfLines={1}>
             {mealSlotLabel(cartMealDate, cartMealType)} · 共 {cartTotalCount} 道
           </Text>
-          <Pressable onPress={onClose} hitSlop={8}>
-            <Text style={[typography.caption, styles.sheetClose]}>收起 ▾</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="关闭"
+            onPress={onClose}
+            hitSlop={8}
+            style={styles.sheetCloseButton}
+          >
+            <X size={18} strokeWidth={2.2} color={colors.inkSoft} />
           </Pressable>
         </View>
       )}
@@ -236,44 +266,52 @@ export function OrderCheckoutSteps({
         </Text>
       </View>
 
-      {/* 步骤指示条：可点击回跳 */}
-      <View style={styles.stepBar}>
-        {STEPS.map((item, index) => {
-          const active = item.key === step;
-          const done = item.key < step;
-          return (
-            <View key={item.key} style={styles.stepBarItem}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                accessibilityLabel={`第 ${item.key} 步 ${item.label}`}
-                onPress={() => goStep(item.key)}
-                hitSlop={6}
-                style={styles.stepPressable}
-              >
-                <View
-                  style={[
-                    styles.stepDot,
-                    done ? styles.stepDotDone : null,
-                    active ? styles.stepDotActive : null,
-                  ]}
+      {/* 步骤指示条：只给**首次点单**用；加菜是单步一键提交，画条进度只会让人以为还要填两步 */}
+      {isAppend ? null : (
+        <View style={styles.stepBar}>
+          {STEPS.map((item, index) => {
+            const active = item.key === activeStep;
+            const done = item.key < activeStep;
+            return (
+              <View key={item.key} style={styles.stepBarItem}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={`第 ${item.key} 步 ${item.label}`}
+                  onPress={() => goStep(item.key)}
+                  hitSlop={6}
+                  style={styles.stepPressable}
                 >
-                  <Text style={[styles.stepDotText, done || active ? styles.stepDotTextOn : null]}>
-                    {done ? '✓' : item.key}
+                  <View
+                    style={[
+                      styles.stepDot,
+                      done ? styles.stepDotDone : null,
+                      active ? styles.stepDotActive : null,
+                    ]}
+                  >
+                    <Text style={[styles.stepDotText, done || active ? styles.stepDotTextOn : null]}>
+                      {done ? '✓' : item.key}
+                    </Text>
+                  </View>
+                  <Text
+                    style={[styles.stepLabel, active ? styles.stepLabelActive : null]}
+                    numberOfLines={1}
+                  >
+                    {item.label}
                   </Text>
-                </View>
-                <Text
-                  style={[styles.stepLabel, active ? styles.stepLabelActive : null]}
-                  numberOfLines={1}
-                >
-                  {item.label}
-                </Text>
-              </Pressable>
-              {index < STEPS.length - 1 ? <Text style={styles.stepArrow}>→</Text> : null}
-            </View>
-          );
-        })}
-      </View>
+                </Pressable>
+                {index < STEPS.length - 1 ? <Text style={styles.stepArrow}>→</Text> : null}
+              </View>
+            );
+          })}
+        </View>
+      )}
+
+      {isAppend ? (
+        <Text style={[typography.caption, styles.appendHint]}>
+          开饭时间与给大厨的留言已随这张单记下了，可随时在三餐卡片里直接修改。
+        </Text>
+      ) : null}
 
       <Animated.View style={[styles.stepBodyWrap, { opacity: slide, transform: [{ translateX }] }]}>
         <ScrollView
@@ -287,7 +325,7 @@ export function OrderCheckoutSteps({
           // iOS 键盘弹起时必须自己把底部输入 / 按钮滚进视野（iPhone SE 667pt 实测）
           automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
         >
-          {step === 1 ? (
+          {activeStep === 1 ? (
             <>
               {cart.length === 0 ? (
                 <Text style={[typography.body, styles.emptyCart]}>
@@ -340,8 +378,13 @@ export function OrderCheckoutSteps({
                         style={styles.remarkToggle}
                       >
                         <Text style={styles.remarkToggleText}>
-                          {expanded ? '收起口味微调 ▴' : '微调口味 ▾'}
+                          {expanded ? '收起口味微调' : '微调口味'}
                         </Text>
+                        {expanded ? (
+                          <ChevronUp size={12} strokeWidth={2.6} color={colors.cinnabar} />
+                        ) : (
+                          <ChevronDown size={12} strokeWidth={2.6} color={colors.cinnabar} />
+                        )}
                       </Pressable>
                       {expanded ? (
                         <DishRemarkPicker
@@ -397,7 +440,7 @@ export function OrderCheckoutSteps({
             </>
           ) : null}
 
-          {step === 2 ? (
+          {activeStep === 2 ? (
             <>
               <View style={styles.stepCard}>
                 <Text style={styles.blockTitle}>我希望几点开饭？</Text>
@@ -465,7 +508,7 @@ export function OrderCheckoutSteps({
             </>
           ) : null}
 
-          {step === 3 ? (
+          {activeStep === 3 ? (
             <>
               <View style={styles.stepCard}>
                 <Text style={styles.blockTitle}>给大厨捎句话（可选）</Text>
@@ -534,30 +577,46 @@ export function OrderCheckoutSteps({
       ) : null}
 
       {/* 底部按钮区：一步一颗主按钮，绝不让文字被截断 */}
-      {step === 1 ? (
-        <View style={styles.footer}>
-          <Button
-            label="下一步：开饭时间与忌口 →"
-            size="lg"
-            fullWidth
-            disabled={!canSubmit}
-            onPress={() => goStep(2)}
-          />
-          <Button
-            label="跳过细节，直接提交"
-            variant="ghost"
-            size="md"
-            fullWidth
-            loading={submitting}
-            disabled={!canSubmit || cannotOrderNow}
-            onPress={() => {
-              void handleSubmit();
-            }}
-          />
-        </View>
+      {activeStep === 1 ? (
+        isAppend ? (
+          // 加菜：没有“上一步 / 下一步”可走，就是一颗一键提交的主按钮
+          <View style={styles.footer}>
+            <Button
+              label={submitLabel}
+              size="lg"
+              fullWidth
+              loading={submitting}
+              disabled={!canSubmit || cannotOrderNow}
+              onPress={() => {
+                void handleSubmit();
+              }}
+            />
+          </View>
+        ) : (
+          <View style={styles.footer}>
+            <Button
+              label="下一步：开饭时间与忌口 →"
+              size="lg"
+              fullWidth
+              disabled={!canSubmit}
+              onPress={() => goStep(2)}
+            />
+            <Button
+              label="跳过细节，直接提交"
+              variant="ghost"
+              size="md"
+              fullWidth
+              loading={submitting}
+              disabled={!canSubmit || cannotOrderNow}
+              onPress={() => {
+                void handleSubmit();
+              }}
+            />
+          </View>
+        )
       ) : null}
 
-      {step === 2 ? (
+      {activeStep === 2 ? (
         <View style={styles.footerRow}>
           <Button
             label="← 上一步"
@@ -575,7 +634,7 @@ export function OrderCheckoutSteps({
         </View>
       ) : null}
 
-      {step === 3 ? (
+      {activeStep === 3 ? (
         <View style={styles.footerRow}>
           <Button
             label="← 上一步"
@@ -610,8 +669,13 @@ const styles = StyleSheet.create({
   sheetTitle: {
     flexShrink: 1,
   },
-  sheetClose: {
-    color: colors.inkMuted,
+  sheetCloseButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.bgSunken,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   dinerBadge: {
     alignSelf: 'flex-start',
@@ -743,6 +807,9 @@ const styles = StyleSheet.create({
   },
   remarkToggle: {
     alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
     paddingVertical: 2,
     paddingHorizontal: 2,
   },
@@ -894,6 +961,14 @@ const styles = StyleSheet.create({
   },
   blockedHint: {
     color: colors.cinnabar,
+  },
+  /** 加菜单步面板的一行紧凑提示：说清“为什么不再问时间与留言” */
+  appendHint: {
+    color: colors.inkMuted,
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
   },
   footer: {
     gap: space.xxs,

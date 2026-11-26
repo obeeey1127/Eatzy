@@ -15,7 +15,14 @@
  */
 import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
-import { AUTO_REVIEW_DAYS, type DishSummary, type MealOrder, type OrderItem, type OrderStatus } from '@eatzy/shared';
+import {
+  AUTO_REVIEW_DAYS,
+  type DishSummary,
+  type MealOrder,
+  type OrderItem,
+  type OrderStatus,
+} from '@eatzy/shared';
+import { ChevronDown, ChevronUp, Pencil, Plus } from 'lucide-react-native';
 
 import { confirmDestructive } from '../services/confirm';
 import { resolveDishImageUrl } from '../services/dish-image';
@@ -42,6 +49,11 @@ export const ORDER_PROGRESS_COPY: Record<OrderStatus, string> = {
 
 /** 折叠时默认展示几道菜：3 道刚好一屏内，多了就占满首屏 */
 const COLLAPSED_ITEM_COUNT = 3;
+
+/** 卡片内联面板（本卡唯一一个 BottomSheet）的两种用途 */
+type CardSheetState =
+  | { kind: 'ITEM_REMARK'; item: OrderItem; remark: string }
+  | { kind: 'ORDER_NOTE'; note: string };
 
 function reviewDaysLeft(order: MealOrder): number {
   const completedMs = Date.parse(order.completedAt ?? order.updatedAt);
@@ -82,13 +94,18 @@ export function OrderFullCard({
   const myRole = useAppStore(selectMyRole);
   const updateOrderItem = useAppStore((state) => state.updateOrderItem);
   const withdrawOrderItem = useAppStore((state) => state.withdrawOrderItem);
+  const updateOrderNote = useAppStore((state) => state.updateOrderNote);
   const showToast = useAppStore((state) => state.showToast);
   const isChef = myRole === 'CHEF';
 
   const [itemsExpanded, setItemsExpanded] = useState(false);
   const [rejectsExpanded, setRejectsExpanded] = useState(false);
-  /** 改口味的小面板：编辑的是**已提交到订单**的明细，不是购物车 */
-  const [draft, setDraft] = useState<{ item: OrderItem; remark: string } | null>(null);
+  /**
+   * 卡片内联编辑面板：改口味的是**已提交到订单**的明细，不是购物车。
+   * 本卡**只允许存在这一个 BottomSheet**（v2.0 单 Modal 纪律），
+   * 所以「改口味」与「改留言」共用它，靠 kind 区分子视图。
+   */
+  const [sheet, setSheet] = useState<CardSheetState | null>(null);
   const [busy, setBusy] = useState(false);
 
   const items = useMemo(
@@ -135,6 +152,9 @@ export function OrderFullCard({
       : 0;
   const daysLeft = reviewDaysLeft(order);
 
+  /** O21：留言只能改拼单中的单子（锁单 / 开火 / 收尾都不允许） */
+  const canEditNote = order.status === 'OPEN' && !slotEnded;
+
   const confirmWithdraw = async (item: OrderItem) => {
     // P2-16：await 确认结果，用户点「撤回」才真的发请求
     const confirmed = await confirmDestructive({
@@ -152,20 +172,37 @@ export function OrderFullCard({
   };
 
   const saveDraft = async () => {
-    if (!draft) {
+    if (!sheet || sheet.kind !== 'ITEM_REMARK') {
       return;
     }
     setBusy(true);
-    const result = await updateOrderItem(order.id, draft.item.id, {
-      remark: draft.remark.trim().length > 0 ? draft.remark.trim() : null,
+    const result = await updateOrderItem(order.id, sheet.item.id, {
+      remark: sheet.remark.trim().length > 0 ? sheet.remark.trim() : null,
     });
     setBusy(false);
     if (!result.ok) {
       showToast(result.message, 'warn');
       return;
     }
-    setDraft(null);
+    setSheet(null);
     showToast('改好了，大厨看到的是最新版本', 'success');
+  };
+
+  /** O21：保存 / 清空「给大厨的留言」，改完就在卡片上直接看到新内容 */
+  const saveNote = async () => {
+    if (!sheet || sheet.kind !== 'ORDER_NOTE') {
+      return;
+    }
+    const trimmed = sheet.note.trim();
+    setBusy(true);
+    const result = await updateOrderNote(order.id, trimmed.length > 0 ? trimmed : null);
+    setBusy(false);
+    if (!result.ok) {
+      showToast(result.message, 'warn');
+      return;
+    }
+    setSheet(null);
+    showToast(result.message, 'success');
   };
 
   const renderItem = (item: OrderItem) => {
@@ -210,9 +247,10 @@ export function OrderFullCard({
                   accessibilityRole="button"
                   accessibilityLabel={`修改 ${item.dishName} 的口味`}
                   hitSlop={6}
-                  onPress={() => setDraft({ item, remark: item.remark ?? '' })}
+                  onPress={() => setSheet({ kind: 'ITEM_REMARK', item, remark: item.remark ?? '' })}
                   style={styles.miniAction}
                 >
+                  <Pencil size={11} strokeWidth={2.4} color={colors.inkSoft} />
                   <Text style={styles.miniActionText}>改口味</Text>
                 </Pressable>
                 <Pressable
@@ -302,12 +340,18 @@ export function OrderFullCard({
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ expanded: itemsExpanded }}
+              hitSlop={{ left: 6, right: 8 }}
               onPress={() => setItemsExpanded((prev) => !prev)}
               style={styles.expandToggle}
             >
               <Text style={styles.expandToggleText}>
-                {itemsExpanded ? '收起菜单 ▴' : `展开全部 ${orderedItems.length} 道 ▾`}
+                {itemsExpanded ? '收起菜单' : `展开全部 ${orderedItems.length} 道`}
               </Text>
+              {itemsExpanded ? (
+                <ChevronUp size={13} strokeWidth={2.6} color={colors.cinnabar} />
+              ) : (
+                <ChevronDown size={13} strokeWidth={2.6} color={colors.cinnabar} />
+              )}
             </Pressable>
           ) : null}
         </View>
@@ -323,8 +367,13 @@ export function OrderFullCard({
             style={styles.rejectHead}
           >
             <Text style={[typography.caption, styles.muted]} numberOfLines={1}>
-              大厨这次没做：{rejectedItems.map((item) => item.dishName).join('、')} · 看理由 ▾
+              大厨这次没做：{rejectedItems.map((item) => item.dishName).join('、')} · 看理由
             </Text>
+            {rejectsExpanded ? (
+              <ChevronUp size={12} strokeWidth={2.6} color={colors.inkMuted} />
+            ) : (
+              <ChevronDown size={12} strokeWidth={2.6} color={colors.inkMuted} />
+            )}
           </Pressable>
           {rejectsExpanded
             ? rejectedItems.map((item) => (
@@ -363,11 +412,36 @@ export function OrderFullCard({
         </View>
       ) : null}
 
-      {/* ⑤ 捎给大厨的话 */}
+      {/* ⑤ 给大厨的留言（OPEN 且本餐未结束时可在卡片内直接改 / 补 / 清空） */}
       {order.note ? (
         <View style={styles.noteBox}>
-          <Text style={[typography.caption, styles.noteText]}>捎给大厨的话：{order.note}</Text>
+          <View style={styles.noteRow}>
+            <Text style={[typography.caption, styles.noteText]}>捎给大厨的话：{order.note}</Text>
+            {canEditNote ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="修改给大厨的留言"
+                hitSlop={8}
+                onPress={() => setSheet({ kind: 'ORDER_NOTE', note: order.note ?? '' })}
+                style={styles.noteAction}
+              >
+                <Pencil size={11} strokeWidth={2.4} color={colors.cinnabar} />
+                <Text style={styles.noteActionText}>改留言</Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
+      ) : canEditNote ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="补一句给大厨的留言"
+          hitSlop={6}
+          onPress={() => setSheet({ kind: 'ORDER_NOTE', note: '' })}
+          style={styles.noteAdd}
+        >
+          <Plus size={12} strokeWidth={2.6} color={colors.inkMuted} />
+          <Text style={styles.noteAddText}>补一句给大厨的留言</Text>
+        </Pressable>
       ) : null}
 
       {/* ⑥ 完结后的评价提示（15 天默认好评） */}
@@ -400,36 +474,74 @@ export function OrderFullCard({
       ) : null}
 
       {/*
-        改口味的小面板：订单明细（非购物车）的行内编辑。
-        这是本卡自带的**唯一**一个 Modal，且只会在卡片可见、无其他浮层时打开，
-        不会出现「Modal 套 Modal」。
+        本卡自带的**唯一**一个 Modal（改口味 / 改留言共用）：只会在卡片可见、
+        无其他浮层时打开，不会出现「Modal 套 Modal」。
       */}
       <BottomSheet
-        visible={draft !== null}
-        onClose={() => setDraft(null)}
-        title={draft ? `改「${draft.item.dishName}」` : '改这道菜'}
-        subtitle="一顿里每样菜只能选一次，这里只能改口味备注"
+        visible={sheet !== null}
+        onClose={() => setSheet(null)}
+        title={
+          sheet?.kind === 'ORDER_NOTE'
+            ? '给大厨留言'
+            : sheet
+              ? `改「${sheet.item.dishName}」`
+              : '改这道菜'
+        }
+        subtitle={
+          sheet?.kind === 'ORDER_NOTE'
+            ? '比如「少放点盐」「我晚点到，给我留一份」'
+            : '一顿里每样菜只能选一次，这里只能改口味备注'
+        }
         footer={
           <>
             <Button
-              label="保存"
+              label={
+                sheet?.kind === 'ORDER_NOTE'
+                  ? sheet.note.trim().length > 0
+                    ? '保存留言'
+                    : '清除留言'
+                  : '保存'
+              }
               size="lg"
               fullWidth
               loading={busy}
               onPress={() => {
+                if (sheet?.kind === 'ORDER_NOTE') {
+                  void saveNote();
+                  return;
+                }
                 void saveDraft();
               }}
             />
-            <Button label="不改了" variant="ghost" size="sm" onPress={() => setDraft(null)} />
+            <Button label="不改了" variant="ghost" size="sm" onPress={() => setSheet(null)} />
           </>
         }
       >
-        {draft ? (
+        {sheet?.kind === 'ORDER_NOTE' ? (
+          <TextInput
+            value={sheet.note}
+            onChangeText={(text) =>
+              setSheet((prev) =>
+                prev?.kind === 'ORDER_NOTE' ? { ...prev, note: text } : prev,
+              )
+            }
+            placeholder="少放辣 / 给我留一份 / 我在路上"
+            placeholderTextColor={colors.inkMuted}
+            maxLength={300}
+            style={styles.textArea}
+            multiline
+            autoFocus
+          />
+        ) : sheet ? (
           <>
             <Text style={[typography.caption, styles.draftLabel]}>口味备注</Text>
             <TextInput
-              value={draft.remark}
-              onChangeText={(text) => setDraft({ ...draft, remark: text })}
+              value={sheet.remark}
+              onChangeText={(text) =>
+                setSheet((prev) =>
+                  prev?.kind === 'ITEM_REMARK' ? { ...prev, remark: text } : prev,
+                )
+              }
               placeholder="少辣 / 不要香菜 / 多放汤"
               placeholderTextColor={colors.inkMuted}
               maxLength={200}
@@ -567,6 +679,9 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   miniAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
     paddingHorizontal: 8,
     paddingVertical: 3,
     minHeight: 24,
@@ -588,7 +703,11 @@ const styles = StyleSheet.create({
   },
   expandToggle: {
     alignSelf: 'flex-start',
-    paddingVertical: 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    minHeight: 44,
   },
   expandToggleText: {
     fontFamily: fonts.body,
@@ -600,7 +719,11 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   rejectHead: {
-    paddingVertical: 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    minHeight: 36,
+    paddingVertical: 4,
   },
   rejectLine: {
     fontFamily: fonts.body,
@@ -634,10 +757,47 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     backgroundColor: colors.bgSunken,
     paddingHorizontal: space.sm,
-    paddingVertical: 6,
+    paddingVertical: 2,
+  },
+  noteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
   },
   noteText: {
+    flex: 1,
+    flexShrink: 1,
+    paddingVertical: 6,
     color: colors.inkSoft,
+  },
+  /** 「改留言」弱入口：与正文同行，≥44pt 触控热区（T-039B P2-5） */
+  noteAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    paddingHorizontal: 6,
+    minHeight: 44,
+  },
+  noteActionText: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.cinnabar,
+  },
+  /** 没留言时的紧凑弱入口：「＋ 补一句给大厨的留言」（≥44pt 触控热区） */
+  noteAdd: {
+    flexDirection: 'row',
+    alignSelf: 'flex-start',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    minHeight: 44,
+  },
+  noteAddText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.inkMuted,
   },
   pendingHint: {
     color: colors.amber,

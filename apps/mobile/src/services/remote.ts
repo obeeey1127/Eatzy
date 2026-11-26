@@ -591,6 +591,24 @@ export async function withdrawOrderItemRemote(
   await requestVoid(API_ROUTES.orders.item(familyId, orderId, itemId), { method: 'DELETE' });
 }
 
+/**
+ * O21 改订单留言（v2.0.1）：`PATCH /v1/families/:fid/orders/:orderId/note`。
+ *
+ * 响应形状未在契约里固定（只钉了请求体 `UpdateOrderNoteRequestSchema`），
+ * 所以这里用 requestVoid 只认 2xx：真正的新留言由 store 先本地落盘再拉详情校正，
+ * 不会因为服务端多包一层或少返回字段，把一次成功的修改判成失败。
+ */
+export async function updateOrderNoteRemote(
+  familyId: string,
+  orderId: string,
+  note: string | null,
+): Promise<void> {
+  await requestVoid(API_ROUTES.orders.note(familyId, orderId), {
+    method: 'PATCH',
+    body: { note },
+  });
+}
+
 export async function decideItemRemote(
   familyId: string,
   orderId: string,

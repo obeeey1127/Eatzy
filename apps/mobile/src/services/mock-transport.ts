@@ -1044,6 +1044,43 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
       );
       return ok({ orders: sorted });
     }
+    // ------------------------------------------------------------ v2.0.1 O21 订单留言
+    // 只有拼单中（OPEN）能改：锁单 / 开火后大厨已经按旧留言备菜，改了只会两边不一致
+    if (method === 'PATCH' && matches(route, API_ROUTES.orders.note(':fid', ':orderId'))) {
+      const segments = route.split('/');
+      const orderId = segments[segments.length - 2] ?? '';
+      const order = w.orders.find((item) => item.id === orderId);
+      if (!order) {
+        fail('E4004', '订单状态已被他人变更，请刷新查看最新状态');
+      }
+      if (order.status === 'LOCKED') {
+        fail('E4003', ERROR_MESSAGES.E4003);
+      }
+      if (order.status === 'APPROVED') {
+        fail('E4014', ERROR_MESSAGES.E4014);
+      }
+      if (order.status !== 'OPEN') {
+        fail('E4001', ERROR_MESSAGES.E4001);
+      }
+      if (isMealSlotEnded(order.mealDate, order.mealType, w.orders).ended) {
+        fail('E4001', ERROR_MESSAGES.E4001);
+      }
+      const rawNote = payload.note;
+      if (rawNote !== null && typeof rawNote !== 'string') {
+        fail('E1001', '留言格式不对');
+      }
+      const trimmed = typeof rawNote === 'string' ? rawNote.trim() : '';
+      if (trimmed.length > 300) {
+        fail('E1001', '留言最多 300 字');
+      }
+      // 空字符串 = 清空留言：与 O21 契约的 null 语义对齐，本地不存空串
+      const note = trimmed.length > 0 ? trimmed : null;
+      const updatedAt = new Date().toISOString();
+      w.orders = w.orders.map((item) =>
+        item.id !== orderId ? item : { ...item, note, version: item.version + 1, updatedAt },
+      );
+      return ok<MealOrder>(w.orders.find((item) => item.id === orderId)!);
+    }
     if (matches(route, API_ROUTES.orders.detail(':fid', ':orderId'))) {
       const orderId = route.split('/').pop();
       const order = orders.find((item) => item.id === orderId);

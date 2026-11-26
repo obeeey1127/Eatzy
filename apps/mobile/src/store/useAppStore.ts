@@ -247,6 +247,8 @@ export interface AuthResult {
   message: string;
   /** 新建成功时带回的 id（菜品 / 订单），供页面直接跳转 */
   id?: string;
+  /** O2 createOrAppend 是否为追加到已有拼单（供页面准确区分支线 Toast，T-039B P3-3） */
+  appendedToExisting?: boolean;
 }
 
 /**
@@ -258,10 +260,12 @@ export interface AttendanceResult extends AuthResult {
   impact?: SetMealAttendanceImpact;
 }
 
-/** submitOrder 的可选参数（v1.7） */
+/** submitOrder 的可选参数（v1.7 / v2.0.1） */
 export interface SubmitOrderOptions {
-  /** 不自己弹成功 toast：调用方（如大厨加菜）会弹一句更具体的，避开双 Toast */
+  /** 不自己弹成功 toast：调用方（如大厨加菜、三餐页）会弹一句更具体的，避开双 Toast */
   silent?: boolean;
+  /** 加菜态跳过留言步时忽略残留的 cartNote，防止历史草稿被静默写进订单（T-039B P2-4） */
+  omitNote?: boolean;
 }
 
 export type OrderReviewInput =
@@ -557,6 +561,11 @@ export interface AppActions {
   ) => Promise<AuthResult>;
   /** P11-1：食客撤回自己 PENDING 明细 */
   withdrawOrderItem: (orderId: string, itemId: string) => Promise<AuthResult>;
+  /**
+   * v2.0.1 O21：改 / 清空订单留言。
+   * 只有拼单中（OPEN）能改；锁单回 E4003、已开火回 E4014、已收尾回 E4001。
+   */
+  updateOrderNote: (orderId: string, note: string | null) => Promise<AuthResult>;
   decideItem: (orderId: string, itemId: string, input: ItemDecisionInput) => Promise<AuthResult>;
   lockOrder: (orderId: string) => Promise<AuthResult>;
   approveOrder: (orderId: string) => Promise<AuthResult>;
@@ -2962,6 +2971,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     const submittedCount = state.cart.reduce((total, line) => total + line.quantity, 0);
     // 大厨加菜等场景自己会弹一句更具体的 toast，这里保持安静，避开双 Toast
     const silent = options?.silent === true;
+    const omitNote = options?.omitNote === true;
+    const effectiveNote =
+      !omitNote && state.cartNote.trim().length > 0 ? state.cartNote.trim() : null;
 
     /**
      * v2.0 Mock O2：`cartExpectedServeTime` 是「**我个人的**期望时间」。
@@ -3036,7 +3048,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         const result = await remote.createOrderRemote(familyId, {
           mealDate: state.cartMealDate,
           mealType: state.cartMealType,
-          note: state.cartNote.trim().length > 0 ? state.cartNote.trim() : null,
+          note: effectiveNote,
           dinersCount,
           // 没碰过就不带这个字段（undefined 会被 JSON.stringify 丢掉）
           ...(expectedServeTime === undefined ? {} : { expectedServeTime }),
@@ -3065,7 +3077,12 @@ export const useAppStore = create<AppStore>()((set, get) => ({
             'success',
           );
         }
-        return { ok: true, message: '已提交', id: result.orderId };
+        return {
+          ok: true,
+          message: '已提交',
+          id: result.orderId,
+          appendedToExisting: result.appendedToExisting,
+        };
       } catch (error) {
         return { ok: false, message: errorMessage(error, '提交没成功，稍后再试') };
       }
@@ -3127,7 +3144,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       const updated: MealOrder = {
         ...existing,
         items: nextItems,
-        note: cartNote.trim().length > 0 ? cartNote.trim() : existing.note,
+        // 与服务端 orders.service.ts:544 对齐：仅在未 omitNote 且原单无留言时补写，不覆盖已有留言
+        note: effectiveNote && !existing.note ? effectiveNote : existing.note,
         // 人数 / 时间都是聚合量：以本次重算后的出勤表为准（与 server orders.service.ts 一致，可清空为 null）
         dinersCount: mockAttendance?.diningCount ?? dinersCount ?? existing.dinersCount ?? null,
         expectedServeTime: aggregatedServeTime,
@@ -3167,7 +3185,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       if (!silent) {
         get().showToast(`追加到${orderMealLabel(updated)}，大厨已经收到`, 'success');
       }
-      return { ok: true, message: '已追加', id: updated.id };
+      return { ok: true, message: '已追加', id: updated.id, appendedToExisting: true };
     }
 
     const orderId = makeId();
@@ -3181,7 +3199,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       mealDate: cartMealDate,
       mealType: cartMealType,
       status: 'OPEN',
-      note: cartNote.trim().length > 0 ? cartNote.trim() : null,
+      note: effectiveNote,
       dinersCount: mockAttendance?.diningCount ?? dinersCount,
       expectedServeTime: aggregatedServeTime,
       serveTimePlan: mockPlan,
@@ -3230,7 +3248,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         'success',
       );
     }
-    return { ok: true, message: '已提交', id: orderId };
+    return { ok: true, message: '已提交', id: orderId, appendedToExisting: false };
   },
 
   async replyOrderWish(orderId, wishId, status, replyNote) {
@@ -3447,6 +3465,78 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     });
     get().showToast(`「${item.dishName}」已撤回`, 'info');
     return { ok: true, message: '已撤回' };
+  },
+
+  async updateOrderNote(orderId, note) {
+    const state = get();
+    const familyId = state.activeFamilyId;
+    if (!familyId) {
+      return { ok: false, message: '请先进入一个家庭' };
+    }
+    const order = (state.ordersByFamily[familyId] ?? []).find(
+      (candidate) => candidate.id === orderId,
+    );
+    if (!order) {
+      return { ok: false, message: '找不到这单了，下拉刷新看看' };
+    }
+    // 三态错误码与服务端 O21 一致：用户看到的是「为什么改不了」而不是一个 409
+    if (order.status === 'LOCKED') {
+      return { ok: false, message: ERROR_MESSAGES.E4003 };
+    }
+    if (order.status === 'APPROVED') {
+      return { ok: false, message: ERROR_MESSAGES.E4014 };
+    }
+    if (order.status !== 'OPEN') {
+      return { ok: false, message: ERROR_MESSAGES.E4001 };
+    }
+    if (note !== null && note.trim().length > 300) {
+      return { ok: false, message: '留言最多 300 字' };
+    }
+    // 空白字符等于清空：和 O21 的 null 语义对齐，本地不存空串
+    const trimmed = note?.trim() ?? '';
+    const nextNote = trimmed.length > 0 ? trimmed : null;
+
+    if (realMode()) {
+      try {
+        await remote.updateOrderNoteRemote(familyId, orderId, nextNote);
+      } catch (error) {
+        return { ok: false, message: errorMessage(error, '留言没改成功，稍后再试') };
+      }
+      // 先把服务端已接受的留言落到本地，再用详情校正（多设备并发时以服务端为准）
+      set((current) => ({
+        ordersByFamily: {
+          ...current.ordersByFamily,
+          [familyId]: (current.ordersByFamily[familyId] ?? []).map((candidate) =>
+            candidate.id === orderId ? { ...candidate, note: nextNote } : candidate,
+          ),
+        },
+      }));
+      void get().loadOrderDetail(orderId);
+      return { ok: true, message: nextNote ? '留言已更新' : '留言已清除' };
+    }
+
+    // Mock 模式补齐截单时间校验，与真后端 O21 的 assertSlotStillOpen 严格等价（T-039B P2-3）
+    if (isMealSlotEnded(order.mealDate, order.mealType, state.ordersByFamily[familyId] ?? []).ended) {
+      return { ok: false, message: ERROR_MESSAGES.E4001 };
+    }
+
+    const stamp = nowIso();
+    set((current) => ({
+      ordersByFamily: {
+        ...current.ordersByFamily,
+        [familyId]: (current.ordersByFamily[familyId] ?? []).map((candidate) =>
+          candidate.id !== orderId
+            ? candidate
+            : {
+                ...candidate,
+                note: nextNote,
+                version: candidate.version + 1,
+                updatedAt: stamp,
+              },
+        ),
+      },
+    }));
+    return { ok: true, message: nextNote ? '留言已更新' : '留言已清除' };
   },
 
   async decideItem(orderId, itemId, input) {
