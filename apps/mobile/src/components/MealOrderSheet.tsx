@@ -1,0 +1,904 @@
+/**
+ * v2.0「大厨今日菜单」单 Modal 视图机（三餐页唯一的点菜入口）。
+ *
+ * 为什么必须是一个 Modal：v1.9 的三餐页同时挂了 4 个兄弟 Modal
+ * （口味卡 / 心愿 / 盲盒 / 三步向导）。人一旦在「菜单浮层」里再点「＋」，
+ * 就是 **Modal 套 Modal**——iOS 的 UIKit 不允许同一个 presenter 同时 present 两个 VC，
+ * 表现是第二个弹不出来、或第一个卡死关不掉。这不是概率问题，是必现的架构错误。
+ *
+ * 所以这里：**整页只挂一个 `BottomSheet`**，内部用 `view` 状态切换五个视图：
+ *
+ *   MENU ⇄ TASTE ⇄ WISH ⇄ BLINDBOX ⇄ CHECKOUT
+ *
+ * 每个视图自己的底部按钮由该视图决定（TASTE / WISH / BLINDBOX / CHECKOUT 各自渲染），
+ * MENU 的吸底「待选摘要 + 去提交」由这里统一渲染，因为它是全流程的枢纽。
+ *
+ * 硬规则（Review Checklist）：**任何 `BottomSheet` / `Modal` 不得出现在本组件的 children 里。**
+ */
+import { useEffect, useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  DISH_CATEGORIES,
+  DISH_CATEGORY_LABELS,
+  DISH_STATUS_LABELS,
+  type DishCategory,
+  type DishSummary,
+  type MealOrder,
+  type MealType,
+} from '@eatzy/shared';
+
+import { resolveDishImageUrl } from '../services/dish-image';
+import { mealSlotLabel } from '../services/mock-data';
+import {
+  selectCartTotalCount,
+  selectChefMenu,
+  useAppStore,
+} from '../store/useAppStore';
+import { colors, fonts, hairline, radius, space, typography } from '../theme/tokens';
+import { BlindboxContent } from './BlindboxContent';
+import { BottomSheet } from './BottomSheet';
+import { Button } from './Button';
+import { DishTasteContent } from './DishTasteContent';
+import { DishThumb } from './DishThumb';
+import { EmptyState } from './EmptyState';
+import { OrderCheckoutSteps } from './OrderCheckoutSteps';
+import { TagBadge } from './TagBadge';
+
+export type MealOrderSheetView = 'MENU' | 'TASTE' | 'WISH' | 'BLINDBOX' | 'CHECKOUT';
+
+export interface MealOrderSheetProps {
+  visible: boolean;
+  onClose: () => void;
+  mealDate: string;
+  mealType: MealType;
+  /** 本餐已有订单（OPEN / LOCKED / APPROVED）：决定 CHECKOUT 是「新建」还是「追加」 */
+  existingOrder: MealOrder | null;
+  /** 餐次已结束（截单 / 完成） */
+  slotEnded: boolean;
+  /** 提交成功：页面负责关 Sheet 并跳结果页 */
+  onSubmitted: (orderId: string) => void;
+  /** 拿手菜不够时的出口 */
+  onGoToDishes: () => void;
+  /** 打开时落在哪个视图（「去提交」直接落 CHECKOUT） */
+  initialView?: MealOrderSheetView;
+}
+
+/** 「＋」当前操作的菜：ADD = 还没进待选，EDIT = 已在待选改口味 */
+interface TasteTarget {
+  dish: DishSummary;
+  mode: 'ADD' | 'EDIT';
+}
+
+export function MealOrderSheet({
+  visible,
+  onClose,
+  mealDate,
+  mealType,
+  existingOrder,
+  slotEnded,
+  onSubmitted,
+  onGoToDishes,
+  initialView = 'MENU',
+}: MealOrderSheetProps) {
+  const dishes = useAppStore(selectChefMenu);
+  const cart = useAppStore((state) => state.cart);
+  const cartWishes = useAppStore((state) => state.cartWishes);
+  const cartMealDate = useAppStore((state) => state.cartMealDate);
+  const cartMealType = useAppStore((state) => state.cartMealType);
+  const cartTotal = useAppStore(selectCartTotalCount);
+  const addToCart = useAppStore((state) => state.addToCart);
+  const setCartLineRemark = useAppStore((state) => state.setCartLineRemark);
+  const removeFromCart = useAppStore((state) => state.removeFromCart);
+  const setMealSlot = useAppStore((state) => state.setMealSlot);
+  const clearCart = useAppStore((state) => state.clearCart);
+  const addCartWish = useAppStore((state) => state.addCartWish);
+  const applyBlindbox = useAppStore((state) => state.applyBlindbox);
+  const submitOrder = useAppStore((state) => state.submitOrder);
+  const showToast = useAppStore((state) => state.showToast);
+
+  const [view, setView] = useState<MealOrderSheetView>(initialView);
+  const [keyword, setKeyword] = useState('');
+  const [category, setCategory] = useState<DishCategory | 'ALL'>('ALL');
+  const [tasteTarget, setTasteTarget] = useState<TasteTarget | null>(null);
+  const [tasteTags, setTasteTags] = useState<string[]>([]);
+  const [tasteNote, setTasteNote] = useState('');
+  const [wishName, setWishName] = useState('');
+  const [wishRemark, setWishRemark] = useState('');
+  const [wishSending, setWishSending] = useState(false);
+
+  const onThisSlot = cartMealDate === mealDate && cartMealType === mealType;
+  /**
+   * P2-18：购物车是「一餐一份」的草稿。跨餐次时（刚换过来还没 setMealSlot 完成）
+   * 不能把上一餐的道数算进本餐的吸底条，否则会出现「显示 3 道、去提交却是空单」。
+   */
+  const slotCartTotal = onThisSlot ? cartTotal : 0;
+  const slotWishCount = onThisSlot ? cartWishes.length : 0;
+
+  // 每次打开：按入口视图初始化，并清掉上一次的临时草稿态
+  useEffect(() => {
+    if (!visible) {
+      return;
+    }
+    setView(initialView);
+    setTasteTarget(null);
+    setWishName('');
+    setWishRemark('');
+    setKeyword('');
+    setCategory('ALL');
+  }, [visible, initialView]);
+
+  /** 加菜 / 改口味前把购物车对齐到「弹出菜单时的那一餐」 */
+  const ensureSlot = () => {
+    if (cartMealDate === mealDate && cartMealType === mealType) {
+      return;
+    }
+    if (cart.length > 0 || cartWishes.length > 0) {
+      // P2-17：提示「已清空」就必须真的清空。
+      // 只弹提示不清购物车，用户会看到「已清空」却仍能把上一餐的菜提交出去。
+      clearCart();
+      showToast('换了餐次，之前的待选已经清空', 'info');
+    }
+    setMealSlot(mealDate, mealType);
+  };
+
+  const openTaste = (dish: DishSummary, mode: 'ADD' | 'EDIT') => {
+    const line = cart.find((item) => item.dishId === dish.id) ?? null;
+    setTasteTarget({ dish, mode });
+    setTasteTags(mode === 'EDIT' ? (line?.remarkTags ?? []) : []);
+    setTasteNote(mode === 'EDIT' ? (line?.remark ?? '') : '');
+    setView('TASTE');
+  };
+
+  const confirmTaste = () => {
+    if (!tasteTarget) {
+      return;
+    }
+    const { dish, mode } = tasteTarget;
+    setTasteTarget(null);
+    if (mode === 'EDIT') {
+      const still = useAppStore.getState().cart.some((line) => line.dishId === dish.id);
+      if (!still) {
+        showToast('这道菜已经不在待选里了，重新挑一次吧', 'info');
+        setView('MENU');
+        return;
+      }
+      setCartLineRemark(dish.id, { remarkTags: tasteTags, remark: tasteNote.trim() });
+      showToast('口味已保存', 'success');
+      setView('MENU');
+      return;
+    }
+    ensureSlot();
+    const before = useAppStore.getState().cart.length;
+    addToCart(dish, { remarkTags: tasteTags, remark: tasteNote.trim() });
+    const added = useAppStore.getState().cart.length > before;
+    // addToCart 内部会拦住「已在待选 / 已被家人点过」，只有真加进去才提示
+    if (added) {
+      showToast(`「${dish.name}」已放进待选`, 'success');
+    }
+    setView('MENU');
+  };
+
+  /** 心愿菜：cart = 放进待选继续挑；send = 直接连购物车一起发给大厨 */
+  const submitWish = async (mode: 'cart' | 'send') => {
+    if (wishSending) {
+      return;
+    }
+    const name = wishName.trim();
+    if (name.length === 0) {
+      showToast('写个想吃的菜名吧，比如「玉米排骨汤」', 'warn');
+      return;
+    }
+    const normalized = name.toLowerCase();
+    if (
+      useAppStore
+        .getState()
+        .cartWishes.some((wish) => wish.dishName.trim().toLowerCase() === normalized)
+    ) {
+      showToast(`「${name}」已经在本单的心愿菜里了`, 'warn');
+      return;
+    }
+    const remark = wishRemark.trim();
+    ensureSlot();
+    addCartWish({ dishName: name, remark: remark.length > 0 ? remark : null });
+    setWishName('');
+    setWishRemark('');
+    if (mode === 'cart') {
+      showToast('心愿菜已经放进本单待选了', 'success');
+      setView('MENU');
+      return;
+    }
+    setWishSending(true);
+    const result = await submitOrder();
+    setWishSending(false);
+    if (!result.ok) {
+      showToast(result.message, 'warn');
+      return;
+    }
+    onSubmitted(result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '');
+  };
+
+  // ---------------------------------------------------------------- MENU
+
+  const filtered = useMemo(() => {
+    const q = keyword.trim().toLowerCase();
+    return dishes.filter((dish) => {
+      if (category !== 'ALL' && dish.category !== category) {
+        return false;
+      }
+      if (q.length === 0) {
+        return true;
+      }
+      return dish.name.toLowerCase().includes(q);
+    });
+  }, [category, dishes, keyword]);
+
+  /** 本餐已被家人点过的菜：卡片标「谁已选」并置灰，避免提交才撞 E4009 */
+  const takenByFamily = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of existingOrder?.items ?? []) {
+      if (item.status !== 'REJECTED' && !map.has(item.dishId)) {
+        map.set(item.dishId, item.requesterName);
+      }
+    }
+    return map;
+  }, [existingOrder]);
+
+  const cartDishIds = useMemo(
+    () => new Set(onThisSlot ? cart.map((line) => line.dishId) : []),
+    [cart, onThisSlot],
+  );
+
+  const menuBody = (
+    <>
+      <View style={styles.toolRow}>
+        <TextInput
+          value={keyword}
+          onChangeText={setKeyword}
+          placeholder="搜菜名，比如 排骨"
+          placeholderTextColor={colors.inkMuted}
+          style={styles.searchInput}
+          returnKeyType="search"
+        />
+        <Button
+          label="✨ 许愿"
+          variant="ghost"
+          size="sm"
+          compact
+          onPress={() => setView('WISH')}
+        />
+        <Button
+          label="🎲 盲盒"
+          variant="ghost"
+          size="sm"
+          compact
+          onPress={() => {
+            const cookable = dishes.filter((dish) => dish.status === 'CAN_COOK').length;
+            if (cookable < 2) {
+              showToast('拿手菜太少了，盲盒不够摇 🎲 让大厨先添两道', 'warn');
+              return;
+            }
+            setView('BLINDBOX');
+          }}
+        />
+      </View>
+
+      <View style={styles.chipRow}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ selected: category === 'ALL' }}
+          onPress={() => setCategory('ALL')}
+          style={[styles.chip, category === 'ALL' ? styles.chipActive : null]}
+        >
+          <Text style={[styles.chipText, category === 'ALL' ? styles.chipTextActive : null]}>
+            全部
+          </Text>
+        </Pressable>
+        {DISH_CATEGORIES.map((item) => {
+          const active = category === item;
+          return (
+            <Pressable
+              key={item}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              onPress={() => setCategory(item)}
+              style={[styles.chip, active ? styles.chipActive : null]}
+            >
+              <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
+                {DISH_CATEGORY_LABELS[item]}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {/* 已选待提交：点菜名回 TASTE 改口味，右侧可移出 */}
+      {onThisSlot && cart.length > 0 ? (
+        <View style={styles.cartStrip}>
+          <Text style={styles.cartStripTitle}>
+            待提交 · {cart.length} 道{keyword.trim() ? ` · 搜到 ${filtered.length} 道` : ''}
+          </Text>
+          {cart.map((line) => {
+            const lineDish = dishes.find((dish) => dish.id === line.dishId) ?? null;
+            return (
+              <View key={line.dishId} style={styles.cartStripRow}>
+                <DishThumb
+                  name={line.dishName}
+                  uri={resolveDishImageUrl(
+                    { dishId: line.dishId, dishCoverUrl: line.coverUrl },
+                    dishes,
+                  )}
+                  size={30}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`调整 ${line.dishName} 的口味`}
+                  disabled={!lineDish}
+                  onPress={() => {
+                    if (lineDish) {
+                      openTaste(lineDish, 'EDIT');
+                    }
+                  }}
+                  style={styles.cartStripBody}
+                >
+                  <Text style={styles.cartStripName} numberOfLines={1}>
+                    {line.dishName}
+                  </Text>
+                  <Text style={styles.cartStripTags} numberOfLines={1}>
+                    {(line.remarkTags ?? []).length > 0
+                      ? (line.remarkTags ?? []).join('、')
+                      : '点这里选口味'}
+                    {line.remark ? ` · ${line.remark}` : ''}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`把 ${line.dishName} 移出待选`}
+                  onPress={() => removeFromCart(line.dishId)}
+                  hitSlop={6}
+                  style={styles.cartStripRemove}
+                >
+                  <Text style={styles.cartStripRemoveText}>移出</Text>
+                </Pressable>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+
+      {dishes.length === 0 ? (
+        <EmptyState
+          illustration="empty-menu"
+          title="大厨还没添加拿手菜"
+          description="催一催大厨录几道，今晚就不用再问了。"
+          actionLabel="看看我的菜库"
+          onAction={() => {
+            onClose();
+            onGoToDishes();
+          }}
+          illustrationWidth={140}
+        />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          illustration="empty-menu"
+          title={keyword.trim() ? '没搜到这道菜' : '这个分类还没有菜'}
+          description="换个关键词或分类看看，也可以许个愿。"
+          actionLabel="清空筛选"
+          onAction={() => {
+            setKeyword('');
+            setCategory('ALL');
+          }}
+          illustrationWidth={140}
+        />
+      ) : (
+        <View style={styles.grid}>
+          {filtered.map((dish) => {
+            const takenBy = takenByFamily.get(dish.id);
+            const inCart = cartDishIds.has(dish.id);
+            return (
+              <View key={dish.id} style={styles.dishCard}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${dish.name}，${DISH_CATEGORY_LABELS[dish.category]}`}
+                  onPress={() => openTaste(dish, inCart ? 'EDIT' : 'ADD')}
+                >
+                  <DishThumb
+                    name={dish.name}
+                    uri={resolveDishImageUrl(
+                      { dishId: dish.id, dishCoverUrl: dish.thumbUrl ?? dish.coverUrl ?? null },
+                      [dish],
+                    )}
+                    size={104}
+                    radius={radius.md}
+                  />
+                </Pressable>
+                <Text style={styles.dishName} numberOfLines={1}>
+                  {dish.name}
+                </Text>
+                <View style={styles.dishMetaRow}>
+                  <TagBadge
+                    label={takenBy ? `${takenBy}已选` : DISH_STATUS_LABELS[dish.status]}
+                    tone={takenBy ? 'muted' : dish.status === 'CAN_COOK' ? 'moss' : 'amber'}
+                  />
+                  <Text style={styles.dishTime} numberOfLines={1}>
+                    {dish.prepTimeMinutes ? `${dish.prepTimeMinutes} 分钟` : '用时不定'}
+                  </Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    takenBy
+                      ? `${dish.name} 已被${takenBy}点过`
+                      : inCart
+                        ? `从待选移出 ${dish.name}`
+                        : `把 ${dish.name} 加进本餐待选`
+                  }
+                  disabled={Boolean(takenBy)}
+                  onPress={() => {
+                    if (takenBy) {
+                      showToast(`「${dish.name}」这顿已经被${takenBy}点过了，换一道吧`, 'warn');
+                      return;
+                    }
+                    if (inCart) {
+                      removeFromCart(dish.id);
+                      return;
+                    }
+                    openTaste(dish, 'ADD');
+                  }}
+                  style={[
+                    styles.addButton,
+                    takenBy ? styles.addButtonDone : null,
+                    inCart ? styles.addButtonOn : null,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.addButtonText,
+                      takenBy ? styles.addButtonTextDone : null,
+                      inCart ? styles.addButtonTextOn : null,
+                    ]}
+                  >
+                    {takenBy ? '已点' : inCart ? '✓' : '＋'}
+                  </Text>
+                </Pressable>
+              </View>
+            );
+          })}
+        </View>
+      )}
+    </>
+  );
+
+  // ---------------------------------------------------------------- 视图切换
+
+  const titleByView: Record<MealOrderSheetView, string> = {
+    MENU: '🍽️ 大厨今日菜单',
+    TASTE: tasteTarget?.mode === 'EDIT' ? '调整这道菜的口味' : '加点口味，大厨更好下手',
+    WISH: '✨ 留个心愿菜',
+    BLINDBOX: '🎲 今晚吃什么？',
+    CHECKOUT: `提交${mealSlotLabel(mealDate, mealType)}`,
+  };
+
+  const subtitleByView: Record<MealOrderSheetView, string | undefined> = {
+    MENU: `${mealSlotLabel(mealDate, mealType)} · 挑好后一起提交给大厨`,
+    TASTE:
+      tasteTarget?.mode === 'EDIT'
+        ? '改完保存即可，这一餐的待选不会变'
+        : '选好口味再放进待选',
+    WISH: '想吃但菜库里没有？写下来，大厨会回「记下了」或「下次吧」。',
+    BLINDBOX: '按人数和口味摇一桌菜，不满意就换一批',
+    CHECKOUT: '三步确认，随时可以跳过细节直接提交',
+  };
+
+  const body = (() => {
+    switch (view) {
+      case 'TASTE':
+        return tasteTarget ? (
+          <DishTasteContent
+            dish={tasteTarget.dish}
+            tags={tasteTags}
+            onToggleTag={(tag) =>
+              setTasteTags((prev) =>
+                prev.includes(tag)
+                  ? prev.filter((item) => item !== tag)
+                  : [...prev, tag].slice(0, 6),
+              )
+            }
+            note={tasteNote}
+            onChangeNote={setTasteNote}
+          />
+        ) : null;
+      case 'WISH':
+        return (
+          <View style={styles.wishForm}>
+            <TextInput
+              value={wishName}
+              onChangeText={setWishName}
+              placeholder="想吃的菜名（必填），比如 玉米排骨汤"
+              placeholderTextColor={colors.inkMuted}
+              maxLength={40}
+              style={styles.wishInput}
+              autoFocus
+            />
+            <TextInput
+              value={wishRemark}
+              onChangeText={setWishRemark}
+              placeholder="补一句（可不填）：想喝热汤 / 少放盐"
+              placeholderTextColor={colors.inkMuted}
+              maxLength={120}
+              style={styles.wishInput}
+            />
+          </View>
+        );
+      case 'BLINDBOX':
+        return (
+          <BlindboxContent
+            onApply={(plan) => {
+              ensureSlot();
+              applyBlindbox(plan);
+            }}
+            onGoToDishes={onGoToDishes}
+            onClose={() => setView('MENU')}
+            initialHeadcount={useAppStore.getState().cartDinersCount ?? undefined}
+            excludeDishIds={Array.from(takenByFamily.keys())}
+          />
+        );
+      case 'CHECKOUT':
+        return (
+          <OrderCheckoutSteps
+            onClose={onClose}
+            slotEnded={slotEnded}
+            existingOrder={existingOrder}
+            onSubmitted={onSubmitted}
+            hideHeader
+          />
+        );
+      case 'MENU':
+      default:
+        return menuBody;
+    }
+  })();
+
+  const footer = (() => {
+    if (view === 'MENU') {
+      return (
+        <View style={styles.footerRow}>
+          <View style={styles.footerSummary}>
+            <Text style={styles.footerCount} numberOfLines={1}>
+              {slotCartTotal > 0 ? `已选 ${slotCartTotal} 道` : '还没挑菜'}
+              {slotWishCount > 0 ? ` · ${slotWishCount} 个心愿` : ''}
+            </Text>
+            <Text style={styles.footerHint} numberOfLines={1}>
+              {slotCartTotal > 0 || slotWishCount > 0
+                ? '提交后大厨会收到并逐项确认'
+                : '点「＋」挑一道，或摇个盲盒'}
+            </Text>
+          </View>
+          <Button
+            label="去提交 →"
+            size="md"
+            disabled={slotCartTotal === 0 && slotWishCount === 0}
+            onPress={() => setView('CHECKOUT')}
+          />
+        </View>
+      );
+    }
+    if (view === 'TASTE') {
+      return (
+        <>
+          <Button
+            label={tasteTarget?.mode === 'EDIT' ? '保存口味' : '加入待选并继续挑'}
+            size="lg"
+            fullWidth
+            onPress={confirmTaste}
+          />
+          {tasteTarget?.mode === 'EDIT' ? (
+            <Button
+              label="移出待选"
+              variant="danger"
+              size="md"
+              fullWidth
+              onPress={() => {
+                if (tasteTarget) {
+                  removeFromCart(tasteTarget.dish.id);
+                }
+                setTasteTarget(null);
+                setView('MENU');
+              }}
+            />
+          ) : (
+            <Button
+              label="回到菜单"
+              variant="ghost"
+              size="md"
+              fullWidth
+              onPress={() => setView('MENU')}
+            />
+          )}
+        </>
+      );
+    }
+    if (view === 'WISH') {
+      return (
+        <>
+          <Button
+            label="加入本单待选"
+            size="lg"
+            fullWidth
+            disabled={wishName.trim().length === 0}
+            onPress={() => {
+              void submitWish('cart');
+            }}
+          />
+          <Button
+            label={
+              slotCartTotal > 0 ? `连待选 ${slotCartTotal} 道一起发给大厨` : '直接发给大厨'
+            }
+            variant="secondary"
+            size="md"
+            fullWidth
+            loading={wishSending}
+            disabled={wishName.trim().length === 0}
+            onPress={() => {
+              void submitWish('send');
+            }}
+          />
+        </>
+      );
+    }
+    // BLINDBOX / CHECKOUT 自带动作区或自带底部按钮
+    return null;
+  })();
+
+  const showBack = view !== 'MENU' && view !== 'CHECKOUT';
+
+  return (
+    <BottomSheet
+      visible={visible}
+      onClose={onClose}
+      title={titleByView[view]}
+      subtitle={subtitleByView[view]}
+      maxHeightRatio={0.92}
+      // CHECKOUT 自带内部滚动区：再套一层 ScrollView 会变成嵌套滚动（手势打架、
+      // Web 上滚不动），所以这一屏把外层滚动关掉，高度交给内层 flexShrink 分配
+      scrollable={view !== 'CHECKOUT'}
+      // P0-1：非滚动分支必须显式给一个可收缩的盒子，
+      // 否则内滚区域的高度链断在小屏 / 键盘弹起时，底部「下一步」按钮会被顶出可视区
+      contentStyle={view === 'CHECKOUT' ? styles.checkoutContent : undefined}
+      footer={footer}
+    >
+      {showBack ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="回到菜单"
+          onPress={() => {
+            setTasteTarget(null);
+            setView('MENU');
+          }}
+          hitSlop={6}
+          style={styles.backLink}
+        >
+          <Text style={styles.backLinkText}>← 回到菜单</Text>
+        </Pressable>
+      ) : null}
+      {body}
+    </BottomSheet>
+  );
+}
+
+const styles = StyleSheet.create({
+  checkoutContent: {
+    flexShrink: 1,
+    minHeight: 0,
+  },
+  backLink: {
+    alignSelf: 'flex-start',
+    paddingVertical: 2,
+  },
+  backLinkText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.cinnabar,
+  },
+  toolRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
+  searchInput: {
+    flex: 1,
+    fontFamily: fonts.body,
+    fontSize: 14,
+    color: colors.ink,
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
+    minHeight: 36,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  chip: {
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    backgroundColor: colors.bgSunken,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    minHeight: 32,
+    justifyContent: 'center',
+  },
+  chipActive: {
+    backgroundColor: colors.cinnabar,
+    borderColor: colors.cinnabar,
+  },
+  chipText: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    color: colors.inkSoft,
+  },
+  chipTextActive: {
+    color: colors.onCinnabar,
+    fontWeight: '600',
+  },
+  cartStrip: {
+    gap: 6,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    borderRadius: radius.md,
+    backgroundColor: colors.bgCard,
+    padding: space.sm,
+  },
+  cartStripTitle: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.inkSoft,
+  },
+  cartStripRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
+  cartStripBody: {
+    flex: 1,
+    gap: 1,
+  },
+  cartStripName: {
+    fontFamily: fonts.body,
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  cartStripTags: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    lineHeight: 15,
+    color: colors.cinnabar,
+  },
+  cartStripRemove: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgSunken,
+  },
+  cartStripRemoveText: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    lineHeight: 15,
+    color: colors.inkSoft,
+  },
+  grid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: space.sm,
+  },
+  dishCard: {
+    width: '48%',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    borderRadius: radius.md,
+    backgroundColor: colors.bgCard,
+    padding: space.xs,
+  },
+  dishName: {
+    alignSelf: 'stretch',
+    fontFamily: fonts.brand,
+    fontSize: 15,
+    lineHeight: 21,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  dishMetaRow: {
+    alignSelf: 'stretch',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  dishTime: {
+    fontFamily: fonts.num,
+    fontSize: 11,
+    color: colors.inkMuted,
+    flexShrink: 1,
+  },
+  addButton: {
+    position: 'absolute',
+    right: 6,
+    top: 6,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.cinnabar,
+  },
+  addButtonOn: {
+    backgroundColor: colors.moss,
+  },
+  addButtonDone: {
+    backgroundColor: colors.bgSunken,
+    borderWidth: hairline,
+    borderColor: colors.line,
+  },
+  addButtonText: {
+    fontFamily: fonts.num,
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.onCinnabar,
+  },
+  addButtonTextOn: {
+    color: colors.onCinnabar,
+  },
+  addButtonTextDone: {
+    fontSize: 11,
+    color: colors.inkMuted,
+  },
+  wishForm: {
+    gap: space.xs,
+  },
+  wishInput: {
+    fontFamily: fonts.body,
+    fontSize: 15,
+    color: colors.ink,
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.md,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.sm,
+    minHeight: 44,
+  },
+  footerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+  },
+  footerSummary: {
+    flex: 1,
+    gap: 1,
+  },
+  footerCount: {
+    fontFamily: fonts.body,
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  footerHint: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    lineHeight: 15,
+    color: colors.inkMuted,
+  },
+});
+
+export default MealOrderSheet;

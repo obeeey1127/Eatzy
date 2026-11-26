@@ -15,6 +15,7 @@ import {
   DISH_CATEGORY_LABELS,
   MEAL_TYPES,
   MEAL_TYPE_LABELS,
+  QUICK_SERVE_TIMES_BY_MEAL,
   type DishSummary,
   type MealOrder,
   type MealType,
@@ -36,6 +37,7 @@ import {
   OrderWishes,
   SegmentedCapsule,
   SegmentedSwipePager,
+  ServeTimePlanBar,
   TabScaffold,
   TagBadge,
   type SegmentedSwipePagerHandle,
@@ -47,6 +49,7 @@ import {
   isMealSlotEnded,
   todayCalendarDate,
 } from '../../src/services/mock-data';
+import { myExpectedServeTime } from '../../src/services/meal-plan';
 import {
   selectMyAttendanceStatus,
   selectMyDishes,
@@ -810,6 +813,20 @@ function KitchenOrderCard({
   const myAttendanceStatus = useAppStore((state) =>
     selectMyAttendanceStatus(state, order.mealDate, order.mealType),
   );
+  // v2.0：大厨也有自己的期望开饭时间，卡片里直接能定/改
+  const userId = useAppStore((state) => state.user?.id ?? null);
+  const setMyServeTime = useAppStore((state) => state.setMyServeTime);
+  const [serveTimeBusy, setServeTimeBusy] = useState(false);
+
+  const handleSetServeTime = (time: string | null) => {
+    if (serveTimeBusy) {
+      return;
+    }
+    setServeTimeBusy(true);
+    void setMyServeTime(order.mealDate, order.mealType, time)
+      .then((result) => showToast(result.message, result.ok ? 'success' : 'warn'))
+      .finally(() => setServeTimeBusy(false));
+  };
 
   const [byPerson, setByPerson] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -957,9 +974,6 @@ function KitchenOrderCard({
             </Text>
           </View>
           <View style={styles.headerTags}>
-            {pendingCount > 0 ? (
-              <TagBadge label={`${pendingCount} 待处理`} tone="cinnabar" solid />
-            ) : null}
             <OrderStatusTag status={order.status} />
           </View>
         </View>
@@ -969,17 +983,52 @@ function KitchenOrderCard({
       <MealAttendancePanel
         slot={attendance}
         myStatus={myAttendanceStatus}
-        mealLabel={mealSlotLabel(order.mealDate, order.mealType)}
         isChef
         readOnly
+        // P1-3：已开火就主动显示「时间锁定」，而不是等大厨点完才被 E4015 打回
+        serveTimeLocked={order.status === 'APPROVED'}
+        myServeTime={myExpectedServeTime(attendance?.members ?? [], userId)}
+        suggestedServeTime={
+          attendance?.serveTimePlan?.suggestedServeTime ??
+          attendance?.suggestedServeTime ??
+          null
+        }
+        serveTimeOptions={QUICK_SERVE_TIMES_BY_MEAL[order.mealType]}
+        onEditServeTime={handleSetServeTime}
+        serveTimeBusy={serveTimeBusy}
         onSetStatus={() => undefined}
       />
 
-      {/* v1.2 用餐信息：人数 / 开饭时间 / 口味忌口，一眼知道今天做几人份、几点上桌 */}
+      {/*
+        v2.0 §8-2：把「还有 N 道菜等你点头」做成厨房内提示胶囊。
+        以前它是顶栏铃铛的徽标数，结果「红点 5 个，点进去只有 2 条消息」——
+        待审批数和未读通知是两件事，必须各归各位。
+      */}
+      {pendingCount > 0 ? (
+        <View style={styles.pendingCapsule}>
+          <Text style={styles.pendingCapsuleText}>
+            🍳 还有 {pendingCount} 道菜等你点头
+          </Text>
+          <Text style={styles.pendingCapsuleArrow}>下面逐道处理</Text>
+        </View>
+      ) : null}
+
+      {/* v1.2 用餐信息：人数 / 口味忌口 */}
       <DiningMetaBar
         dinersCount={order.dinersCount}
         expectedServeTime={order.expectedServeTime}
         tasteTags={order.tasteTags}
+      />
+
+      {/*
+        v2.0：大厨是「综合建议时间」的主要消费者。
+        建议时间 + 每人期望 + 晚到留份名单一次看全，不用再翻详情页。
+      */}
+      <ServeTimePlanBar
+        plan={order.serveTimePlan ?? attendance?.serveTimePlan ?? null}
+        fallbackServeTime={order.expectedServeTime ?? null}
+        currentUserId={userId}
+        defaultExpanded
       />
 
       {/* v1.2 家人心愿菜：待回复的两颗按钮，还能顺手收进自己的菜库 */}
@@ -1472,6 +1521,31 @@ const styles = StyleSheet.create({
   },
   orderCard: {
     gap: space.sm,
+  },
+  /** 「还有 N 道菜等你点头」：厨房内独立提示胶囊，不再占用顶栏铃铛未读 */
+  pendingCapsule: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.cinnabar,
+    backgroundColor: colors.cinnabarWash,
+  },
+  pendingCapsuleText: {
+    flexShrink: 1,
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.cinnabar,
+  },
+  pendingCapsuleArrow: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    color: colors.cinnabar,
   },
   orderHeader: {
     flexDirection: 'row',

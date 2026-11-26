@@ -35,6 +35,10 @@ export const REALTIME_EVENTS: WsEventName[] = [
   WS_EVENTS.CHEF_HANDOVER_CHANGED,
   // v1.8：家人确认「这顿饭回不回家吃」，三餐看板的人数与名单要实时跟着变
   WS_EVENTS.MEAL_ATTENDANCE_UPDATED,
+  // v2.0：餐次协同。退菜事件让大厨/家人立刻看到「谁的菜被撤了」；
+  // 通知事件由服务端发到「用户房间」，客户端只信它带的 unreadCount
+  WS_EVENTS.ORDER_ATTENDANCE_WITHDRAWN,
+  WS_EVENTS.NOTIFICATION_CREATED,
 ];
 
 export interface RealtimeClientOptions {

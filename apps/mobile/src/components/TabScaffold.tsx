@@ -20,7 +20,6 @@ import { FamilyHeaderCapsule, type FamilyCapsuleFamily } from './FamilyHeaderCap
 import {
   selectActiveMembersStable,
   selectMyRole,
-  selectPendingApprovalCount,
   useAppStore,
 } from '../store/useAppStore';
 import { colors, hairline, space, typography } from '../theme/tokens';
@@ -69,8 +68,13 @@ export function TabScaffold({
   const userId = useAppStore((state) => state.user?.id ?? null);
   const myRole = useAppStore(selectMyRole);
   const switchFamily = useAppStore((state) => state.switchFamily);
-  const showToast = useAppStore((state) => state.showToast);
-  const pendingApprovals = useAppStore(selectPendingApprovalCount);
+  /**
+   * v2.0：铃铛只绑「真实未读通知数」。
+   * 旧版绑的是 `selectPendingApprovalCount`（待审批菜数）——那个数字属于厨房看板，
+   * 放进铃铛就会变成「红点 5 个，点进去只有 2 条消息」的信任损耗。
+   * 大厨的「还有 N 道菜等你点头」已移到厨房卡内的提示胶囊。
+   */
+  const unreadNotifications = useAppStore((state) => state.notificationsUnread);
 
   const activeFamily = families.find((family) => family.id === activeFamilyId) ?? null;
 
@@ -93,6 +97,9 @@ export function TabScaffold({
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [scrollResetKey]);
 
+  // P2-1：通知未读数的「进 App / 切前台」刷新已上移到根布局 `app/_layout.tsx`。
+  // 以前每个 Tab 都挂一份 AppState 监听，4 个 Tab + 前台事件会并发打出 5 个 N1。
+
   return (
     <SafeAreaView style={styles.root} edges={['top']}>
       <FamilyHeaderCapsule
@@ -102,16 +109,10 @@ export function TabScaffold({
         members={members}
         currentUserId={userId ?? ''}
         role={myRole ?? 'DINER'}
-        unreadCount={pendingApprovals}
+        unreadCount={unreadNotifications}
         onSelectFamily={switchFamily}
-        onPressNotifications={() => {
-          showToast(
-            pendingApprovals > 0
-              ? `厨房里还有 ${pendingApprovals} 道菜等你点头`
-              : '暂时没有新提醒，有家人点单会在这里冒红点',
-            'info',
-          );
-        }}
+        // v2.0：铃铛进通知中心（旧版只弹一句 Toast，用户永远看不到历史消息）
+        onPressNotifications={() => router.push('/notifications')}
         onPressInvite={() => router.push('/family/invite')}
         onPressMembers={() => router.push('/family/members')}
         onCreateFamily={() => router.push('/family/setup')}

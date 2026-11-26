@@ -24,6 +24,11 @@ export interface FloatingCartBarProps {
   /** 飞入动画落点时自增，触发左侧购物篮弹跳 */
   pulseNonce?: number;
   onPress: () => void;
+  /**
+   * v2.0：右侧「去提交」单独可点（左侧点回菜单继续加菜）。
+   * 不传时整条都是同一个动作，保持旧调用方行为不变。
+   */
+  onCtaPress?: () => void;
   style?: StyleProp<ViewStyle>;
 }
 
@@ -34,6 +39,7 @@ export function FloatingCartBar({
   disabled = false,
   pulseNonce = 0,
   onPress,
+  onCtaPress,
   style,
 }: FloatingCartBarProps) {
   const prevCountRef = useRef(0);
@@ -131,6 +137,17 @@ export function FloatingCartBar({
           <Text style={styles.ctaArrow}>→</Text>
         </View>
       </Pressable>
+      {/* 右侧「去提交」单独一颗热区：覆盖在 cta 胶囊上方，点它直达提交而不是回菜单 */}
+      {onCtaPress ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${ctaLabel}，共 ${count} 道`}
+          accessibilityState={{ disabled }}
+          disabled={disabled}
+          onPress={onCtaPress}
+          style={styles.ctaOverlay}
+        />
+      ) : null}
     </Animated.View>
   );
 }
@@ -147,6 +164,16 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     minHeight: touch.min + 4,
     ...shadow.floating,
+  },
+  /** 覆盖在右侧胶囊上方的透明热区（宽度与 cta 一致，不挡左侧） */
+  ctaOverlay: {
+    position: 'absolute',
+    right: 0,
+    top: 0,
+    bottom: 0,
+    width: 108,
+    borderTopRightRadius: radius.pill,
+    borderBottomRightRadius: radius.pill,
   },
   pressed: {
     opacity: 0.92,

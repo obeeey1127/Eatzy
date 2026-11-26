@@ -21,6 +21,8 @@ import type {
   FamilyMember,
   MealType,
   MealOrder,
+  Notification,
+  NotificationType,
   OrderDishReview,
   OrderItem,
   OrderWish,
@@ -1143,6 +1145,99 @@ export function createMockOrders(): MealOrder[] {
       dishCoverUrl: item.dishCoverUrl ?? coverById.get(item.dishId) ?? null,
     })),
   }));
+}
+
+// ---------------------------------------------------------------- 站内通知（v2.0）
+
+/**
+ * 演示用通知种子（3 条家庭内 + 1 条跟家庭无关的跨家庭消息）。
+ *
+ * 设计意图：一进通知中心就要能同时看到「未读 / 已读 / 跨家庭」三种形态，
+ * 否则用户无法判断红点到底代不代表列表，也就无法发现徽标对不上。
+ * 时间全部相对 `now` 生成，今天 / 昨天 / 更早三个分组都能真实分出来。
+ */
+export function createMockNotifications(): Notification[] {
+  const minutesAgo = (minutes: number): string =>
+    new Date(Date.now() - minutes * 60 * 1000).toISOString();
+  const orders = createMockOrders();
+  const openOrder = orders.find((order) => order.status === 'OPEN') ?? null;
+  const approvedOrder = orders.find((order) => order.status === 'APPROVED') ?? null;
+  // P2-6：家庭名一律从家庭对象取，不在多处硬编码同一个字符串
+  const homeFamilyName = createMockFamily().name;
+
+  const row = (input: {
+    id: string;
+    type: NotificationType;
+    title: string;
+    body: string;
+    orderId?: string | null;
+    mealDate?: string | null;
+    mealType?: MealType | null;
+    familyId?: string;
+    familyName?: string | null;
+    minutes: number;
+    read: boolean;
+  }): Notification => ({
+    id: input.id,
+    familyId: input.familyId ?? MOCK_FAMILY_ID,
+    familyName: input.familyName === undefined ? homeFamilyName : input.familyName,
+    type: input.type,
+    title: input.title,
+    body: input.body,
+    orderId: input.orderId ?? null,
+    mealDate: input.mealDate ?? null,
+    mealType: input.mealType ?? null,
+    payload: {},
+    readAt: input.read ? minutesAgo(Math.max(1, input.minutes - 5)) : null,
+    createdAt: minutesAgo(input.minutes),
+  });
+
+  return [
+    row({
+      id: 'eeeeeeee-eeee-4eee-8eee-000000000001',
+      type: 'ORDER_ATTENDANCE_WITHDRAWN',
+      title: '李慧这顿不回家吃了',
+      body: '从今天的这一餐撤掉了 1 道菜，人数已更新为 2 人。',
+      orderId: openOrder?.id ?? null,
+      mealDate: openOrder?.mealDate ?? todayCalendarDate(),
+      mealType: openOrder?.mealType ?? 'DINNER',
+      minutes: 12,
+      read: false,
+    }),
+    row({
+      id: 'eeeeeeee-eeee-4eee-8eee-000000000002',
+      type: 'ORDER_APPROVED',
+      title: '大厨已开火',
+      body: '这一餐已经确认，做好会再通知你一声。',
+      orderId: approvedOrder?.id ?? null,
+      mealDate: approvedOrder?.mealDate ?? todayCalendarDate(),
+      mealType: approvedOrder?.mealType ?? 'LUNCH',
+      minutes: 150,
+      read: true,
+    }),
+    row({
+      id: 'eeeeeeee-eeee-4eee-8eee-000000000003',
+      type: 'ORDER_WISH_REPLIED',
+      title: '心愿菜有回复了',
+      body: '大厨答应下次给你做「玉米排骨汤」。',
+      orderId: openOrder?.id ?? null,
+      mealDate: openOrder?.mealDate ?? todayCalendarDate(),
+      mealType: openOrder?.mealType ?? 'DINNER',
+      minutes: 60 * 26,
+      read: true,
+    }),
+    row({
+      id: 'eeeeeeee-eeee-4eee-8eee-000000000004',
+      type: 'FAMILY_MEMBER_CHANGED',
+      title: '外婆家来了新成员',
+      body: '李慧 加入了外婆家，一起去看看成员列表吧。',
+      // 跨家庭：行内必须显示家庭名，否则用户不知道这条消息属于哪个家
+      familyId: '11111111-1111-4111-8111-000000000009',
+      familyName: '外婆家',
+      minutes: 60 * 24 * 4,
+      read: false,
+    }),
+  ];
 }
 
 // ---------------------------------------------------------------- 买菜清单

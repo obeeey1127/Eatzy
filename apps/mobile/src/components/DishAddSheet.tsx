@@ -10,15 +10,11 @@
  * 主按钮变成「保存口味」，次按钮变成「移出待选」。
  */
 import { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import { DISH_CATEGORY_LABELS, type DishSummary } from '@eatzy/shared';
+import type { DishSummary } from '@eatzy/shared';
 
-import { resolveDishImageUrl } from '../services/dish-image';
-import { colors, fonts, hairline, radius, space, typography } from '../theme/tokens';
 import { BottomSheet } from './BottomSheet';
 import { Button } from './Button';
-import { DishRemarkPicker } from './DishRemarkPicker';
-import { DishThumb } from './DishThumb';
+import { DishTasteContent } from './DishTasteContent';
 
 export type DishAddSheetMode = 'ADD' | 'EDIT';
 
@@ -72,7 +68,6 @@ export function DishAddSheet({
   }, [visible, dish?.id, mode, (initialTags ?? []).join('|'), initialNote]);
 
   const editing = mode === 'EDIT';
-  const tagsSummary = tags.length > 0 ? tags.join('、') : '';
 
   // 注意：不要在顶部 `if (!dish) return null`。那会把整个 Modal 直接卸载，
   // BottomSheet 的退场动画（animationType="fade"）就永远看不到；
@@ -111,138 +106,22 @@ export function DishAddSheet({
       }
     >
       {dish ? (
-        <>
-          {/* 菜式卡片：大图 + 菜名 + 分类 + 耗时 + 大厨备注 */}
-          <View style={styles.dishCard}>
-            <DishThumb
-              name={dish.name}
-              uri={resolveDishImageUrl(
-                { dishId: dish.id, dishCoverUrl: dish.thumbUrl ?? dish.coverUrl ?? null },
-                [dish],
-              )}
-              size={72}
-            />
-            <View style={styles.dishBody}>
-              <Text style={styles.dishName} numberOfLines={1}>
-                {dish.name}
-              </Text>
-              <View style={styles.metaRow}>
-                <View style={styles.categoryPill}>
-                  <Text style={styles.categoryText}>
-                    {DISH_CATEGORY_LABELS[dish.category]}
-                  </Text>
-                </View>
-                <Text style={styles.metaText}>
-                  {dish.prepTimeMinutes ? `约 ${dish.prepTimeMinutes} 分钟` : '用时不定'}
-                </Text>
-              </View>
-              {dish.myNotes ? (
-                <Text style={[typography.caption, styles.notes]} numberOfLines={3}>
-                  大厨备注：{dish.myNotes}
-                </Text>
-              ) : null}
-            </View>
-          </View>
-
-          <View style={styles.remarkBlock}>
-            <View style={styles.remarkHead}>
-              <Text style={styles.remarkTitle}>口味 / 忌口</Text>
-              <Text style={[typography.caption, styles.remarkHint]} numberOfLines={1}>
-                {tagsSummary.length > 0 ? `已选：${tagsSummary}` : '不选也可以，原味上桌'}
-              </Text>
-            </View>
-            <DishRemarkPicker
-              tags={tags}
-              onToggle={(tag) =>
-                setTags((prev) =>
-                  prev.includes(tag)
-                    ? prev.filter((item) => item !== tag)
-                    : [...prev, tag].slice(0, 6),
-                )
-              }
-              note={note}
-              onChangeNote={setNote}
-            />
-          </View>
-        </>
+        <DishTasteContent
+          dish={dish}
+          tags={tags}
+          onToggleTag={(tag) =>
+            setTags((prev) =>
+              prev.includes(tag)
+                ? prev.filter((item) => item !== tag)
+                : [...prev, tag].slice(0, 6),
+            )
+          }
+          note={note}
+          onChangeNote={setNote}
+        />
       ) : null}
     </BottomSheet>
   );
 }
-
-const styles = StyleSheet.create({
-  dishCard: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: space.sm,
-    borderRadius: radius.md,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    backgroundColor: colors.bgSunken,
-    padding: space.sm,
-  },
-  dishBody: {
-    flex: 1,
-    gap: 4,
-  },
-  dishName: {
-    fontFamily: fonts.brand,
-    fontSize: 17,
-    lineHeight: 24,
-    fontWeight: '700',
-    color: colors.ink,
-  },
-  metaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.xs,
-    flexWrap: 'wrap',
-  },
-  categoryPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: radius.pill,
-    backgroundColor: colors.bgCard,
-    borderWidth: hairline,
-    borderColor: colors.line,
-  },
-  categoryText: {
-    fontFamily: fonts.body,
-    fontSize: 11,
-    fontWeight: '600',
-    color: colors.inkSoft,
-  },
-  metaText: {
-    fontFamily: fonts.num,
-    fontSize: 11,
-    color: colors.inkMuted,
-  },
-  notes: {
-    color: colors.inkSoft,
-  },
-  remarkBlock: {
-    gap: 6,
-    borderTopWidth: hairline,
-    borderTopColor: colors.line,
-    paddingTop: space.sm,
-  },
-  remarkHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: space.xs,
-  },
-  remarkTitle: {
-    fontFamily: fonts.body,
-    fontSize: 14,
-    fontWeight: '700',
-    color: colors.ink,
-  },
-  remarkHint: {
-    flexShrink: 1,
-    textAlign: 'right',
-    color: colors.inkMuted,
-  },
-});
 
 export default DishAddSheet;

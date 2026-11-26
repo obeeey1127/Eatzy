@@ -1,0 +1,919 @@
+/**
+ * 三步点单向导的内容体（v2.0 从 `OrderCheckoutWizard` 抽出）。
+ *
+ * 抽出来的原因：三餐页的「大厨今日菜单」只允许**一个** Modal，
+ * 提交向导必须是那个 Sheet 里的一个视图（`CHECKOUT`），而不是第二个 Modal。
+ *
+ * 相对 v1.9 保持四条底线不变：
+ *  - 「跳过细节，直接提交」永远在第 1 步，不强制任何人填满三步；
+ *  - 餐次已结束 / 已锁单开火时主按钮保持禁用，并给出明确原因，不做「点了才报错」；
+ *  - 人数完全取「本餐回家吃饭人数」（只读徽章），不允许用户手填；
+ *  - 单菜口味在「点菜当下」选好，这里只回显 + 按需微调。
+ *
+ * v2.0 第 2 步文案改为「我希望几点开饭」，副提示说清「大厨会综合大家的期望」——
+ * 这个时间从此写进「我」的出勤行，而不是整单共用一份。
+ */
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { Animated, Easing, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  MEAL_CUTOFF_TIMES,
+  MEAL_TYPE_LABELS,
+  QUICK_SERVE_TIMES_BY_MEAL,
+  QUICK_TASTE_TAGS,
+  type MealOrder,
+} from '@eatzy/shared';
+
+import { resolveDishImageUrl } from '../services/dish-image';
+import { mealSlotLabel } from '../services/mock-data';
+import {
+  selectCartTotalCount,
+  selectChefMenu,
+  selectDiningCount,
+  useAppStore,
+} from '../store/useAppStore';
+import { colors, fonts, hairline, motion, radius, space, touch, typography } from '../theme/tokens';
+import { Button } from './Button';
+import { DishRemarkPicker } from './DishRemarkPicker';
+import { DishThumb } from './DishThumb';
+
+type WizardStep = 1 | 2 | 3;
+
+const STEPS: { key: WizardStep; label: string }[] = [
+  { key: 1, label: '确认菜品与口味' },
+  { key: 2, label: '希望开饭时间' },
+  { key: 3, label: '留言确认' },
+];
+
+export interface OrderCheckoutStepsProps {
+  /** 收起整个浮层（提交成功后由调用方关 Sheet / 关 Modal） */
+  onClose: () => void;
+  /** 当前餐次已结束（已过当天截单时刻或已完成） */
+  slotEnded: boolean;
+  /** 当前餐次已有的订单（OPEN / LOCKED / APPROVED），决定「新建」还是「追加」 */
+  existingOrder: MealOrder | null;
+  /** 提交成功：把 orderId 交回页面去跳结果页 */
+  onSubmitted: (orderId: string) => void;
+  /** 隐藏标题行（外层 Sheet 已有标题时可关掉，避免两行标题） */
+  hideHeader?: boolean;
+}
+
+export function OrderCheckoutSteps({
+  onClose,
+  slotEnded,
+  existingOrder,
+  onSubmitted,
+  hideHeader = false,
+}: OrderCheckoutStepsProps) {
+  const cart = useAppStore((state) => state.cart);
+  const cartWishes = useAppStore((state) => state.cartWishes);
+  const cartNote = useAppStore((state) => state.cartNote);
+  const cartMealDate = useAppStore((state) => state.cartMealDate);
+  const cartMealType = useAppStore((state) => state.cartMealType);
+  const cartExpectedServeTime = useAppStore((state) => state.cartExpectedServeTime);
+  const cartServeTimeTouched = useAppStore((state) => state.cartServeTimeTouched);
+  const cartTasteTags = useAppStore((state) => state.cartTasteTags);
+  const cartTotalCount = useAppStore(selectCartTotalCount);
+  const dishes = useAppStore(selectChefMenu);
+  const diningCount = useAppStore((state) =>
+    selectDiningCount(state, state.cartMealDate, state.cartMealType),
+  );
+
+  const setCartRemark = useAppStore((state) => state.setCartRemark);
+  const toggleCartRemarkTag = useAppStore((state) => state.toggleCartRemarkTag);
+  const removeFromCart = useAppStore((state) => state.removeFromCart);
+  const addCartWish = useAppStore((state) => state.addCartWish);
+  const removeCartWish = useAppStore((state) => state.removeCartWish);
+  const setCartNote = useAppStore((state) => state.setCartNote);
+  const setCartExpectedServeTime = useAppStore((state) => state.setCartExpectedServeTime);
+  const toggleCartTasteTag = useAppStore((state) => state.toggleCartTasteTag);
+  const submitOrder = useAppStore((state) => state.submitOrder);
+  const showToast = useAppStore((state) => state.showToast);
+
+  const [step, setStep] = useState<WizardStep>(1);
+  const [wishName, setWishName] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  /** 第 1 步里当前展开「微调口味」的那一行（一次只开一行，避免整屏输入框） */
+  const [expandedRemarkId, setExpandedRemarkId] = useState<string | null>(null);
+
+  /** 步骤内容滚动容器：换步必须回到顶部，否则第 3 步会继承第 1 步滚到下半截的位置 */
+  const bodyScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+
+  // 步骤切换动效：direction 决定从左侧还是右侧滑入
+  const slide = useRef(new Animated.Value(1)).current;
+  const directionRef = useRef(1);
+
+  // 每次进入都从第 1 步开始：上次填到第 3 步的人重新进来不该直接看到留言框
+  useEffect(() => {
+    directionRef.current = 1;
+    setStep(1);
+    setWishName('');
+    setExpandedRemarkId(null);
+    slide.setValue(1);
+  }, [slide]);
+
+  // 换步回到顶部
+  useEffect(() => {
+    bodyScrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [step]);
+
+  const canSubmit = cart.length > 0 || cartWishes.length > 0;
+
+  const goStep = (next: WizardStep) => {
+    if (next === step) {
+      return;
+    }
+    // 购物车与心愿菜都为空时只允许待在第 1 步：
+    // 否则会滑到一个「没有菜可确认」的第 2 / 3 步，最后卡在提交按钮前
+    if (!canSubmit && next !== 1) {
+      showToast('先挑一道菜，或者写一道心愿菜', 'warn');
+      return;
+    }
+    directionRef.current = next > step ? 1 : -1;
+    slide.setValue(0);
+    setStep(next);
+    Animated.timing(slide, {
+      toValue: 1,
+      duration: motion.base,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const translateX = slide.interpolate({
+    inputRange: [0, 1],
+    outputRange: [directionRef.current * 28, 0],
+  });
+
+  const lockedOrApproved = existingOrder != null && existingOrder.status !== 'OPEN';
+  const cannotOrderNow = slotEnded || lockedOrApproved;
+  const isAppend = existingOrder?.status === 'OPEN';
+
+  /** 第 3 步的完整汇总：餐次 / 人数 / 时间 */
+  const summaryLines = useMemo(() => {
+    const lines: string[] = [
+      mealSlotLabel(cartMealDate, cartMealType),
+      `👥 ${diningCount} 人回家吃饭`,
+    ];
+    if (cartExpectedServeTime) {
+      lines.push(`⏰ 我希望 ${cartExpectedServeTime} 开饭`);
+    }
+    return lines;
+  }, [cartExpectedServeTime, cartMealDate, cartMealType, diningCount]);
+
+  const blockedHint = slotEnded
+    ? `这一餐已经结束（${
+        MEAL_TYPE_LABELS[cartMealType]
+      }截单 ${MEAL_CUTOFF_TIMES[cartMealType]} 或已收尾），换一餐再点吧`
+    : lockedOrApproved
+      ? existingOrder?.status === 'LOCKED'
+        ? '大厨已经锁单备菜，这一餐暂时不能再追加'
+        : // v2.0 A3：开火与锁单必须是两句不同的话，否则用户以为等解锁还能点
+          '大厨已经开火了，这道菜只能等下一餐再点'
+      : null;
+
+  const addWish = () => {
+    const name = wishName.trim();
+    if (name.length === 0) {
+      showToast('写个想吃的菜名吧，比如「玉米排骨汤」', 'warn');
+      return;
+    }
+    // 回车提交与「＋ 加」按钮可能前后脚一起触发，按菜名（忽略大小写）去重
+    const normalized = name.toLowerCase();
+    if (cartWishes.some((wish) => wish.dishName.trim().toLowerCase() === normalized)) {
+      showToast(`「${name}」已经在本单的心愿菜里了`, 'warn');
+      return;
+    }
+    addCartWish({ dishName: name, remark: null });
+    setWishName('');
+    showToast('心愿菜已经放进这一单了', 'success');
+  };
+
+  const handleSubmit = async () => {
+    if (submitting) {
+      return;
+    }
+    if (cannotOrderNow) {
+      showToast(blockedHint ?? '这一餐暂时不能点', 'warn');
+      return;
+    }
+    setSubmitting(true);
+    const result = await submitOrder();
+    setSubmitting(false);
+    if (!result.ok) {
+      showToast(result.message, 'warn');
+      return;
+    }
+    onSubmitted(result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '');
+  };
+
+  const submitLabel = slotEnded
+    ? '该餐次已结束，不可点餐'
+    : lockedOrApproved
+      ? '这一餐已锁单 / 开火'
+      : isAppend
+        ? '确认追加进本单 ✓'
+        : cart.length === 0
+          ? '把心愿菜发给大厨 ✓'
+          : '确认提交点单 ✓';
+
+  return (
+    <>
+      {hideHeader ? null : (
+        <View style={styles.sheetHeader}>
+          <Text style={[typography.h2, styles.sheetTitle]} numberOfLines={1}>
+            {mealSlotLabel(cartMealDate, cartMealType)} · 共 {cartTotalCount} 道
+          </Text>
+          <Pressable onPress={onClose} hitSlop={8}>
+            <Text style={[typography.caption, styles.sheetClose]}>收起 ▾</Text>
+          </Pressable>
+        </View>
+      )}
+
+      {/* 只读人数徽章：人数不再让用户填，完全取本餐回家吃饭人数 */}
+      <View style={styles.dinerBadge}>
+        <Text style={styles.dinerBadgeText}>
+          👥 本餐共 {diningCount} 人回家吃饭（含大厨）
+        </Text>
+      </View>
+
+      {/* 步骤指示条：可点击回跳 */}
+      <View style={styles.stepBar}>
+        {STEPS.map((item, index) => {
+          const active = item.key === step;
+          const done = item.key < step;
+          return (
+            <View key={item.key} style={styles.stepBarItem}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`第 ${item.key} 步 ${item.label}`}
+                onPress={() => goStep(item.key)}
+                hitSlop={6}
+                style={styles.stepPressable}
+              >
+                <View
+                  style={[
+                    styles.stepDot,
+                    done ? styles.stepDotDone : null,
+                    active ? styles.stepDotActive : null,
+                  ]}
+                >
+                  <Text style={[styles.stepDotText, done || active ? styles.stepDotTextOn : null]}>
+                    {done ? '✓' : item.key}
+                  </Text>
+                </View>
+                <Text
+                  style={[styles.stepLabel, active ? styles.stepLabelActive : null]}
+                  numberOfLines={1}
+                >
+                  {item.label}
+                </Text>
+              </Pressable>
+              {index < STEPS.length - 1 ? <Text style={styles.stepArrow}>→</Text> : null}
+            </View>
+          );
+        })}
+      </View>
+
+      <Animated.View style={[styles.stepBodyWrap, { opacity: slide, transform: [{ translateX }] }]}>
+        <ScrollView
+          ref={bodyScrollRef}
+          style={styles.stepBody}
+          contentContainerStyle={styles.stepBodyContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          // P0-1：在单 Modal 视图机里本组件是**内滚区**，外层不再包 ScrollView，
+          // iOS 键盘弹起时必须自己把底部输入 / 按钮滚进视野（iPhone SE 667pt 实测）
+          automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
+        >
+          {step === 1 ? (
+            <>
+              {cart.length === 0 ? (
+                <Text style={[typography.body, styles.emptyCart]}>
+                  还没挑菜，往下写一道心愿菜也可以直接发大厨。
+                </Text>
+              ) : (
+                cart.map((line) => {
+                  const lineTags = line.remarkTags ?? [];
+                  const expanded = expandedRemarkId === line.dishId;
+                  return (
+                    <View key={line.dishId} style={styles.cartLine}>
+                      <View style={styles.cartLineTop}>
+                        <DishThumb
+                          name={line.dishName}
+                          uri={resolveDishImageUrl(
+                            { dishId: line.dishId, dishCoverUrl: line.coverUrl },
+                            dishes,
+                          )}
+                          size={44}
+                        />
+                        <View style={styles.cartLineText}>
+                          <Text style={styles.cartLineName} numberOfLines={1}>
+                            {line.dishName}
+                          </Text>
+                          {/* 口味是「点菜当下」就选好的，这里只回显 + 微调 */}
+                          <Text style={[typography.caption, styles.cartLineHint]}>
+                            {lineTags.length > 0
+                              ? `已选口味：${lineTags.join('、')}`
+                              : '点菜时没选口味，可以在这里补'}
+                            {line.remark ? ` · ${line.remark}` : ''}
+                          </Text>
+                        </View>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`将 ${line.dishName} 移出待选`}
+                          onPress={() => removeFromCart(line.dishId)}
+                          hitSlop={6}
+                          style={styles.cartRemove}
+                        >
+                          <Text style={styles.cartRemoveText}>移除</Text>
+                        </Pressable>
+                      </View>
+                      {/* 微调默认收起：第 1 步的定位是「确认」，不是「从零填口味」 */}
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded }}
+                        accessibilityLabel={`${expanded ? '收起' : '展开'} ${line.dishName} 的口味微调`}
+                        onPress={() => setExpandedRemarkId(expanded ? null : line.dishId)}
+                        hitSlop={6}
+                        style={styles.remarkToggle}
+                      >
+                        <Text style={styles.remarkToggleText}>
+                          {expanded ? '收起口味微调 ▴' : '微调口味 ▾'}
+                        </Text>
+                      </Pressable>
+                      {expanded ? (
+                        <DishRemarkPicker
+                          tags={lineTags}
+                          onToggle={(tag) => toggleCartRemarkTag(line.dishId, tag)}
+                          note={line.remark}
+                          onChangeNote={(text) => setCartRemark(line.dishId, text)}
+                        />
+                      ) : null}
+                    </View>
+                  );
+                })
+              )}
+
+              {/* 心愿菜：紧凑一块，不用再单开一个弹窗 */}
+              <View style={styles.wishBlock}>
+                <Text style={styles.blockTitle}>✨ 顺手加一道心愿菜</Text>
+                <View style={styles.wishInputRow}>
+                  <TextInput
+                    value={wishName}
+                    onChangeText={setWishName}
+                    placeholder="想吃的菜名，比如 玉米排骨汤"
+                    placeholderTextColor={colors.inkMuted}
+                    maxLength={40}
+                    returnKeyType="done"
+                    onSubmitEditing={addWish}
+                    style={styles.wishInput}
+                  />
+                  <Button label="＋ 加" size="sm" onPress={addWish} />
+                </View>
+                {cartWishes.length === 0 ? (
+                  <Text style={[typography.caption, styles.blockHint]}>
+                    菜库里没有的菜也能点，大厨看到会回「记下了」或「下次吧」。
+                  </Text>
+                ) : (
+                  cartWishes.map((wish, index) => (
+                    <View key={`${wish.dishName}-${index}`} style={styles.wishRow}>
+                      <Text style={styles.wishName} numberOfLines={1}>
+                        {wish.dishName}
+                      </Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`删除心愿菜 ${wish.dishName}`}
+                        onPress={() => removeCartWish(index)}
+                        hitSlop={8}
+                      >
+                        <Text style={styles.wishRemove}>删掉</Text>
+                      </Pressable>
+                    </View>
+                  ))
+                )}
+              </View>
+            </>
+          ) : null}
+
+          {step === 2 ? (
+            <>
+              <View style={styles.stepCard}>
+                <Text style={styles.blockTitle}>我希望几点开饭？</Text>
+                <View style={styles.chipRow}>
+                  {QUICK_SERVE_TIMES_BY_MEAL[cartMealType].map((time) => {
+                    const active = cartExpectedServeTime === time;
+                    return (
+                      <Pressable
+                        key={time}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => setCartExpectedServeTime(active ? null : time)}
+                        style={[styles.chip, active ? styles.chipActive : null]}
+                      >
+                        <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
+                          {time}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <Text style={[typography.caption, styles.blockHint]}>
+                  {cartExpectedServeTime
+                    ? `已记下你希望 ${cartExpectedServeTime} 开饭`
+                    : '不选也行，大厨会按大家的期望综合一个时间'}
+                </Text>
+                <Text style={[typography.caption, styles.serveTimeHint]}>
+                  大厨会综合大家的期望，给出建议开饭时间。
+                </Text>
+                {/* P1-1：这里显示的是「我自己已经定过的时间」，不是大厨的综合建议；
+                    不动它就不会被重新提交，避免一次无意的点单覆盖掉自己定好的时间 */}
+                <Text style={[typography.caption, styles.blockHint]}>
+                  {cartServeTimeTouched
+                    ? '提交时会按你现在选的这个时间更新你的期望。'
+                    : cartExpectedServeTime
+                      ? '不动这一项，就保留你之前定的时间。'
+                      : '还没定过时间，选一个大厨好安排。'}
+                </Text>
+              </View>
+
+              <View style={styles.stepCard}>
+                <Text style={styles.blockTitle}>整餐口味提醒（可选）</Text>
+                <View style={styles.chipRow}>
+                  {QUICK_TASTE_TAGS.map((tag) => {
+                    const active = cartTasteTags.includes(tag);
+                    return (
+                      <Pressable
+                        key={tag}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => toggleCartTasteTag(tag)}
+                        style={[styles.chip, active ? styles.chipActive : null]}
+                      >
+                        <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
+                          {tag}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <Text style={[typography.caption, styles.blockHint]}>
+                  单道菜的口味在第 1 步已经选好了，这里只补「整桌」的忌口。
+                </Text>
+              </View>
+            </>
+          ) : null}
+
+          {step === 3 ? (
+            <>
+              <View style={styles.stepCard}>
+                <Text style={styles.blockTitle}>给大厨捎句话（可选）</Text>
+                <TextInput
+                  value={cartNote}
+                  onChangeText={setCartNote}
+                  placeholder="我 7 点到家，早点开火"
+                  placeholderTextColor={colors.inkMuted}
+                  maxLength={300}
+                  style={styles.noteInput}
+                  multiline
+                />
+              </View>
+
+              {/* 最终确认：一屏看全这一单要提交什么 */}
+              <View style={styles.summaryCard}>
+                <Text style={styles.blockTitle}>这一单确认</Text>
+                <Text style={styles.summaryLine}>{summaryLines.join(' · ')}</Text>
+
+                {cart.length > 0 ? (
+                  <View style={styles.summaryDishes}>
+                    {cart.map((line) => (
+                      <View key={line.dishId} style={styles.summaryDishRow}>
+                        <DishThumb
+                          name={line.dishName}
+                          uri={resolveDishImageUrl(
+                            { dishId: line.dishId, dishCoverUrl: line.coverUrl },
+                            dishes,
+                          )}
+                          size={32}
+                        />
+                        <Text style={styles.summaryDishName} numberOfLines={1}>
+                          {line.dishName}
+                        </Text>
+                        <Text style={[typography.caption, styles.summaryDishMeta]}>
+                          {(line.remarkTags ?? []).length > 0
+                            ? (line.remarkTags ?? []).join('、')
+                            : line.remark.trim().length > 0
+                              ? line.remark.trim()
+                              : '口味默认'}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+
+                {cartTasteTags.length > 0 ? (
+                  <Text style={[typography.caption, styles.blockHint]}>
+                    整餐口味：{cartTasteTags.join('、')}
+                  </Text>
+                ) : null}
+
+                {cartWishes.length > 0 ? (
+                  <Text style={[typography.caption, styles.summaryWish]}>
+                    ✨ 心愿菜：{cartWishes.map((wish) => wish.dishName).join('、')}
+                  </Text>
+                ) : null}
+              </View>
+            </>
+          ) : null}
+        </ScrollView>
+      </Animated.View>
+
+      {blockedHint ? (
+        <Text style={[typography.caption, styles.blockedHint]}>{blockedHint}</Text>
+      ) : null}
+
+      {/* 底部按钮区：一步一颗主按钮，绝不让文字被截断 */}
+      {step === 1 ? (
+        <View style={styles.footer}>
+          <Button
+            label="下一步：开饭时间与忌口 →"
+            size="lg"
+            fullWidth
+            disabled={!canSubmit}
+            onPress={() => goStep(2)}
+          />
+          <Button
+            label="跳过细节，直接提交"
+            variant="ghost"
+            size="md"
+            fullWidth
+            loading={submitting}
+            disabled={!canSubmit || cannotOrderNow}
+            onPress={() => {
+              void handleSubmit();
+            }}
+          />
+        </View>
+      ) : null}
+
+      {step === 2 ? (
+        <View style={styles.footerRow}>
+          <Button
+            label="← 上一步"
+            variant="secondary"
+            size="md"
+            style={styles.footerButton}
+            onPress={() => goStep(1)}
+          />
+          <Button
+            label="下一步：留言确认 →"
+            size="md"
+            style={styles.footerButton}
+            onPress={() => goStep(3)}
+          />
+        </View>
+      ) : null}
+
+      {step === 3 ? (
+        <View style={styles.footerRow}>
+          <Button
+            label="← 上一步"
+            variant="secondary"
+            size="md"
+            style={styles.footerButton}
+            onPress={() => goStep(2)}
+          />
+          <Button
+            label={submitLabel}
+            size="md"
+            style={styles.footerButton}
+            loading={submitting}
+            disabled={!canSubmit || cannotOrderNow}
+            onPress={() => {
+              void handleSubmit();
+            }}
+          />
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
+  },
+  sheetTitle: {
+    flexShrink: 1,
+  },
+  sheetClose: {
+    color: colors.inkMuted,
+  },
+  dinerBadge: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: space.sm,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: colors.mossWash,
+    borderWidth: hairline,
+    borderColor: colors.moss,
+  },
+  dinerBadgeText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.moss,
+  },
+  stepBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: space.xxs,
+  },
+  stepBarItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 1,
+  },
+  stepPressable: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: touch.min - 8,
+  },
+  stepDot: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgSunken,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepDotActive: {
+    backgroundColor: colors.cinnabar,
+    borderColor: colors.cinnabar,
+  },
+  stepDotDone: {
+    backgroundColor: colors.ink,
+    borderColor: colors.ink,
+  },
+  stepDotText: {
+    fontFamily: fonts.num,
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.inkMuted,
+  },
+  stepDotTextOn: {
+    color: colors.onCinnabar,
+  },
+  stepLabel: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.inkMuted,
+  },
+  stepLabelActive: {
+    color: colors.ink,
+    fontWeight: '700',
+  },
+  stepArrow: {
+    fontFamily: fonts.num,
+    fontSize: 12,
+    color: colors.line,
+    marginHorizontal: 2,
+  },
+  stepBodyWrap: {
+    flexShrink: 1,
+  },
+  stepBody: {
+    flexShrink: 1,
+  },
+  stepBodyContent: {
+    gap: space.sm,
+    paddingVertical: space.xxs,
+  },
+  emptyCart: {
+    color: colors.inkMuted,
+    textAlign: 'center',
+    paddingVertical: space.md,
+  },
+  cartLine: {
+    gap: 6,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.sm,
+  },
+  cartLineTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
+  cartLineText: {
+    flex: 1,
+    gap: 1,
+  },
+  cartLineName: {
+    fontFamily: fonts.body,
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  cartLineHint: {
+    color: colors.inkMuted,
+  },
+  cartRemove: {
+    paddingHorizontal: space.sm,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgSunken,
+  },
+  cartRemoveText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.inkSoft,
+  },
+  remarkToggle: {
+    alignSelf: 'flex-start',
+    paddingVertical: 2,
+    paddingHorizontal: 2,
+  },
+  remarkToggleText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.cinnabar,
+  },
+  wishBlock: {
+    gap: 6,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.sm,
+  },
+  wishInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
+  wishInput: {
+    flex: 1,
+    fontFamily: fonts.body,
+    fontSize: 14,
+    color: colors.ink,
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    minHeight: 40,
+  },
+  wishRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    backgroundColor: colors.amberWash,
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
+  },
+  wishName: {
+    flex: 1,
+    fontFamily: fonts.body,
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  wishRemove: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.cinnabar,
+  },
+  stepCard: {
+    gap: 6,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    borderRadius: radius.md,
+    backgroundColor: colors.bgCard,
+    padding: space.sm,
+  },
+  blockTitle: {
+    fontFamily: fonts.brand,
+    fontSize: 15,
+    lineHeight: 21,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  blockHint: {
+    color: colors.inkMuted,
+  },
+  serveTimeHint: {
+    color: colors.cinnabar,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  chip: {
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    backgroundColor: colors.bgSunken,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    minHeight: 32,
+    justifyContent: 'center',
+  },
+  chipActive: {
+    backgroundColor: colors.cinnabar,
+    borderColor: colors.cinnabar,
+  },
+  chipText: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    color: colors.inkSoft,
+  },
+  chipTextActive: {
+    color: colors.onCinnabar,
+    fontWeight: '600',
+  },
+  noteInput: {
+    fontFamily: fonts.body,
+    fontSize: 14,
+    color: colors.ink,
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.md,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.sm,
+    minHeight: 60,
+    textAlignVertical: 'top',
+  },
+  summaryCard: {
+    gap: 6,
+    borderWidth: hairline,
+    borderColor: colors.cinnabar,
+    borderRadius: radius.md,
+    backgroundColor: colors.cinnabarWash,
+    padding: space.sm,
+  },
+  summaryLine: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  summaryDishes: {
+    gap: 4,
+  },
+  summaryDishRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  summaryDishName: {
+    flexShrink: 1,
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  summaryDishMeta: {
+    marginLeft: 'auto',
+    color: colors.inkSoft,
+  },
+  summaryWish: {
+    color: colors.amber,
+  },
+  blockedHint: {
+    color: colors.cinnabar,
+  },
+  footer: {
+    gap: space.xxs,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.sm,
+    flexShrink: 0,
+  },
+  footerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.sm,
+    flexShrink: 0,
+  },
+  footerButton: {
+    flex: 1,
+  },
+});
+
+export default OrderCheckoutSteps;

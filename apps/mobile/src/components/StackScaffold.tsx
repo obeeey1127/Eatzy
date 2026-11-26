@@ -9,6 +9,7 @@ import type { ReactNode } from 'react';
 import { useRouter } from 'expo-router';
 import {
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -34,6 +35,9 @@ export interface StackScaffoldProps {
   contentStyle?: StyleProp<ViewStyle>;
   /** 内容区是否带左右留白，默认 true */
   padded?: boolean;
+  /** 下拉刷新（通知中心 / 历史记录这类「随时会变」的列表） */
+  refreshing?: boolean;
+  onRefresh?: () => void;
 }
 
 export function StackScaffold({
@@ -47,6 +51,8 @@ export function StackScaffold({
   hideBack = false,
   contentStyle,
   padded = true,
+  refreshing,
+  onRefresh,
 }: StackScaffoldProps) {
   const router = useRouter();
 
@@ -86,6 +92,15 @@ export function StackScaffold({
           ]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          refreshControl={
+            onRefresh ? (
+              <RefreshControl
+                refreshing={refreshing === true}
+                onRefresh={onRefresh}
+                tintColor={colors.inkMuted}
+              />
+            ) : undefined
+          }
         >
           {children}
         </ScrollView>

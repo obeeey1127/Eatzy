@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, View } from 'react-native';
+import { AppState, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { HandoverBanner, OfflineBanner, ToastHost } from '../src/components';
@@ -16,10 +16,27 @@ export const unstable_settings = {
 export default function RootLayout() {
   const bootstrap = useAppStore((state) => state.bootstrap);
   const isOffline = useAppStore((state) => state.isOffline);
+  const refreshNotifications = useAppStore((state) => state.refreshNotifications);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  /**
+   * P2-1：通知未读数的刷新只在这里挂一次（根布局单例）。
+   *  - 冷启动拉一次，铃铛不用等用户点开才准；
+   *  - 从后台切回前台再拉一次——通知是「跨设备」资产，只靠 WS 会漏掉息屏期间的消息。
+   * 每个 Tab 各挂一份 AppState 监听的话，4 个 Tab + 前台事件会并发打出 5 个 N1。
+   */
+  useEffect(() => {
+    void refreshNotifications();
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next === 'active') {
+        void refreshNotifications();
+      }
+    });
+    return () => subscription.remove();
+  }, [refreshNotifications]);
 
   return (
     <SafeAreaProvider>
@@ -51,6 +68,8 @@ export default function RootLayout() {
           <Stack.Screen name="order/[orderId]" />
           <Stack.Screen name="order/result" options={{ animation: 'fade' }} />
           <Stack.Screen name="orders/history" />
+          {/* v2.0：站内通知中心（跨家庭，按接收人） */}
+          <Stack.Screen name="notifications/index" />
           {/* 大厨侧：菜库编辑（P31）、买菜清单（P21）、厨房模式（P22） */}
           <Stack.Screen name="dish/edit" />
           <Stack.Screen name="kitchen/shopping/[orderId]" />

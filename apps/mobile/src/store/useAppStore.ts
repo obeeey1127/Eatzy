@@ -16,6 +16,7 @@ import { Platform } from 'react-native';
 import { create } from 'zustand';
 import {
   AUTO_REVIEW_DAYS,
+  ERROR_MESSAGES,
   MEAL_TYPES,
   MEAL_TYPE_LABELS,
   WS_EVENTS,
@@ -23,7 +24,9 @@ import {
   WsDishChangedPayloadSchema,
   WsFamilyMemberChangedPayloadSchema,
   WsMealAttendanceUpdatedPayloadSchema,
+  WsNotificationCreatedPayloadSchema,
   WsOrderApprovedPayloadSchema,
+  WsOrderAttendanceWithdrawnPayloadSchema,
   WsOrderCancelledPayloadSchema,
   WsOrderCompletedPayloadSchema,
   WsOrderItemDecidedPayloadSchema,
@@ -32,6 +35,7 @@ import {
   WsOrderSubmittedPayloadSchema,
   WsOrderWishRepliedPayloadSchema,
   WsShoppingItemBoughtPayloadSchema,
+  isServeTimeWithinMealWindow,
 } from '@eatzy/shared';
 import type {
   AppleLoginRequest,
@@ -58,12 +62,15 @@ import type {
   MealSlotAttendance,
   MealType,
   MemberRole,
+  Notification,
+  NotificationType,
   OrderItem,
   OrderWish,
   OrderWishInput,
   RegisterRequest,
   ReviewRating,
   ReviewReaction,
+  SetMealAttendanceImpact,
   ShoppingListItem,
   ShoppingListResponse,
   TokenPair,
@@ -75,6 +82,16 @@ import type {
 
 import { ApiError, configureApiClient, isMockMode } from '../services/api-client';
 import { EXPO_PUBLIC_API_URL } from '../services/env';
+import {
+  buildServeTimePlan,
+  countDiningMembers,
+  DEFAULT_CHEF_SERVE_TIME,
+  describeAttendanceImpact,
+  myExpectedServeTime,
+  serveTimePlanChanged,
+  syncOrderWithPlan,
+  withdrawMemberFromOrder,
+} from '../services/meal-plan';
 import { createMockTransport } from '../services/mock-transport';
 import { RealtimeClient, type RealtimeStatus } from '../services/realtime';
 import * as remote from '../services/remote';
@@ -89,6 +106,7 @@ import {
   createMockFamily,
   createMockMemberProfile,
   createMockMembers,
+  createMockNotifications,
   createMockOrders,
   createMockShoppingList,
   createMockTokens,
@@ -116,6 +134,7 @@ const EMPTY_CART_DRAFT: Pick<
   | 'cartNote'
   | 'cartDinersCount'
   | 'cartExpectedServeTime'
+  | 'cartServeTimeTouched'
   | 'cartTasteTags'
   | 'cartWishes'
 > = {
@@ -123,6 +142,7 @@ const EMPTY_CART_DRAFT: Pick<
   cartNote: '',
   cartDinersCount: null,
   cartExpectedServeTime: null,
+  cartServeTimeTouched: false,
   cartTasteTags: [],
   cartWishes: [],
 };
@@ -139,6 +159,10 @@ function realMode(): boolean {
 }
 
 // ---------------------------------------------------------------- 实时通道单例
+
+/** 通知未读数重拉的节流窗口（多 Tab / 切前台去重用，P2-1） */
+const NOTIFICATIONS_REFRESH_THROTTLE_MS = 3000;
+let notificationsRefreshAt = 0;
 
 let realtimeClient: RealtimeClient | null = null;
 let realtimeRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -225,6 +249,15 @@ export interface AuthResult {
   id?: string;
 }
 
+/**
+ * v2.0「改不回家」的返回。
+ * 除了是否成功，必须把服务端算好的影响明细带回来：撤了几道菜、单是不是被自动取消、
+ * 锁单/开火下菜是不是保留了——这三件事用户最在意，本地估算一定会和真实事务打架。
+ */
+export interface AttendanceResult extends AuthResult {
+  impact?: SetMealAttendanceImpact;
+}
+
 /** submitOrder 的可选参数（v1.7） */
 export interface SubmitOrderOptions {
   /** 不自己弹成功 toast：调用方（如大厨加菜）会弹一句更具体的，避开双 Toast */
@@ -276,6 +309,7 @@ interface PersistedSession {
   cartMealType: MealType;
   cartNote: string;
   cartDinersCount: number | null;
+  /** v1.2 预计开饭时间（HH:mm）；重启后由「是否有值」反推是否被用户主动选过 */
   cartExpectedServeTime: string | null;
   cartTasteTags: string[];
   cartWishes: OrderWishInput[];
@@ -386,8 +420,15 @@ export interface AppState {
   cartNote: string;
   /** v1.2 用餐人数：切餐次时回填现有订单 / 家庭成员数，用户可调 1~12 */
   cartDinersCount: number | null;
-  /** v1.2 预计开饭时间（HH:mm），从快捷胶囊选 */
+  /** v2.0 我个人的期望开饭时间（HH:mm）。只是草稿，是否发送取决于 cartServeTimeTouched */
   cartExpectedServeTime: string | null;
+  /**
+   * v2.0 用户是否在向导里主动动过时间胶囊。
+   * 为什么需要这个标记：预填值来自「我自己的出勤行」，用户没碰过它就不应该被
+   * O2 重新写一遍（否则「大厨刚改完综合时间」会被一次无意的提交覆盖）；
+   * 只有碰过才传：选值传值、主动取消传 null、没碰就整个字段省略（服务端保留原值）。
+   */
+  cartServeTimeTouched: boolean;
   /** v1.2 快捷口味 / 忌口标签，多选 */
   cartTasteTags: string[];
   /** v1.2 本轮待提交的临时心愿菜草稿 */
@@ -395,7 +436,15 @@ export interface AppState {
 
   toast: ToastMessage | null;
   isOffline: boolean;
-  unreadNotifications: number;
+  /**
+   * v2.0 站内通知中心。
+   * 这三个字段是铃铛徽标的**唯一真相**（旧版的 `unreadNotifications` 只靠本地
+   * `+1` 猜，必然出现「列表 3 条、徽标 7」），已经整块删掉。
+   */
+  notifications: Notification[];
+  notificationsNextCursor: string | null;
+  notificationsUnread: number;
+  notificationsLoading: boolean;
   lastSubmittedOrderId: string | null;
 
   /** WebSocket 连接状态（Mock 模式下恒为 idle） */
@@ -553,12 +602,33 @@ export interface AppActions {
   loadOrdersByDateRange: (query: OrderDateRange) => Promise<void>;
   /** v1.8：拉某一天的餐次出勤（一天三顿一次拉回） */
   loadMealAttendance: (date: string) => Promise<void>;
-  /** v1.8：食客表态「这顿饭回家吃 / 不回」 */
+  /**
+   * v1.8 / v2.0：食客表态「这顿饭回家吃 / 不回」。
+   * v2.0 起返回 `impact`（撤了几道菜 / 是否自动取消 / 菜是否保留），
+   * 页面必须用服务端给的 impact 拼 Toast，不要用本地估算。
+   */
   setMealAttendance: (
     mealDate: string,
     mealType: MealType,
     status: AttendanceStatus,
+    expectedServeTime?: string | null,
+  ) => Promise<AttendanceResult>;
+  /** v2.0 O20：只改「我个人的期望开饭时间」，不动是否回家；null = 清除 */
+  setMyServeTime: (
+    mealDate: string,
+    mealType: MealType,
+    expectedServeTime: string | null,
   ) => Promise<AuthResult>;
+
+  // ---------------------------------------------------------------- 站内通知（v2.0）
+  /** N1：拉一页通知（reset = 重拉第一页，用于下拉刷新 / 进入页面） */
+  loadNotifications: (opts?: { reset?: boolean; unreadOnly?: boolean }) => Promise<void>;
+  /** 铃铛 / 页面聚焦时的轻量重拉（只取第一页 + 未读数） */
+  refreshNotifications: () => Promise<void>;
+  /** N2：乐观标已读，失败回滚 */
+  markNotificationRead: (id: string) => Promise<void>;
+  /** N3：全部已读，失败回滚 */
+  markAllNotificationsRead: () => Promise<void>;
   loadOrderDetail: (orderId: string) => Promise<void>;
   loadShoppingList: (orderId: string) => Promise<void>;
   connectRealtime: () => void;
@@ -616,6 +686,8 @@ function emptySeed(): Pick<
   | 'reviewsByDish'
   | 'chefHandoversByFamily'
   | 'attendanceByFamily'
+  | 'notifications'
+  | 'notificationsUnread'
 > {
   return {
     dishDetails: [],
@@ -627,6 +699,8 @@ function emptySeed(): Pick<
     reviewsByDish: {},
     chefHandoversByFamily: {},
     attendanceByFamily: {},
+    notifications: [],
+    notificationsUnread: 0,
   };
 }
 
@@ -642,6 +716,8 @@ function demoSeed(): Pick<
   | 'reviewsByDish'
   | 'chefHandoversByFamily'
   | 'attendanceByFamily'
+  | 'notifications'
+  | 'notificationsUnread'
 > {
   const details = createMockDishDetails();
   const dishes = createMockDishes();
@@ -658,6 +734,9 @@ function demoSeed(): Pick<
 
   const approvedOrder = orders.find((order) => order.status === 'APPROVED');
   const shoppingList = createMockShoppingList();
+  // v2.0：通知中心一进演示就有东西可看（未读 / 已读 / 跳家庭三种形态齐备）。
+  // 只生成一次：未读数必须与同一份列表对得上，不能两次 createMock… 再碰运气
+  const notifications = createMockNotifications();
 
   return {
     dishDetails: details,
@@ -687,6 +766,9 @@ function demoSeed(): Pick<
         date: todayCalendarDate(),
       }),
     },
+    // v2.0：通知中心一进演示就有东西可看（未读 / 已读 / 跨家庭三种形态齐备）
+    notifications,
+    notificationsUnread: notifications.filter((item) => item.readAt === null).length,
   };
 }
 
@@ -755,6 +837,51 @@ export function attendanceKey(mealDate: string, mealType: MealType): string {
   return `${mealDate}#${mealType}`;
 }
 
+/**
+ * 本人在这餐的期望开饭时间（来自 `meal_attendances` 投影，而不是订单聚合值）。
+ *
+ * v2.0 P1-1：向导第 2 步的预填只能用这个。
+ * 订单上的 `expectedServeTime` 是「大厨综合大家期望算出的建议」，把它当我自己的期望
+ * 回填 → 提交时会把别人的时间写到我头上，还会覆盖我原来在面板上定的时间。
+ */
+function myServeTimeForSlot(
+  state: AppState,
+  mealDate: string,
+  mealType: MealType,
+  userId: string | null = state.user?.id ?? null,
+): string | null {
+  const familyId = state.activeFamilyId;
+  if (!familyId) {
+    return null;
+  }
+  const slot = state.attendanceByFamily[familyId]?.[attendanceKey(mealDate, mealType)] ?? null;
+  return myExpectedServeTime(slot?.members ?? [], userId);
+}
+
+/**
+ * 出勤表刷新后，把「还没被用户动过」的时间草稿对齐到我自己的期望时间。
+ *
+ * P1-1 的配套：预填值必须跟着真相走，但**绝不能覆盖用户的选择**——
+ * 所以只要 `cartServeTimeTouched` 为真就直接跳过。
+ */
+function draftServeTimePatch(
+  state: AppState,
+  slots: Record<string, MealSlotAttendance>,
+): Pick<AppState, 'cartExpectedServeTime'> | Record<string, never> {
+  if (state.cartServeTimeTouched) {
+    return {};
+  }
+  const slot = slots[attendanceKey(state.cartMealDate, state.cartMealType)] ?? null;
+  if (!slot) {
+    return {};
+  }
+  const mine = myExpectedServeTime(slot.members, state.user?.id ?? null);
+  if (mine === state.cartExpectedServeTime) {
+    return {};
+  }
+  return { cartExpectedServeTime: mine };
+}
+
 /** 还在接受出勤变化 / 加菜的订单状态（已完结的单不该被出勤人数改动） */
 const ATTENDANCE_SYNCED_STATUSES: MealOrder['status'][] = ['OPEN', 'LOCKED', 'APPROVED'];
 
@@ -793,34 +920,68 @@ function buildMockAttendanceDay({
         avatarUrl: member.avatarUrl ?? null,
         role: member.role,
         status,
+        // v2.0：大厨默认带一个期望时间（否则演示里「综合建议时间」永远是空的）；
+        // 不回家的人恒为 null，与契约一致
+        expectedServeTime:
+          status === 'NOT_DINING'
+            ? null
+            : prevEntry?.expectedServeTime ??
+              (member.role === CHEF_ROLE ? DEFAULT_CHEF_SERVE_TIME[mealType] : null),
         updatedAt: prevEntry?.updatedAt ?? null,
       };
     });
+    const plan = buildServeTimePlan(mealType, entries);
     day[key] = {
       mealDate: date,
       mealType,
-      diningCount: Math.max(1, entries.filter((entry) => entry.status === 'DINING').length),
+      diningCount: countDiningMembers(entries),
       myStatus: entries.find((entry) => entry.userId === userId)?.status ?? 'UNCONFIRMED',
+      suggestedServeTime: plan.suggestedServeTime,
+      serveTimePlan: plan,
       members: entries,
     };
   }
   return day;
 }
 
-/** 把一条出勤 slot 写进状态树，并同步同餐次活跃订单的 dinersCount */
+/**
+ * 把一条出勤 slot 写进状态树，并同步同餐次活跃订单的人数与聚合开饭时间。
+ * v2.0：订单上的 `expectedServeTime` 只是 slot 里 `serveTimePlan` 的物化投影，
+ * `APPROVED` 冻结时间（锅已下），只同步人数。
+ */
 function withAttendanceSlot(
   state: AppState,
   familyId: string,
   slot: MealSlotAttendance,
 ): Pick<AppState, 'attendanceByFamily' | 'ordersByFamily'> {
   const key = attendanceKey(slot.mealDate, slot.mealType);
-  const orders = (state.ordersByFamily[familyId] ?? []).map((order) =>
-    order.mealDate === slot.mealDate &&
-    order.mealType === slot.mealType &&
-    ATTENDANCE_SYNCED_STATUSES.includes(order.status)
-      ? { ...order, dinersCount: slot.diningCount }
-      : order,
-  );
+  const plan = slot.serveTimePlan ?? null;
+  const orders = (state.ordersByFamily[familyId] ?? []).map((order) => {
+    if (
+      order.mealDate !== slot.mealDate ||
+      order.mealType !== slot.mealType ||
+      !ATTENDANCE_SYNCED_STATUSES.includes(order.status)
+    ) {
+      return order;
+    }
+    const next: MealOrder = { ...order, dinersCount: slot.diningCount };
+    if (plan && order.status !== 'APPROVED') {
+      next.expectedServeTime = plan.suggestedServeTime;
+      next.serveTimePlan = plan;
+    }
+    /**
+     * P2-19：本地同步了元数据就顺手刷新 `updatedAt`。
+     * 否则卡片上的时间戳还停在旧值，紧接着的写操作会带着「看起来没变」的版本
+     * 去撞服务端版本号（表现为莫名其妙的一次 E4004 让用户重试）。
+     */
+    if (
+      next.dinersCount !== order.dinersCount ||
+      next.expectedServeTime !== order.expectedServeTime
+    ) {
+      next.updatedAt = nowIso();
+    }
+    return next;
+  });
   return {
     attendanceByFamily: {
       ...state.attendanceByFamily,
@@ -828,6 +989,71 @@ function withAttendanceSlot(
     },
     ordersByFamily: { ...state.ordersByFamily, [familyId]: orders },
   };
+}
+
+// ------------------------------------------------------------------ 站内通知（v2.0）
+
+/** 未读数永远从列表算，避免「列表 3 条、徽标 7」这种两套真相 */
+export function countUnreadNotifications(list: readonly Notification[]): number {
+  return list.filter((item) => item.readAt === null).length;
+}
+
+/** 倒序：新的在前（与服务端 N1 的 `created_at DESC, id DESC` 同序） */
+export function sortNotifications(list: readonly Notification[]): Notification[] {
+  return [...list].sort((a, b) => {
+    if (a.createdAt === b.createdAt) {
+      return a.id < b.id ? 1 : -1;
+    }
+    return a.createdAt < b.createdAt ? 1 : -1;
+  });
+}
+
+interface MockNotificationInput {
+  familyId: string;
+  familyName: string | null;
+  type: NotificationType;
+  title: string;
+  body: string;
+  orderId?: string | null;
+  mealDate?: string | null;
+  mealType?: MealType | null;
+}
+
+/**
+ * 造一条 Mock 通知。
+ * 真机模式下通知全部由服务端落库，客户端只负责收到 WS 就 prepend；
+ * 单机模式没有服务端，所以这里就是「本地写库」那一步。
+ */
+function makeMockNotification(input: MockNotificationInput, stamp: string): Notification {
+  return {
+    id: makeId(),
+    familyId: input.familyId,
+    familyName: input.familyName,
+    type: input.type,
+    title: input.title,
+    body: input.body,
+    orderId: input.orderId ?? null,
+    mealDate: input.mealDate ?? null,
+    mealType: input.mealType ?? null,
+    payload: {},
+    readAt: null,
+    createdAt: stamp,
+  };
+}
+
+/**
+ * 写一条本地通知并同步未读数（Mock 的「事务 + 广播」合成一步）。
+ * 注意：这里不做「不推给自己」过滤，调用方自己判断（例如食客点单才通知大厨）。
+ */
+function withMockNotification(
+  state: AppState,
+  notification: Notification,
+): Pick<AppState, 'notifications' | 'notificationsUnread'> {
+  const notifications = sortNotifications([
+    notification,
+    ...state.notifications.filter((item) => item.id !== notification.id),
+  ]);
+  return { notifications, notificationsUnread: countUnreadNotifications(notifications) };
 }
 
 /**
@@ -861,6 +1087,28 @@ function demoOrderSlot(): {
   }
   const fallback = defaultMealSlot();
   return { cartMealDate: fallback.mealDate, cartMealType: fallback.mealType, order: null };
+}
+
+/**
+ * 某餐次「还在进行」的那张订单。
+ * 餐次槽位唯一（`uq_order_slot_active`），所以最多只有一张；
+ * 出勤 / 开饭时间的写入都要先把这张单找出来再改。
+ */
+function activeOrderInSlot(
+  orders: readonly MealOrder[],
+  mealDate: string,
+  mealType: MealType,
+): MealOrder | null {
+  return (
+    orders.find(
+      (order) =>
+        order.mealDate === mealDate &&
+        order.mealType === mealType &&
+        (order.status === 'OPEN' ||
+          order.status === 'LOCKED' ||
+          order.status === 'APPROVED'),
+    ) ?? null
+  );
 }
 
 /**
@@ -1220,12 +1468,16 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   cartNote: '',
   cartDinersCount: null,
   cartExpectedServeTime: null,
+  cartServeTimeTouched: false,
   cartTasteTags: [],
   cartWishes: [],
 
   toast: null,
   isOffline: false,
-  unreadNotifications: 0,
+  notifications: [],
+  notificationsNextCursor: null,
+  notificationsUnread: 0,
+  notificationsLoading: false,
   lastSubmittedOrderId: null,
   realtimeStatus: 'idle',
   workspaceLoading: false,
@@ -1254,6 +1506,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           isAuthenticated: false,
           families: [],
           activeFamilyId: null,
+          notifications: [],
+          notificationsNextCursor: null,
+          notificationsUnread: 0,
         });
         void persistSession(get());
         get().showToast('登录态过期了，请重新登录', 'warn');
@@ -1282,6 +1537,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         cartNote: persisted.cartNote ?? '',
         cartDinersCount: persisted.cartDinersCount,
         cartExpectedServeTime: persisted.cartExpectedServeTime,
+        // 持久化草稿里如果已经带了时间，说明用户上次主动选过 → 视为「已触碰」，
+        // 重启后提交仍按他的选择发送（而不是被当成预填值省略）
+        cartServeTimeTouched: persisted.cartExpectedServeTime !== null,
         cartTasteTags: persisted.cartTasteTags,
         cartWishes: persisted.cartWishes,
       });
@@ -1327,6 +1585,10 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 
     // 只有真实模式且已登录才会真的连（Mock 模式下 connect() 直接返回）
     get().connectRealtime();
+    // v2.0：进 App 就拉一页通知，铃铛未读数不能等到用户点开才准
+    if (realMode() && get().isAuthenticated) {
+      void get().loadNotifications({ reset: true });
+    }
     await persistSession(get());
   },
 
@@ -1537,7 +1799,16 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       cartMealDate,
       cartMealType,
       cartDinersCount: demoOrder?.dinersCount ?? (activeMembers.length || null),
-      cartExpectedServeTime: demoOrder?.expectedServeTime ?? null,
+      // 用演示大厨自己的期望时间预填（不是订单聚合值）。
+      // 这里直接按 MOCK_FAMILY_ID 取出勤行：首次进演示时 activeFamilyId 还没写进 state，
+      // 走 myServeTimeForSlot 会拿到 null，向导就会误显示「还没定过时间」。
+      cartExpectedServeTime: myExpectedServeTime(
+        get().attendanceByFamily[MOCK_FAMILY_ID]?.[
+          attendanceKey(cartMealDate, cartMealType)
+        ]?.members ?? [],
+        user.id,
+      ),
+      cartServeTimeTouched: false,
       cartTasteTags: demoOrder?.tasteTags ?? [],
     });
     await persistSession(get());
@@ -1584,7 +1855,11 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       cartExpectedServeTime: null,
       cartTasteTags: [],
       cartWishes: [],
-      unreadNotifications: 0,
+      // 退出登录后通知也清空：下一个人登录不能看到上一个人的消息
+      notifications: [],
+      notificationsNextCursor: null,
+      notificationsUnread: 0,
+      notificationsLoading: false,
       lastSubmittedOrderId: null,
     });
     await persistSession(get());
@@ -2393,10 +2668,12 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         selectSlotAttendance(state, mealDate, mealType)?.diningCount ??
         order?.dinersCount ??
         (selectActiveMembers(state).length || null),
-      // 开饭时间一律按新餐次的订单回填：新餐次没有预设就置空。
+      // 开饭时间只按「我自己在这一餐的期望」回填：新餐次没定过就是空。
       // 不把旧餐次手动选的时间（早餐 08:00）带到晚饭里，胶囊本就按餐次分时段，
       // 串过去会出现「选中的值不在选项里」的尴尬。
-      cartExpectedServeTime: order?.expectedServeTime ?? null,
+      cartExpectedServeTime: myServeTimeForSlot(state, mealDate, mealType),
+      // 预填不等于用户意图：没碰过就不在提交时发送（P1-1）
+      cartServeTimeTouched: false,
       cartTasteTags: order?.tasteTags ?? [],
     });
     // 切过去的那一餐如果已经有人点过购物车里的菜，先剔掉，别等提交才碰 E4009
@@ -2564,7 +2841,11 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   setCartExpectedServeTime(time) {
     const current = get().cartExpectedServeTime;
     // 再点一次同一个胶囊 = 取消选中（用户想「不指定时间」时不该被卡住）
-    set({ cartExpectedServeTime: time === current ? null : time });
+    set({
+      cartExpectedServeTime: time === current ? null : time,
+      // 只要动过就记为「用户意图」：选值传值、取消传 null（P1-1）
+      cartServeTimeTouched: true,
+    });
   },
 
   toggleCartTasteTag(tag) {
@@ -2665,12 +2946,90 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     const slotKey = attendanceKey(state.cartMealDate, state.cartMealType);
     const slotAttendance = state.attendanceByFamily[familyId]?.[slotKey] ?? null;
     const dinersCount = slotAttendance?.diningCount ?? state.cartDinersCount;
-    const expectedServeTime = state.cartExpectedServeTime;
+    /**
+     * v2.0 P1-1：三态语义（与 O2 契约一致）。
+     *  - `undefined`：用户没碰过时间胶囊 → **整个字段省略**，服务端保留我原有的时间；
+     *  - `null`：用户在向导里主动取消 → 清空我的期望；
+     *  - 字符串：用户主动选的期望。
+     * 只有「预填值」而没有「触碰」时不能当作用户意图发送，否则会把别人的
+     * 综合建议时间写成我的期望，反过来覆盖我自己在面板上定的时间。
+     */
+    const expectedServeTime: string | null | undefined = state.cartServeTimeTouched
+      ? state.cartExpectedServeTime
+      : undefined;
     const tasteTags = state.cartTasteTags;
     const wishes = state.cartWishes;
     const submittedCount = state.cart.reduce((total, line) => total + line.quantity, 0);
     // 大厨加菜等场景自己会弹一句更具体的 toast，这里保持安静，避开双 Toast
     const silent = options?.silent === true;
+
+    /**
+     * v2.0 Mock O2：`cartExpectedServeTime` 是「**我个人的**期望时间」。
+     * 与后端同一套顺序：先 upsert 我的出勤行（保留 status）→ 再算聚合值写回订单。
+     * 不这么做的话，单机里「建议开饭时间」永远是订单上的旧值，和多人明细对不上。
+     */
+    const baseAttendance =
+      slotAttendance ??
+      buildMockAttendanceDay({
+        members:
+          (state.membersByFamily[familyId] ?? []).length > 0
+            ? state.membersByFamily[familyId] ?? []
+            : createMockMembers(),
+        userId: user.id,
+        date: state.cartMealDate,
+      })[slotKey] ??
+      null;
+    const mockAttendance = (() => {
+      if (realMode()) {
+        return slotAttendance;
+      }
+      if (!baseAttendance) {
+        return null;
+      }
+      // undefined = 不碰我的出勤行（服务端同样只在显式传值时才 upsert）
+      const members =
+        expectedServeTime === undefined
+          ? baseAttendance.members
+          : baseAttendance.members.map((entry) =>
+              entry.userId === user.id
+                ? { ...entry, expectedServeTime, updatedAt: nowIso() }
+                : entry,
+            );
+      const plan = buildServeTimePlan(state.cartMealType, members);
+      return {
+        ...baseAttendance,
+        members,
+        diningCount: countDiningMembers(members),
+        suggestedServeTime: plan.suggestedServeTime,
+        serveTimePlan: plan,
+      };
+    })();
+    const mockPlan = mockAttendance?.serveTimePlan ?? null;
+    const aggregatedServeTime =
+      mockPlan?.suggestedServeTime ??
+      (typeof expectedServeTime === 'string' ? expectedServeTime : null);
+
+    // 食客点单 → 大厨收到一条站内通知（不推给自己：大厨加菜不产生通知）
+    const chefNotice =
+      selectMyRole(state) === DINER_ROLE
+        ? makeMockNotification(
+            {
+              familyId,
+              familyName: selectActiveFamily(state)?.name ?? null,
+              type: 'ORDER_SUBMITTED',
+              title: `${user.nickname} 点了这一餐`,
+              body:
+                submittedCount > 0
+                  ? `${mealSlotLabel(state.cartMealDate, state.cartMealType)}新增 ${submittedCount} 道菜${
+                      wishes.length > 0 ? `、${wishes.length} 道心愿菜` : ''
+                    }，去厨房看看`
+                  : `${mealSlotLabel(state.cartMealDate, state.cartMealType)}留了 ${wishes.length} 道心愿菜，等你回一句`,
+              mealDate: state.cartMealDate,
+              mealType: state.cartMealType,
+            },
+            nowIso(),
+          )
+        : null;
 
     if (realMode()) {
       try {
@@ -2679,7 +3038,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           mealType: state.cartMealType,
           note: state.cartNote.trim().length > 0 ? state.cartNote.trim() : null,
           dinersCount,
-          expectedServeTime,
+          // 没碰过就不带这个字段（undefined 会被 JSON.stringify 丢掉）
+          ...(expectedServeTime === undefined ? {} : { expectedServeTime }),
           tasteTags,
           items: state.cart.map((line) => ({
             dishId: line.dishId,
@@ -2735,14 +3095,15 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     );
 
     if (existing && existing.status !== 'OPEN' && existing.status !== 'LOCKED') {
-      return { ok: false, message: '这餐已经开火了，下一餐再点吧' };
+      // v2.0 A3：已开火单独一句（E4014），不能和锁单特别混为一谈
+      return { ok: false, message: ERROR_MESSAGES.E4014 };
     }
 
     const stamp = nowIso();
 
     if (existing) {
       if (existing.status === 'LOCKED') {
-        return { ok: false, message: '这餐大厨已经锁单在备菜了，下一餐再点吧' };
+        return { ok: false, message: ERROR_MESSAGES.E4003 };
       }
       // v1.4 一菜一餐只能选一次：与后端 O2 严格对齐，撞菜直接回 E4009 文案，
       // 不再把两个人点的同一道菜默默合并成 quantity: 2。
@@ -2767,9 +3128,10 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         ...existing,
         items: nextItems,
         note: cartNote.trim().length > 0 ? cartNote.trim() : existing.note,
-        // 用餐元数据整单一份：这次没填就沿用原值，填了就覆盖
-        dinersCount: dinersCount ?? existing.dinersCount ?? null,
-        expectedServeTime: expectedServeTime ?? existing.expectedServeTime ?? null,
+        // 人数 / 时间都是聚合量：以本次重算后的出勤表为准（与 server orders.service.ts 一致，可清空为 null）
+        dinersCount: mockAttendance?.diningCount ?? dinersCount ?? existing.dinersCount ?? null,
+        expectedServeTime: aggregatedServeTime,
+        serveTimePlan: mockPlan ?? existing.serveTimePlan,
         // 口味标签取并集去重：家人补充的忌口不能被后来者覆盖
         tasteTags: Array.from(new Set([...(existing.tasteTags ?? []), ...tasteTags])),
         wishRequests: [...(existing.wishRequests ?? []), ...newWishes],
@@ -2788,10 +3150,18 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         },
         ...EMPTY_CART_DRAFT,
         lastSubmittedOrderId: updated.id,
-        unreadNotifications:
-          current.unreadNotifications +
-          nextItems.filter((item) => item.status === 'PENDING').length +
-          newWishes.length,
+        ...(mockAttendance
+          ? {
+              attendanceByFamily: {
+                ...current.attendanceByFamily,
+                [familyId]: {
+                  ...(current.attendanceByFamily[familyId] ?? {}),
+                  [slotKey]: mockAttendance,
+                },
+              },
+            }
+          : {}),
+        ...(chefNotice ? withMockNotification(current, chefNotice) : {}),
       }));
       void persistSession(get());
       if (!silent) {
@@ -2812,8 +3182,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       mealType: cartMealType,
       status: 'OPEN',
       note: cartNote.trim().length > 0 ? cartNote.trim() : null,
-      dinersCount,
-      expectedServeTime,
+      dinersCount: mockAttendance?.diningCount ?? dinersCount,
+      expectedServeTime: aggregatedServeTime,
+      serveTimePlan: mockPlan,
       tasteTags,
       wishRequests: createdWishes,
       chefUserId: selectCurrentChef(state)?.userId ?? null,
@@ -2837,8 +3208,18 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       },
       ...EMPTY_CART_DRAFT,
       lastSubmittedOrderId: orderId,
-      unreadNotifications:
-        current.unreadNotifications + items.length + createdWishes.length,
+      ...(mockAttendance
+        ? {
+            attendanceByFamily: {
+              ...current.attendanceByFamily,
+              [familyId]: {
+                ...(current.attendanceByFamily[familyId] ?? {}),
+                [slotKey]: mockAttendance,
+              },
+            },
+          }
+        : {}),
+      ...(chefNotice ? withMockNotification(current, chefNotice) : {}),
     }));
     void persistSession(get());
     if (!silent) {
@@ -3187,7 +3568,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           candidate.id === orderId ? updated : candidate,
         ),
       },
-      unreadNotifications: Math.max(0, current.unreadNotifications - 1),
     }));
 
     const tone: ToastTone =
@@ -3441,7 +3821,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         ...current.shoppingListByOrder,
         [orderId]: shoppingList,
       },
-      unreadNotifications: 0,
     }));
     void persistSession(get());
     get().showToast('🔥 已一键接单并生成买菜清单', 'success');
@@ -3498,8 +3877,24 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           candidate.id === orderId ? updated : candidate,
         ),
       },
-      // Mock 下没有对方端，直接把「开饭提醒」写进本地未读，切到食客身份就能看到
-      unreadNotifications: current.unreadNotifications + 1,
+      // Mock 下没有对方端：把「开饭提醒」写成一条真通知（切到食客身份就能看到），
+      // 不再用「未读数 +1」这种无法与列表对应的假计数
+      ...withMockNotification(
+        current,
+        makeMockNotification(
+          {
+            familyId,
+            familyName: selectActiveFamily(current)?.name ?? null,
+            type: 'ORDER_COMPLETED',
+            title: '开饭啦',
+            body: `${mealSlotLabel(updated.mealDate, updated.mealType)}已做好，快来吃饭并给菜品打分吧`,
+            orderId,
+            mealDate: updated.mealDate,
+            mealType: updated.mealType,
+          },
+          stamp,
+        ),
+      ),
     }));
     void persistSession(get());
     const mealLabel = mealSlotLabel(updated.mealDate, updated.mealType);
@@ -4212,6 +4607,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
             ...state.attendanceByFamily,
             [familyId]: { ...current, ...merged },
           },
+          ...draftServeTimePatch(state, { ...current, ...merged }),
         };
       });
       return;
@@ -4226,6 +4622,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         }
         return {
           attendanceByFamily: { ...state.attendanceByFamily, [familyId]: merged },
+          ...draftServeTimePatch(state, merged),
         };
       });
     } catch {
@@ -4233,7 +4630,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     }
   },
 
-  async setMealAttendance(mealDate, mealType, status) {
+async setMealAttendance(mealDate, mealType, status, expectedServeTime) {
     const state = get();
     const familyId = state.activeFamilyId;
     const user = state.user;
@@ -4246,6 +4643,14 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       return { ok: true, message: '大厨默认在家吃饭，这一餐的状态没有改变' };
     }
     const label = mealSlotLabel(mealDate, mealType);
+    // v2.0：显式传了时间就必须落在该餐次合理窗口内（E4012）；前端先拦一次，
+    // 免得用户手动输入了怪时间才被服务端打回
+    if (
+      typeof expectedServeTime === 'string' &&
+      !isServeTimeWithinMealWindow(mealType, expectedServeTime)
+    ) {
+      return { ok: false, message: ERROR_MESSAGES.E4012 };
+    }
 
     if (realMode()) {
       try {
@@ -4253,16 +4658,37 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           mealDate,
           mealType,
           status,
+          ...(expectedServeTime === undefined ? {} : { expectedServeTime }),
         });
         set((current) => withAttendanceSlot(current, familyId, result.slot));
+        // 服务端在同一事务里可能已经删了菜 / 自动取消了单，必须整单重拉一次校正本地
+        if (result.impact?.orderId) {
+          void get().loadOrderDetail(result.impact.orderId);
+        }
+        if (status === 'DINING') {
+          return {
+            ok: true,
+            message: `已确认${label}回家吃饭`,
+            ...(result.impact ? { impact: result.impact } : {}),
+          };
+        }
         return {
           ok: true,
-          message:
-            status === 'DINING' ? `已确认${label}回家吃饭` : `已标记${label}不回家吃饭`,
+          // 有 impact 就用服务端的真实结果说话，绝不用本地估算糊弄
+          message: result.impact
+            ? describeAttendanceImpact(result.impact)
+            : `已标记${label}不回家吃饭`,
+          ...(result.impact ? { impact: result.impact } : {}),
         };
       } catch (error) {
         return { ok: false, message: errorMessage(error, '出勤没更新成功，稍后再试') };
       }
+    }
+
+    const orders = state.ordersByFamily[familyId] ?? [];
+    // v2.0 E4013：餐次已收尾（已完成 / 已过截止时刻）就不能再改「回不回家」
+    if (isMealSlotEnded(mealDate, mealType, orders).ended) {
+      return { ok: false, message: ERROR_MESSAGES.E4013 };
     }
 
     const key = attendanceKey(mealDate, mealType);
@@ -4278,21 +4704,388 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         date: mealDate,
       })[key];
     const members: MealAttendanceEntry[] = (base?.members ?? []).map((entry) =>
-      entry.userId === user.id ? { ...entry, status, updatedAt: stamp } : entry,
+      entry.userId === user.id
+        ? {
+            ...entry,
+            status,
+            /**
+             * NOT_DINING 恒为 null。
+             * DINING 三态（P2-7，与服务端 upsert 语义一致）：
+             *  - 不传（undefined）→ 保留我原有的期望时间；
+             *  - 传 null → 清空；
+             *  - 传值 → 覆盖。
+             * 以前一律 `?? null`，导致「从没定过时间的人重新确认回家」把别人的时间清掉。
+             */
+            expectedServeTime:
+              status !== 'DINING'
+                ? null
+                : expectedServeTime === undefined
+                  ? entry.expectedServeTime ?? null
+                  : expectedServeTime,
+            updatedAt: stamp,
+          }
+        : entry,
     );
+    const plan = buildServeTimePlan(mealType, members);
+    const diningCount = countDiningMembers(members);
     const slot: MealSlotAttendance = {
       mealDate,
       mealType,
-      diningCount: Math.max(1, members.filter((entry) => entry.status === 'DINING').length),
+      diningCount,
       myStatus: status,
+      suggestedServeTime: plan.suggestedServeTime,
+      serveTimePlan: plan,
       members,
     };
-    set((current) => withAttendanceSlot(current, familyId, slot));
+    const order = activeOrderInSlot(orders, mealDate, mealType);
+
+    if (!order) {
+      set((current) => withAttendanceSlot(current, familyId, slot));
+      void persistSession(get());
+      return {
+        ok: true,
+        message:
+          status === 'DINING' ? `已确认${label}回家吃饭` : `已标记${label}不回家吃饭`,
+      };
+    }
+
+    if (status === 'DINING') {
+      // 改回家吃：菜本来就被撤掉了，只能把人数 / 时间同步进单里（不再自动补菜）
+      const synced = syncOrderWithPlan(order, plan, diningCount, stamp);
+      set((current) => {
+        const staged: AppState = {
+          ...current,
+          ordersByFamily: {
+            ...current.ordersByFamily,
+            [familyId]: (current.ordersByFamily[familyId] ?? []).map((candidate) =>
+              candidate.id === synced.id ? synced : candidate,
+            ),
+          },
+        };
+        return withAttendanceSlot(staged, familyId, slot);
+      });
+      void persistSession(get());
+      return { ok: true, message: `已确认${label}回家吃饭` };
+    }
+
+    // 改不回家：与后端逐条一致的决策矩阵（OPEN 退菜 / LOCKED 保留 / APPROVED 冻结）
+    const outcome = withdrawMemberFromOrder({
+      order,
+      userId: user.id,
+      plan,
+      diningCount,
+      stamp,
+    });
+    const withdrawalNotice =
+      outcome.impact.withdrawnItemCount + outcome.impact.withdrawnWishCount > 0 ||
+      outcome.impact.orderCancelled ||
+      // P2-8：LOCKED / APPROVED 下不撤菜，但大厨更需要知道「有人不回来吃了」，
+      // 否则他会按原人数备菜（这也是后端 §7.2 明确要落的一条通知）
+      outcome.impact.dishesKept
+        ? makeMockNotification(
+            {
+              familyId,
+              familyName: selectActiveFamily(state)?.name ?? null,
+              type: 'ORDER_ATTENDANCE_WITHDRAWN',
+              title: `${user.nickname} 这顿不回家吃了`,
+              body: describeAttendanceImpact(outcome.impact),
+              orderId: outcome.impact.orderId,
+              mealDate,
+              mealType,
+            },
+            stamp,
+          )
+        : null;
+    set((current) => {
+      const nextOrders = (current.ordersByFamily[familyId] ?? []).map((candidate) =>
+        candidate.id === outcome.order.id ? outcome.order : candidate,
+      );
+      const staged: AppState = {
+        ...current,
+        ordersByFamily: { ...current.ordersByFamily, [familyId]: nextOrders },
+      };
+      return {
+        ...withAttendanceSlot(staged, familyId, slot),
+        ...(withdrawalNotice ? withMockNotification(current, withdrawalNotice) : {}),
+      };
+    });
     void persistSession(get());
     return {
       ok: true,
-      message: status === 'DINING' ? `已确认${label}回家吃饭` : `已标记${label}不回家吃饭`,
+      message: describeAttendanceImpact(outcome.impact),
+      impact: outcome.impact,
     };
+  },
+
+  async setMyServeTime(mealDate, mealType, expectedServeTime) {
+    const state = get();
+    const familyId = state.activeFamilyId;
+    const user = state.user;
+    if (!familyId || !user) {
+      return { ok: false, message: '请先进入一个家庭' };
+    }
+    if (
+      expectedServeTime !== null &&
+      !isServeTimeWithinMealWindow(mealType, expectedServeTime)
+    ) {
+      return { ok: false, message: ERROR_MESSAGES.E4012 };
+    }
+    const label = mealSlotLabel(mealDate, mealType);
+
+    if (realMode()) {
+      try {
+        const result = await remote.setServeTimeRemote(familyId, {
+          mealDate,
+          mealType,
+          expectedServeTime,
+        });
+        set((current) => withAttendanceSlot(current, familyId, result.slot));
+        if (result.orderId) {
+          void get().loadOrderDetail(result.orderId);
+        }
+        return {
+          ok: true,
+          message:
+            expectedServeTime === null
+              ? `已清除你对${label}的期望时间`
+              : result.suggestedServeTime && result.suggestedServeTime !== expectedServeTime
+                ? `已记下你希望 ${expectedServeTime} 开饭；综合大家的期望建议 ${result.suggestedServeTime}`
+                : `已记下你希望 ${expectedServeTime} 开饭`,
+        };
+      } catch (error) {
+        return { ok: false, message: errorMessage(error, '开饭时间没改成功，稍后再试') };
+      }
+    }
+
+    const orders = state.ordersByFamily[familyId] ?? [];
+    if (isMealSlotEnded(mealDate, mealType, orders).ended) {
+      return { ok: false, message: ERROR_MESSAGES.E4013 };
+    }
+    const order = activeOrderInSlot(orders, mealDate, mealType);
+    // 已开火冻结时间（E4015）：锅都下了，改期望只会让牌面和锅里不一致
+    if (order?.status === 'APPROVED') {
+      return { ok: false, message: ERROR_MESSAGES.E4015 };
+    }
+    const key = attendanceKey(mealDate, mealType);
+    const previous = state.attendanceByFamily[familyId]?.[key] ?? null;
+    const base =
+      previous ??
+      buildMockAttendanceDay({
+        members: (state.membersByFamily[familyId] ?? []).length
+          ? state.membersByFamily[familyId] ?? []
+          : createMockMembers(),
+        userId: user.id,
+        date: mealDate,
+      })[key];
+    const mine = base?.members.find((entry) => entry.userId === user.id) ?? null;
+    if (!mine || mine.status !== 'DINING') {
+      return { ok: false, message: '先确认这餐回家吃饭，再定几点开饭' };
+    }
+    const stamp = nowIso();
+    const members: MealAttendanceEntry[] = (base?.members ?? []).map((entry) =>
+      entry.userId === user.id
+        ? { ...entry, expectedServeTime, updatedAt: stamp }
+        : entry,
+    );
+    const plan = buildServeTimePlan(mealType, members);
+    const diningCount = countDiningMembers(members);
+    const slot: MealSlotAttendance = {
+      mealDate,
+      mealType,
+      members,
+      diningCount,
+      myStatus: 'DINING',
+      suggestedServeTime: plan.suggestedServeTime,
+      serveTimePlan: plan,
+    };
+    const synced = order ? syncOrderWithPlan(order, plan, diningCount, stamp) : null;
+    /**
+     * P2-10：只有聚合结果真的变了才通知。
+     * 判据是「建议时间或晚到名单变了」，与后端 §7.2 的噪声控制同一条规则。
+     */
+    const serveTimeNotice = serveTimePlanChanged(previous?.serveTimePlan ?? null, plan)
+      ? makeMockNotification(
+          {
+            familyId,
+            familyName: selectActiveFamily(state)?.name ?? null,
+            type: 'ORDER_SERVE_TIME_UPDATED',
+            title: `${user.nickname} 调了期望开饭时间`,
+            body: plan.suggestedServeTime
+              ? `${label}的综合建议时间变为 ${plan.suggestedServeTime}${
+                  plan.lateArrivals.length > 0
+                    ? `（晚到留一份：${plan.lateArrivals
+                        .map((item) => `${item.nickname} ${item.expectedServeTime}`)
+                        .join('、')}）`
+                    : ''
+                }`
+              : `${label}目前没人定开饭时间了`,
+            orderId: order?.id ?? null,
+            mealDate,
+            mealType,
+          },
+          stamp,
+        )
+      : null;
+    set((current) => {
+      const nextOrders = synced
+        ? (current.ordersByFamily[familyId] ?? []).map((candidate) =>
+            candidate.id === synced.id ? synced : candidate,
+          )
+        : current.ordersByFamily[familyId];
+      const staged: AppState = {
+        ...current,
+        ordersByFamily: { ...current.ordersByFamily, [familyId]: nextOrders ?? [] },
+      };
+      return {
+        ...withAttendanceSlot(staged, familyId, slot),
+        ...(serveTimeNotice ? withMockNotification(current, serveTimeNotice) : {}),
+      };
+    });
+    void persistSession(get());
+    return {
+      ok: true,
+      message:
+        expectedServeTime === null
+          ? `已清除你对${label}的期望时间`
+          : `已记下你希望 ${expectedServeTime} 开饭${
+              plan.suggestedServeTime && plan.suggestedServeTime !== expectedServeTime
+                ? `；综合建议 ${plan.suggestedServeTime}`
+                : ''
+            }`,
+    };
+  },
+
+  async loadNotifications(opts) {
+    const reset = opts?.reset === true;
+    const unreadOnly = opts?.unreadOnly === true;
+
+    if (!realMode()) {
+      // Mock：通知就在 state 里（种子 + 动作里写的），这里只校正排序与未读数。
+      // unreadOnly 不真过滤：单机列表就是唯一真相，过滤掉已读项会静默丢数据
+      set((current) => ({
+        notifications: sortNotifications(current.notifications),
+        notificationsNextCursor: null,
+        notificationsUnread: countUnreadNotifications(current.notifications),
+        notificationsLoading: false,
+      }));
+      return;
+    }
+
+    const cursor = reset ? undefined : get().notificationsNextCursor ?? undefined;
+    set({ notificationsLoading: true });
+    try {
+      const page = await remote.listNotificationsRemote({
+        limit: 20,
+        ...(cursor ? { cursor } : {}),
+        ...(unreadOnly ? { unreadOnly: true } : {}),
+      });
+      set((current) => {
+        const incoming = reset
+          ? page.items
+          : [
+              ...current.notifications,
+              ...page.items.filter(
+                (item) => !current.notifications.some((known) => known.id === item.id),
+              ),
+            ];
+        return {
+          notifications: sortNotifications(incoming),
+          notificationsNextCursor: page.nextCursor,
+          // 未读数只信服务端：本地数可能因为跨设备已读而偏大
+          notificationsUnread: page.unreadCount,
+          notificationsLoading: false,
+        };
+      });
+    } catch {
+      set({ notificationsLoading: false });
+    }
+  },
+
+  async refreshNotifications() {
+    // P2-1：App 切前台 / 多 Tab 挂载都会调这里，3 秒内只打一次 N1。
+    // 否则 4 个 Tab + 前台事件会并发发出 5 个一模一样的分页请求。
+    const now = Date.now();
+    if (now - notificationsRefreshAt < NOTIFICATIONS_REFRESH_THROTTLE_MS) {
+      return;
+    }
+    notificationsRefreshAt = now;
+    await get().loadNotifications({ reset: true });
+  },
+
+  async markNotificationRead(id) {
+    const target = get().notifications.find((item) => item.id === id);
+    if (!target || target.readAt !== null) {
+      return;
+    }
+    const stamp = nowIso();
+    // 先本地标已读：点进去马上看到「点没了」，不等网络往返
+    set((current) => ({
+      notifications: current.notifications.map((item) =>
+        item.id === id ? { ...item, readAt: stamp } : item,
+      ),
+      notificationsUnread: Math.max(0, current.notificationsUnread - 1),
+    }));
+    if (!realMode()) {
+      return;
+    }
+    try {
+      const result = await remote.markNotificationReadRemote(id);
+      set((current) => ({
+        notifications: current.notifications.map((item) =>
+          item.id === id ? { ...item, readAt: result.readAt } : item,
+        ),
+        // 未读数只信服务端（可能别的设备刚读过）
+        notificationsUnread: result.unreadCount,
+      }));
+    } catch {
+      // P2-3：只回滚这一条的 readAt 与「-1」，绝不整份快照覆盖列表。
+      // 快照期间 WS 可能刚 prepend 了新通知，整份覆盖会把新消息吞掉。
+      set((current) => {
+        const notifications = current.notifications.map((item) =>
+          item.id === id ? { ...item, readAt: null } : item,
+        );
+        return {
+          notifications,
+          // 用列表反算而不是「+1」：期间可能有 WS 新通知进来，
+          // 单纯 +1 会和列表对不上；下一次 N1 还会用服务端值校正一次
+          notificationsUnread: countUnreadNotifications(notifications),
+        };
+      });
+      get().showToast('已读状态没同步上，稍后再试一次', 'warn');
+    }
+  },
+
+  async markAllNotificationsRead() {
+    // 记住「这次到底把哪几条从未读变成已读」，失败时只回滚这几条
+    const affectedIds = get()
+      .notifications.filter((item) => item.readAt === null)
+      .map((item) => item.id);
+    if (affectedIds.length === 0) {
+      return;
+    }
+    const stamp = nowIso();
+    set((current) => ({
+      notifications: current.notifications.map((item) =>
+        item.readAt === null ? { ...item, readAt: stamp } : item,
+      ),
+      notificationsUnread: 0,
+    }));
+    if (!realMode()) {
+      return;
+    }
+    try {
+      const result = await remote.markAllNotificationsReadRemote();
+      // P2-4：以服务端返回为准（可能同时有别的设备在读，0 也可能变成非 0）
+      set({ notificationsUnread: result.unreadCount });
+    } catch {
+      set((current) => {
+        const notifications = current.notifications.map((item) =>
+          affectedIds.includes(item.id) ? { ...item, readAt: null } : item,
+        );
+        return { notifications, notificationsUnread: countUnreadNotifications(notifications) };
+      });
+      get().showToast('全部已读没同步上，稍后再试一次', 'warn');
+    }
   },
 
   async loadOrderDetail(orderId) {
@@ -4406,7 +5199,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           // 拉不到也不影响下面的提醒，用户在列表页刷新次就能看到。
           void get().loadOrderDetail(orderId);
           const mealLabel = mealType ? MEAL_TYPE_LABELS[mealType] : '这一餐';
-          set((current) => ({ unreadNotifications: current.unreadNotifications + 1 }));
+          // 未读徽标只信服务端（NOTIFICATION_CREATED 带 unreadCount），
+          // 这里只负责提醒文案；顺手重拉一次第一页，避开「有提醒但列表还没到」
+          void get().refreshNotifications();
           get().showToast(`🎉 开饭啦！${mealLabel}已做好，快来吃饭并给菜品打分吧`, 'success');
           void notifyLocalMealReady(mealLabel);
         }
@@ -4552,6 +5347,57 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           void get().loadMealAttendance(p.mealDate);
         }
         break;
+      }
+      case WS_EVENTS.ORDER_ATTENDANCE_WITHDRAWN: {
+        const parsed = WsOrderAttendanceWithdrawnPayloadSchema.safeParse(payload);
+        if (parsed.success && parsed.data.familyId === familyId) {
+          const p = parsed.data;
+          // 自己刚点的已经本地生效，WS 回声不该再吓自己一跳
+          if (p.userId !== get().user?.id) {
+            // P2-14：orderStatus 必须取本地订单的真实状态。
+            // 事件 payload 不带它，传 null 会让 APPROVED 的退菜显示成
+            // 「已通知大厨调整」，而正确说法是「已开火，菜会照做」。
+            const localOrder = familyId
+              ? (get().ordersByFamily[familyId] ?? []).find(
+                  (order) => order.id === p.orderId,
+                ) ?? null
+              : null;
+            const detail = describeAttendanceImpact({
+              orderId: p.orderId,
+              orderStatus: localOrder?.status ?? null,
+              withdrawnItemCount: p.withdrawnItemNames.length,
+              withdrawnItemNames: p.withdrawnItemNames,
+              withdrawnWishCount: p.withdrawnWishCount,
+              orderCancelled: p.orderCancelled,
+              dishesKept: p.dishesKept,
+              suggestedServeTime: p.suggestedServeTime,
+            });
+            get().showToast(`${p.userName}：${detail}`, 'info');
+          }
+          // 菜可能已被物理删除、单可能已自动取消：订单与出勤表都要重拉
+          void get().loadOrderDetail(p.orderId);
+          void get().loadMealAttendance(p.mealDate);
+        }
+        break;
+      }
+      case WS_EVENTS.NOTIFICATION_CREATED: {
+        const parsed = WsNotificationCreatedPayloadSchema.safeParse(payload);
+        if (parsed.success) {
+          const { notification, unreadCount } = parsed.data;
+          // 服务端已经把通知发到「用户房间」，这里只做两件事：
+          // ① prepend（按 id 去重，重连补发不会重复）② 用服务端 unreadCount 覆盖本地
+          set((current) => {
+            const notifications = sortNotifications([
+              notification,
+              ...current.notifications.filter((item) => item.id !== notification.id),
+            ]);
+            return { notifications, notificationsUnread: unreadCount };
+          });
+        }
+        // P2-2：通知事件只影响通知中心本身，没有任何工作区数据变化。
+        // 这里直接 return，跳过下面的全量 refreshWorkspace（一次点单会连带 5~6 条通知，
+        // 全量刷新等于把整页重拉 5~6 遍）。
+        return;
       }
       default:
         break;

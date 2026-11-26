@@ -156,7 +156,14 @@ export function BottomSheet({
                 {children}
               </ScrollView>
             ) : (
-              <View style={[styles.content, contentStyle]}>{children}</View>
+              // P0-1：非滚动分支的高度链。
+              // `styles.content` 只有 gap / padding，没有参与 flex 分配的能力；
+              // 里面放的是自带内滚的 CHECKOUT 时，外层必须给它一个可收缩且
+              // minHeight:0 的盒子，否则内容会把 footer 顶出屏幕（小屏 + 键盘必现）。
+              // 注意：只给这个分支加，不碰滚动分支的 contentContainerStyle。
+              <View style={[styles.content, styles.nonScrollContent, contentStyle]}>
+                {children}
+              </View>
             )}
 
             {footer ? <View style={styles.footer}>{footer}</View> : null}
@@ -234,6 +241,14 @@ const styles = StyleSheet.create({
   content: {
     gap: space.sm,
     paddingBottom: space.xs,
+  },
+  /**
+   * 非滚动分支专用：允许收缩并把最小高度压到 0，
+   * 让里面的内滚区域（CHECKOUT 三步向导）自己吸收高度差。
+   */
+  nonScrollContent: {
+    flexShrink: 1,
+    minHeight: 0,
   },
   footer: {
     gap: space.xs,

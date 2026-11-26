@@ -27,8 +27,12 @@ import {
   LeaveFamilyResponseSchema,
   MealOrderSchema,
   MealAttendanceListResponseSchema,
+  MarkAllNotificationsReadResponseSchema,
+  MarkNotificationReadResponseSchema,
+  NotificationListResponseSchema,
   OrderListResponseSchema,
   SetMealAttendanceResponseSchema,
+  SetServeTimeResponseSchema,
   ShoppingListItemSchema,
   TokenPairSchema,
   UploadImageResponseSchema,
@@ -43,10 +47,15 @@ import {
   type FastApproveOrderResponse,
   type HandoverDirection,
   type InviteCodeResponse,
+  type MarkAllNotificationsReadResponse,
+  type MarkNotificationReadResponse,
   type MealOrder,
   type MealSlotAttendance,
   type MealType,
+  type NotificationListResponse,
   type OrderWish,
+  type SetMealAttendanceImpact,
+  type SetServeTimeResponse,
   type ReviewRating,
   type ReviewReaction,
   type ShoppingListResponse,
@@ -418,6 +427,57 @@ export async function orderDetailRemote(familyId: string, orderId: string): Prom
   return orderApi.detail(familyId, orderId);
 }
 
+// ------------------------------------------------------------------ 站内通知中心（v2.0 N1 / N2 / N3）
+
+/**
+ * N1：跨家庭按接收人倒序分页。
+ * 不带 familyId 是刻意的——通知是「人的资产」，切家庭不该让消息消失。
+ */
+export async function listNotificationsRemote(query?: {
+  cursor?: string;
+  limit?: number;
+  unreadOnly?: boolean;
+  familyId?: string;
+}): Promise<NotificationListResponse> {
+  const normalized: Record<string, string | number | boolean> = {};
+  if (query?.cursor) {
+    normalized.cursor = query.cursor;
+  }
+  if (typeof query?.limit === 'number') {
+    normalized.limit = query.limit;
+  }
+  if (query?.unreadOnly) {
+    normalized.unreadOnly = true;
+  }
+  if (query?.familyId) {
+    normalized.familyId = query.familyId;
+  }
+  return api.get(API_ROUTES.notifications.list, NotificationListResponseSchema, {
+    query: normalized,
+  });
+}
+
+/** N2：单条已读（幂等，响应带最新未读数） */
+export async function markNotificationReadRemote(
+  notificationId: string,
+): Promise<MarkNotificationReadResponse> {
+  return api.patch(
+    API_ROUTES.notifications.read(notificationId),
+    MarkNotificationReadResponseSchema,
+    {},
+  );
+}
+
+/** N3：全部已读（只作用于我自己，永远不碰别人的行） */
+export async function markAllNotificationsReadRemote(): Promise<MarkAllNotificationsReadResponse> {
+  return api.post(
+    API_ROUTES.notifications.readAll,
+    MarkAllNotificationsReadResponseSchema,
+    {},
+  );
+}
+
+
 // ------------------------------------------------------------------ 就餐确认（v1.8 O18 / O19）
 
 /**
@@ -433,13 +493,37 @@ export async function listMealAttendanceRemote(
   });
 }
 
-/** O19：食客表态本餐回家吃 / 不回；响应体只回被改的那一条 slot */
+/**
+ * O19：食客表态本餐回家吃 / 不回。
+ * v2.0 起响应额外带 `impact`（撤了几道菜 / 是否自动取消 / 是否保留菜），
+ * 前端 Toast 必须用它而不是本地估算——估算和真实事务结果会打架。
+ */
 export async function setMealAttendanceRemote(
   familyId: string,
-  body: { mealDate: string; mealType: MealType; status: 'DINING' | 'NOT_DINING' },
-): Promise<{ slot: MealSlotAttendance }> {
+  body: {
+    mealDate: string;
+    mealType: MealType;
+    status: 'DINING' | 'NOT_DINING';
+    /** 切 DINING 时可一并定个人期望开饭时间；不传 = 保留原值 */
+    expectedServeTime?: string | null;
+  },
+): Promise<{ slot: MealSlotAttendance; impact?: SetMealAttendanceImpact }> {
   // api 端点层没有 put 包装，这里直接用 request 指定方法（契约里就是 PUT）
   return request(API_ROUTES.orders.attendance(familyId), SetMealAttendanceResponseSchema, {
+    method: 'PUT',
+    body,
+  });
+}
+
+/**
+ * O20：只改「我个人的期望开饭时间」（不动是否回家）。
+ * 传 null 表示清除期望——大厨开火后服务端会以 E4015 拒绝。
+ */
+export async function setServeTimeRemote(
+  familyId: string,
+  body: { mealDate: string; mealType: MealType; expectedServeTime: string | null },
+): Promise<SetServeTimeResponse> {
+  return request(API_ROUTES.orders.serveTime(familyId), SetServeTimeResponseSchema, {
     method: 'PUT',
     body,
   });
