@@ -10,7 +10,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Linking, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Notifications from 'expo-notifications';
 
 import { Button, Card, StackScaffold, TagBadge } from '../../src/components';
 import {
@@ -28,7 +27,24 @@ import { colors, fonts, hairline, radius, space, typography } from '../../src/th
 
 const PUSH_PREFS_KEY = 'eatzy.push.prefs.v1';
 
-type PermissionState = 'granted' | 'askable' | 'blocked' | 'unknown';
+type PermissionState = 'granted' | 'askable' | 'blocked' | 'unavailable' | 'unknown';
+type NotificationsModule = typeof import('expo-notifications');
+
+/**
+ * 懒加载 `expo-notifications`：该模块顶层依赖 `expo-application`（`requireNativeModule('ExpoApplication')`），
+ * 在 Expo Go / Web / 未链接该原生模块的客户端里静态 import 会直接抛出未捕获异常并崩掉页面。
+ * 改为运行时按需加载 + try/catch 降级，与 `useAppStore.notifyLocalMealReady` 保持一致。
+ */
+async function loadNotificationsModule(): Promise<NotificationsModule | null> {
+  if (Platform.OS === 'web') {
+    return null;
+  }
+  try {
+    return await import('expo-notifications');
+  } catch {
+    return null;
+  }
+}
 
 function androidDescriptor(): string {
   if (Platform.OS !== 'android') {
@@ -56,6 +72,11 @@ export default function NotificationSettingsScreen() {
   useEffect(() => {
     void (async () => {
       try {
+        const Notifications = await loadNotificationsModule();
+        if (!Notifications) {
+          setPermission('unavailable');
+          return;
+        }
         const current = await Notifications.getPermissionsAsync();
         setPermission(
           current.granted ? 'granted' : current.canAskAgain ? 'askable' : 'blocked',
@@ -92,6 +113,11 @@ export default function NotificationSettingsScreen() {
   const requestPermission = async () => {
     setRequesting(true);
     try {
+      const Notifications = await loadNotificationsModule();
+      if (!Notifications) {
+        setPermission('unavailable');
+        return;
+      }
       const result = await Notifications.requestPermissionsAsync();
       setPermission(
         result.granted ? 'granted' : result.canAskAgain ? 'askable' : 'blocked',
@@ -107,6 +133,7 @@ export default function NotificationSettingsScreen() {
     granted: '已允许通知',
     askable: '还没允许，可以现在开启',
     blocked: '已被系统拒绝，需要去设置里打开',
+    unavailable: '当前运行环境不支持系统推送',
     unknown: '暂时读不到权限状态',
   };
 
@@ -129,7 +156,7 @@ export default function NotificationSettingsScreen() {
               label="开启通知"
               size="md"
               loading={requesting}
-              disabled={permission === 'blocked'}
+              disabled={permission === 'blocked' || permission === 'unavailable'}
               onPress={() => {
                 void requestPermission();
               }}
