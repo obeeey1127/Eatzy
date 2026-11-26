@@ -30,6 +30,7 @@ import {
   type ShoppingListItem,
   type ShoppingListResponse,
   type UpdateOrderItemRequest,
+  type UpdateOrderNoteRequest,
 } from '@eatzy/shared';
 import { AppException } from '../common/app-exception';
 import { CLOCK, type Clock } from '../common/clock';
@@ -1009,6 +1010,67 @@ export class OrdersService {
     return this.toOrderItemDto(
       await this.withDishCover(input.familyId, updated),
     );
+  }
+
+  // ============ O21 卡片内修改订单留言 ============
+  /**
+   * 仅 `OPEN` 且未过截单时刻可改；空串 / `null` 归一化为清空（NULL）。
+   * 拿到餐次级串行锁后重读状态，避免与 O19 / O20 / 大厨决策并发踩踏。
+   */
+  async updateNote(input: {
+    familyId: string;
+    userId: string;
+    orderId: string;
+    body: UpdateOrderNoteRequest;
+  }): Promise<MealOrder> {
+    // 家庭成员身份已由 FamilyGuard 校验；userId 预留给后续留言审计事件。
+    void input.userId;
+    const order = await this.requireOrder(input.familyId, input.orderId);
+    // Zod 已 trim 过；这里再归一化一次，空串一律落 NULL。
+    const note = input.body.note?.trim() || null;
+
+    await this.repos.transaction(async (tx) => {
+      // v2.0：与 O2 / O19 / O20 共用同餐次串行锁，持有至事务提交。
+      await tx.mealOrders.slotLock(
+        input.familyId,
+        order.mealDate,
+        order.mealType,
+      );
+      // 锁内重读：事务外拿到的状态可能已被他人改写。
+      const fresh =
+        (await tx.mealOrders.findByIdInFamily(input.familyId, input.orderId)) ??
+        order;
+
+      if (fresh.status === 'LOCKED') {
+        throw new AppException(ERROR_CODES.ORDER_LOCKED_FOR_EDIT, undefined, {
+          status: fresh.status,
+        });
+      }
+      if (fresh.status === 'APPROVED') {
+        // v2.0：已开火后订单内容冻结，留言同样不再可改。
+        throw new AppException(ERROR_CODES.ORDER_ALREADY_COOKING, undefined, {
+          status: fresh.status,
+        });
+      }
+      if (fresh.status !== 'OPEN') {
+        // COMPLETED / CANCELLED
+        throw new AppException(ERROR_CODES.ORDER_SLOT_CLOSED, undefined, {
+          status: fresh.status,
+        });
+      }
+      this.assertSlotStillOpen(fresh.mealDate, fresh.mealType, this.clock.now());
+
+      const updated = await tx.mealOrders.updateMetadataAndWishes(
+        input.familyId,
+        input.orderId,
+        { note },
+      );
+      if (!updated) {
+        throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT);
+      }
+    });
+
+    return this.detail(input.familyId, input.orderId);
   }
 
   // ============ O5 撤回本人 PENDING 明细 ============

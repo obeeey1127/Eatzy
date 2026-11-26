@@ -21,6 +21,7 @@ import {
   ReplyOrderWishRequestSchema,
   ToggleShoppingItemRequestSchema,
   UpdateOrderItemRequestSchema,
+  UpdateOrderNoteRequestSchema,
   UuidSchema,
   type AddManualShoppingItemRequest,
   type ApproveOrderResponse,
@@ -40,6 +41,7 @@ import {
   type ShoppingListResponse,
   type ToggleShoppingItemRequest,
   type UpdateOrderItemRequest,
+  type UpdateOrderNoteRequest,
 } from '@eatzy/shared';
 import { OrdersService } from './orders.service';
 import { FamilyGuard } from '../common/guards/family.guard';
@@ -342,6 +344,24 @@ export class OrdersController {
       chefName: user.nickname,
       orderId,
       acceptPendingWishes: body.acceptPendingWishes,
+    });
+  }
+
+  // O21 —— 卡片内修改订单留言（v2.0.1；仅 OPEN 且未过截单可改，传空清空）
+  @Patch(':orderId/note')
+  @UseGuards(FamilyGuard)
+  updateNote(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ZodValidationPipe(UuidSchema)) orderId: string,
+    @Body(new ZodValidationPipe(UpdateOrderNoteRequestSchema))
+    body: UpdateOrderNoteRequest,
+  ): Promise<MealOrder> {
+    return this.orders.updateNote({
+      familyId: ctx.familyId,
+      userId: user.id,
+      orderId,
+      body,
     });
   }
 }

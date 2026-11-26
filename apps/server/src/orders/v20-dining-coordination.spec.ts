@@ -800,3 +800,189 @@ describe('O2 个人期望时间语义', () => {
     );
   });
 });
+describe('O21 卡片内修改订单留言', () => {
+  async function updateNote(
+    h: TestHarness,
+    familyId: string,
+    userId: string,
+    orderId: string,
+    note: string | null,
+  ) {
+    return h.orders.updateNote({
+      familyId,
+      userId,
+      orderId,
+      body: { note },
+    });
+  }
+
+  async function confirmAndLock(
+    h: TestHarness,
+    familyId: string,
+    orderId: string,
+    chefId: string,
+  ) {
+    const detail = await h.orders.detail(familyId, orderId);
+    for (const item of detail.items.filter((i) => i.status === 'PENDING')) {
+      await h.orders.decideItem({
+        familyId,
+        chefId,
+        chefName: '大厨',
+        orderId,
+        itemId: item.id,
+        body: { action: 'CONFIRM' },
+      });
+    }
+    return h.orders.lock({ familyId, chefId, chefName: '大厨', orderId });
+  }
+
+  it('OPEN：改写留言并回读详情，空串 / null 都能清空', async () => {
+    const { h, diner, family, dish } = await seed();
+    await dining(h, family.id, diner.user.id, '食客');
+    const created = await orderFor(
+      h,
+      family.id,
+      diner.user.id,
+      '食客',
+      dish.id,
+    );
+    expect((await h.orders.detail(family.id, created.orderId)).note).toBeNull();
+
+    const updated = await updateNote(
+      h,
+      family.id,
+      diner.user.id,
+      created.orderId,
+      '少放辣，排骨多炖一会儿',
+    );
+    expect(updated.note).toBe('少放辣，排骨多炖一会儿');
+    expect((await h.orders.detail(family.id, created.orderId)).note).toBe(
+      '少放辣，排骨多炖一会儿',
+    );
+
+    // 空串 → 归一化为 NULL（shared schema trim 后同样为空串）。
+    const cleared = await updateNote(
+      h,
+      family.id,
+      diner.user.id,
+      created.orderId,
+      '   ',
+    );
+    expect(cleared.note).toBeNull();
+
+    // 重新写入后用显式 null 清空。
+    await updateNote(h, family.id, diner.user.id, created.orderId, '加点香菜');
+    const clearedAgain = await updateNote(
+      h,
+      family.id,
+      diner.user.id,
+      created.orderId,
+      null,
+    );
+    expect(clearedAgain.note).toBeNull();
+
+    // 清空留言不应改动订单状态与明细。
+    expect(clearedAgain.status).toBe('OPEN');
+    expect(clearedAgain.items).toHaveLength(1);
+  });
+
+  it('订单不存在 → E0001（沿用 requireOrder 既有语义）', async () => {
+    const { h, diner, family } = await seed();
+    await expectAppError(
+      () =>
+        updateNote(
+          h,
+          family.id,
+          diner.user.id,
+          '00000000-0000-4000-8000-000000000000',
+          '你好',
+        ),
+      ERROR_CODES.VALIDATION_FAILED,
+    );
+  });
+
+  it('OPEN 但已过当天截单时刻 → E4001', async () => {
+    const { h, diner, family, dish } = await seed();
+    // 上海时间 12-01 08:00，DINNER 截单 21:30 之前，允许建单。
+    h.clock.set(new Date('2026-12-01T00:00:00.000Z'));
+    await dining(h, family.id, diner.user.id, '食客');
+    const created = await orderFor(
+      h,
+      family.id,
+      diner.user.id,
+      '食客',
+      dish.id,
+    );
+    // 上海时间 22:00，已过截单。
+    h.clock.set(new Date('2026-12-01T14:00:00.000Z'));
+
+    await expectAppError(
+      () => updateNote(h, family.id, diner.user.id, created.orderId, '改一句'),
+      ERROR_CODES.ORDER_SLOT_CLOSED,
+    );
+    expect((await h.orders.detail(family.id, created.orderId)).note).toBeNull();
+  });
+
+  it('LOCKED → E4003', async () => {
+    const { h, chef, diner, family, dish } = await seed();
+    await dining(h, family.id, diner.user.id, '食客');
+    const created = await orderFor(
+      h,
+      family.id,
+      diner.user.id,
+      '食客',
+      dish.id,
+    );
+    await confirmAndLock(h, family.id, created.orderId, chef.user.id);
+
+    await expectAppError(
+      () => updateNote(h, family.id, diner.user.id, created.orderId, '改一句'),
+      ERROR_CODES.ORDER_LOCKED_FOR_EDIT,
+    );
+    expect((await h.orders.detail(family.id, created.orderId)).note).toBeNull();
+  });
+
+  it('APPROVED → E4014', async () => {
+    const { h, chef, diner, family, dish } = await seed();
+    await dining(h, family.id, diner.user.id, '食客');
+    const created = await orderFor(
+      h,
+      family.id,
+      diner.user.id,
+      '食客',
+      dish.id,
+    );
+    await recipe(h, family.id, created.orderId, chef.user.id);
+
+    await expectAppError(
+      () => updateNote(h, family.id, diner.user.id, created.orderId, '改一句'),
+      ERROR_CODES.ORDER_ALREADY_COOKING,
+    );
+    expect((await h.orders.detail(family.id, created.orderId)).note).toBeNull();
+  });
+
+  it('COMPLETED → E4001', async () => {
+    const { h, chef, diner, family, dish } = await seed();
+    await dining(h, family.id, diner.user.id, '食客');
+    const created = await orderFor(
+      h,
+      family.id,
+      diner.user.id,
+      '食客',
+      dish.id,
+    );
+    await recipe(h, family.id, created.orderId, chef.user.id);
+    await h.orders.complete({
+      familyId: family.id,
+      chefId: chef.user.id,
+      chefName: '大厨',
+      orderId: created.orderId,
+    });
+
+    await expectAppError(
+      () => updateNote(h, family.id, diner.user.id, created.orderId, '改一句'),
+      ERROR_CODES.ORDER_SLOT_CLOSED,
+    );
+    expect((await h.orders.detail(family.id, created.orderId)).note).toBeNull();
+  });
+});
