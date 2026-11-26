@@ -6,5 +6,7 @@ export * from './schemas/family';
 export * from './schemas/handover';
 export * from './schemas/dish';
 export * from './schemas/order';
+export * from './schemas/notification';
 export * from './schemas/device';
 export * from './schemas/ws';
+export * from './serve-time';

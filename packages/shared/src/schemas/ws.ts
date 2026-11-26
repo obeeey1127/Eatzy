@@ -9,6 +9,8 @@ import {
   ReviewReactionSchema,
 } from '../enums';
 import { CalendarDateSchema, UuidSchema } from './auth';
+import { NotificationSchema } from './notification';
+import { ServeTimeSchema } from './order';
 
 export const WS_EVENTS = {
   AUTH: 'AUTH',
@@ -29,6 +31,8 @@ export const WS_EVENTS = {
   FAMILY_MEMBER_CHANGED: 'family.member.changed',
   CHEF_HANDOVER_CHANGED: 'chef.handover.changed',
   MEAL_ATTENDANCE_UPDATED: 'meal.attendance.updated',
+  ORDER_ATTENDANCE_WITHDRAWN: 'order.attendance.withdrawn',
+  NOTIFICATION_CREATED: 'notification.created',
 } as const;
 
 export type WsEventName = (typeof WS_EVENTS)[keyof typeof WS_EVENTS];
@@ -147,6 +151,27 @@ export const WsMealAttendanceUpdatedPayloadSchema = z.object({
   userName: z.string(),
   status: AttendanceStatusSchema,
   diningCount: z.number().int().min(1),
+  suggestedServeTime: ServeTimeSchema.nullable().optional(),
+});
+
+export const WsOrderAttendanceWithdrawnPayloadSchema = z.object({
+  familyId: UuidSchema,
+  orderId: UuidSchema,
+  mealDate: CalendarDateSchema,
+  mealType: MealTypeSchema,
+  userId: UuidSchema,
+  userName: z.string(),
+  withdrawnItemNames: z.array(z.string()),
+  withdrawnWishCount: z.number().int().nonnegative(),
+  orderCancelled: z.boolean(),
+  dishesKept: z.boolean(),
+  suggestedServeTime: ServeTimeSchema.nullable(),
+});
+
+export const WsNotificationCreatedPayloadSchema = z.object({
+  familyId: UuidSchema,
+  notification: NotificationSchema,
+  unreadCount: z.number().int().nonnegative(),
 });
 
 export type WsOrderSubmittedPayload = z.infer<typeof WsOrderSubmittedPayloadSchema>;
@@ -165,4 +190,10 @@ export type WsChefHandoverChangedPayload = z.infer<
 >;
 export type WsMealAttendanceUpdatedPayload = z.infer<
   typeof WsMealAttendanceUpdatedPayloadSchema
+>;
+export type WsOrderAttendanceWithdrawnPayload = z.infer<
+  typeof WsOrderAttendanceWithdrawnPayloadSchema
+>;
+export type WsNotificationCreatedPayload = z.infer<
+  typeof WsNotificationCreatedPayloadSchema
 >;

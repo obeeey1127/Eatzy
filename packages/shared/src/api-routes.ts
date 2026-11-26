@@ -85,6 +85,14 @@ export const API_ROUTES = {
     fastApprove: (fid: string, orderId: string) =>
       `${API_PREFIX}/families/${fid}/orders/${orderId}/fast-approve`,
     attendance: (fid: string) => `${API_PREFIX}/families/${fid}/meal-attendance`,
+    serveTime: (fid: string) => `${API_PREFIX}/families/${fid}/meal-attendance/serve-time`,
+  },
+
+  // 站内通知中心 N1-N3（跨家庭按当前用户）
+  notifications: {
+    list: `${API_PREFIX}/notifications`,
+    read: (id: string) => `${API_PREFIX}/notifications/${id}/read`,
+    readAll: `${API_PREFIX}/notifications/read-all`,
   },
 
   // 设备与系统 X1-X3

@@ -46,11 +46,18 @@ export const ERROR_CODES = {
   ORDER_DISH_ALREADY_SELECTED: 'E4009',
   ORDER_ITEM_ALREADY_RATED: 'E4010',
   ORDER_DINER_NOT_ATTENDING: 'E4011',
+  ORDER_SERVE_TIME_OUT_OF_WINDOW: 'E4012',
+  MEAL_ATTENDANCE_CLOSED: 'E4013',
+  ORDER_ALREADY_COOKING: 'E4014',
+  ORDER_SERVE_TIME_LOCKED: 'E4015',
 
   // 文件/推送 E500x
   UPLOAD_FILE_TOO_LARGE: 'E5001',
   UPLOAD_UNSUPPORTED_FORMAT: 'E5002',
   PUSH_TOKEN_FAILED: 'E5003',
+
+  // 通知 E600x
+  NOTIFICATION_NOT_FOUND: 'E6001',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
@@ -99,10 +106,16 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   E4009: '这道菜本餐已经有人点过了，换一道试试吧',
   E4010: '这道菜你已经评价过了',
   E4011: '请先确认本餐回家吃饭后再点菜',
+  E4012: '期望开饭时间不在本餐合理时间范围内',
+  E4013: '该餐次已结束，不能再修改是否回家吃饭',
+  E4014: '大厨已经开火了，这道菜只能等下一餐再点',
+  E4015: '大厨已经开火了，开饭时间已锁定',
 
   E5001: '图片超过 5MB 大小限制',
   E5002: '不支持的图片格式',
   E5003: '推送设备注册失败',
+
+  E6001: '通知不存在或不属于你',
 };
 
 export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
@@ -146,10 +159,16 @@ export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
   E4009: 409,
   E4010: 409,
   E4011: 400,
+  E4012: 400,
+  E4013: 409,
+  E4014: 409,
+  E4015: 409,
 
   E5001: 413,
   E5002: 415,
   E5003: 500,
+
+  E6001: 404,
 };
 
 export const ApiErrorResponseSchema = z.object({

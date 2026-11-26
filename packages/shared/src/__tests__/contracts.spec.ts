@@ -47,7 +47,7 @@ import {
 describe('@eatzy/shared contracts', () => {
   it('defines matching messages and HTTP statuses for every error code', () => {
     const codes = Object.values(ERROR_CODES);
-    expect(codes.length).toBe(39);
+    expect(codes.length).toBe(44);
     for (const code of codes) {
       expect(ERROR_MESSAGES[code]).toBeTruthy();
       expect(ERROR_HTTP_STATUS[code]).toBeGreaterThanOrEqual(400);

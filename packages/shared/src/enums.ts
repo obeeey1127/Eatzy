@@ -140,6 +140,51 @@ export const ATTENDANCE_DISPLAY_STATUSES = ['DINING', 'NOT_DINING', 'UNCONFIRMED
 export const AttendanceDisplayStatusSchema = z.enum(ATTENDANCE_DISPLAY_STATUSES);
 export type AttendanceDisplayStatus = z.infer<typeof AttendanceDisplayStatusSchema>;
 
+/** v2.0 综合开饭时间对齐度 */
+export const SERVE_TIME_ALIGNMENTS = ['NONE', 'SINGLE', 'ALIGNED', 'SPLIT'] as const;
+export const ServeTimeAlignmentSchema = z.enum(SERVE_TIME_ALIGNMENTS);
+export type ServeTimeAlignment = z.infer<typeof ServeTimeAlignmentSchema>;
+
+/** v2.0 各餐次合理期望开饭时间窗口（DINNER 允许跨午夜至次日 02:00） */
+export const MEAL_SERVE_WINDOWS: Record<MealType, { start: string; end: string }> = {
+  BREAKFAST: { start: '05:00', end: '10:30' },
+  LUNCH: { start: '10:30', end: '15:00' },
+  DINNER: { start: '16:00', end: '02:00' },
+} as const;
+
+/** v2.0 站内通知事件类型 */
+export const NOTIFICATION_TYPES = [
+  'ORDER_SUBMITTED',
+  'ORDER_ITEM_DECIDED',
+  'ORDER_LOCKED',
+  'ORDER_APPROVED',
+  'ORDER_COMPLETED',
+  'ORDER_CANCELLED',
+  'ORDER_WISH_REPLIED',
+  'ORDER_REVIEW_ADDED',
+  'ORDER_ATTENDANCE_WITHDRAWN',
+  'ORDER_SERVE_TIME_UPDATED',
+  'CHEF_HANDOVER_CHANGED',
+  'FAMILY_MEMBER_CHANGED',
+] as const;
+export const NotificationTypeSchema = z.enum(NOTIFICATION_TYPES);
+export type NotificationType = z.infer<typeof NotificationTypeSchema>;
+
+export const NOTIFICATION_TYPE_LABELS: Record<NotificationType, string> = {
+  ORDER_SUBMITTED: '新点单',
+  ORDER_ITEM_DECIDED: '审批结果',
+  ORDER_LOCKED: '已锁单',
+  ORDER_APPROVED: '已开火',
+  ORDER_COMPLETED: '已开饭',
+  ORDER_CANCELLED: '已取消',
+  ORDER_WISH_REPLIED: '心愿回复',
+  ORDER_REVIEW_ADDED: '新评价',
+  ORDER_ATTENDANCE_WITHDRAWN: '行程变动',
+  ORDER_SERVE_TIME_UPDATED: '时间调整',
+  CHEF_HANDOVER_CHANGED: '厨师交接',
+  FAMILY_MEMBER_CHANGED: '家庭动态',
+};
+
 export const QUICK_FEEDBACK_TAGS = [
   '超下饭',
   '咸淡刚好',

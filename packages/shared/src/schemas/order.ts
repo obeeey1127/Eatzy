@@ -10,6 +10,7 @@ import {
   OrderStatusSchema,
   ReviewRatingSchema,
   ReviewReactionSchema,
+  ServeTimeAlignmentSchema,
   UnitGroupSchema,
   WishStatusSchema,
 } from '../enums';
@@ -89,6 +90,32 @@ export const OrderDishReviewSchema = z.object({
 });
 export type OrderDishReview = z.infer<typeof OrderDishReviewSchema>;
 
+export const ServeTimeLateArrivalSchema = z.object({
+  userId: UuidSchema,
+  nickname: z.string(),
+  expectedServeTime: ServeTimeSchema,
+});
+export type ServeTimeLateArrival = z.infer<typeof ServeTimeLateArrivalSchema>;
+
+export const ServeTimeParticipantSchema = z.object({
+  userId: UuidSchema,
+  nickname: z.string(),
+  role: MemberRoleSchema,
+  expectedServeTime: ServeTimeSchema,
+});
+export type ServeTimeParticipant = z.infer<typeof ServeTimeParticipantSchema>;
+
+export const ServeTimePlanSchema = z.object({
+  suggestedServeTime: ServeTimeSchema.nullable(),
+  earliest: ServeTimeSchema.nullable(),
+  latest: ServeTimeSchema.nullable(),
+  spreadMinutes: z.number().int().nonnegative().nullable(),
+  alignment: ServeTimeAlignmentSchema,
+  lateArrivals: z.array(ServeTimeLateArrivalSchema),
+  participants: z.array(ServeTimeParticipantSchema),
+});
+export type ServeTimePlan = z.infer<typeof ServeTimePlanSchema>;
+
 export const MealOrderSchema = z.object({
   id: UuidSchema,
   familyId: UuidSchema,
@@ -98,6 +125,8 @@ export const MealOrderSchema = z.object({
   note: z.string().nullable(),
   dinersCount: z.number().int().min(1).max(20).nullable().optional(),
   expectedServeTime: ServeTimeSchema.nullable().optional(),
+  /** v2.0 多人期望时间聚合计划（建议时间 + 每人明细 + 晚到留份名单） */
+  serveTimePlan: ServeTimePlanSchema.nullable().optional(),
   tasteTags: z.array(TasteTagSchema).default([]),
   wishRequests: z.array(OrderWishSchema).default([]),
   chefUserId: UuidSchema.nullable().optional(),
@@ -388,13 +417,15 @@ export type FastApproveOrderResponse = z.infer<
   typeof FastApproveOrderResponseSchema
 >;
 
-// O18 / O19: 餐次「是否回家吃饭」就餐确认（大厨默认 DINING，至少 1 人）
+// O18 / O19 / O20: 餐次「是否回家吃饭」就餐确认与个人期望开饭时间（大厨默认 DINING，至少 1 人）
 export const MealAttendanceEntrySchema = z.object({
   userId: UuidSchema,
   nickname: z.string(),
   avatarUrl: z.string().nullable().optional(),
   role: MemberRoleSchema,
   status: AttendanceDisplayStatusSchema,
+  /** v2.0 个人期望开饭时间（HH:mm）；NOT_DINING 时恒为 null */
+  expectedServeTime: ServeTimeSchema.nullable().optional(),
   updatedAt: IsoDateTimeSchema.nullable().optional(),
 });
 export type MealAttendanceEntry = z.infer<typeof MealAttendanceEntrySchema>;
@@ -405,6 +436,10 @@ export const MealSlotAttendanceSchema = z.object({
   /** 本餐确认回家吃饭的总人数（大厨默认计入，恒 >= 1） */
   diningCount: z.number().int().min(1),
   myStatus: AttendanceDisplayStatusSchema,
+  /** v2.0 服务端综合计算的建议开饭时间 */
+  suggestedServeTime: ServeTimeSchema.nullable().optional(),
+  /** v2.0 综合开饭时间完整明细（含每人期望与晚到名单） */
+  serveTimePlan: ServeTimePlanSchema.optional(),
   members: z.array(MealAttendanceEntrySchema),
 });
 export type MealSlotAttendance = z.infer<typeof MealSlotAttendanceSchema>;
@@ -426,14 +461,45 @@ export const SetMealAttendanceRequestSchema = z.object({
   mealDate: CalendarDateSchema,
   mealType: MealTypeSchema,
   status: AttendanceStatusSchema,
+  /** 可选：切为 DINING 时一并设置个人期望开饭时间 */
+  expectedServeTime: ServeTimeSchema.nullable().optional(),
 });
 export type SetMealAttendanceRequest = z.infer<
   typeof SetMealAttendanceRequestSchema
 >;
 
+export const SetMealAttendanceImpactSchema = z.object({
+  orderId: UuidSchema.nullable(),
+  orderStatus: OrderStatusSchema.nullable(),
+  withdrawnItemCount: z.number().int().nonnegative(),
+  withdrawnItemNames: z.array(z.string()),
+  withdrawnWishCount: z.number().int().nonnegative(),
+  orderCancelled: z.boolean(),
+  /** LOCKED / APPROVED 下改不回家时不删菜，由大厨处置 */
+  dishesKept: z.boolean(),
+  suggestedServeTime: ServeTimeSchema.nullable(),
+});
+export type SetMealAttendanceImpact = z.infer<typeof SetMealAttendanceImpactSchema>;
+
 export const SetMealAttendanceResponseSchema = z.object({
   slot: MealSlotAttendanceSchema,
+  impact: SetMealAttendanceImpactSchema.optional(),
 });
 export type SetMealAttendanceResponse = z.infer<
   typeof SetMealAttendanceResponseSchema
 >;
+
+// O20: PUT /v1/families/:fid/meal-attendance/serve-time
+export const SetServeTimeRequestSchema = z.object({
+  mealDate: CalendarDateSchema,
+  mealType: MealTypeSchema,
+  expectedServeTime: ServeTimeSchema.nullable(),
+});
+export type SetServeTimeRequest = z.infer<typeof SetServeTimeRequestSchema>;
+
+export const SetServeTimeResponseSchema = z.object({
+  slot: MealSlotAttendanceSchema,
+  orderId: UuidSchema.nullable(),
+  suggestedServeTime: ServeTimeSchema.nullable(),
+});
+export type SetServeTimeResponse = z.infer<typeof SetServeTimeResponseSchema>;
