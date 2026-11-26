@@ -11,7 +11,7 @@
  * 食客的日常动作（看菜、改口味、撤回、看驳回理由）现在在卡片里就能完成，
  * 不需要专门进这一页。
  */
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 import { AUTO_REVIEW_DAYS, MEAL_TYPE_LABELS, type OrderStatus } from '@eatzy/shared';
@@ -25,6 +25,7 @@ import {
   StackScaffold,
 } from '../../src/components';
 import { isMealSlotEnded, mealSlotLabel } from '../../src/services/mock-data';
+import { confirmAction } from '../../src/services/confirm';
 import {
   selectChefMenu,
   selectCurrentChef,
@@ -60,6 +61,20 @@ export default function OrderDetailScreen() {
   const cancelOrder = useAppStore((state) => state.cancelOrder);
   const loadOrderDetail = useAppStore((state) => state.loadOrderDetail);
   const showToast = useAppStore((state) => state.showToast);
+
+  /**
+   * 开火 + 「要不要直接进买菜清单」这条链路全是异步的：
+   * 用户在确认框上停留时这一页可能已退到后台 / 被卸载，卸载后再 setState 会报 warning。
+   */
+  const [fireBusy, setFireBusy] = useState(false);
+  const firingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     void loadOrderDetail(orderId);
@@ -100,10 +115,40 @@ export default function OrderDetailScreen() {
   const isActive =
     order.status === 'OPEN' || order.status === 'LOCKED' || order.status === 'APPROVED';
 
+  /** 需求 3 + T-041 P2-3/P2-4：同步闸防双发，开火后直问是否进买菜清单 */
   const handleFastApprove = async () => {
-    const result = await fastApproveOrder(order.id, true);
-    if (!result.ok) {
-      showToast(result.message, 'warn');
+    if (firingRef.current || fireBusy) {
+      return;
+    }
+    firingRef.current = true;
+    setFireBusy(true);
+    try {
+      const result = await fastApproveOrder(order.id, true);
+      if (!mountedRef.current) {
+        return;
+      }
+      if (!result.ok) {
+        showToast(result.message, 'warn');
+        return;
+      }
+      const goShopping = await confirmAction({
+        title: '去看看买菜清单？',
+        message: '本餐买菜清单已生成，要现在直接进入核对食材吗？',
+        confirmLabel: '进入买菜清单',
+        cancelLabel: '留在这里',
+      });
+      if (!mountedRef.current || !goShopping) {
+        return;
+      }
+      router.push({
+        pathname: '/kitchen/shopping/[orderId]',
+        params: { orderId: order.id },
+      });
+    } finally {
+      firingRef.current = false;
+      if (mountedRef.current) {
+        setFireBusy(false);
+      }
     }
   };
 
@@ -139,7 +184,8 @@ export default function OrderDetailScreen() {
               }
               size="lg"
               fullWidth
-              disabled={!canFastApprove}
+              loading={fireBusy}
+              disabled={!canFastApprove || fireBusy}
               onPress={() => {
                 void handleFastApprove();
               }}

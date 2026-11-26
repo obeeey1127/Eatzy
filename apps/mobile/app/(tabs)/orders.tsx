@@ -52,8 +52,8 @@ import {
   getOrderAnchorTimestamp,
   isMealSlotEnded,
   mealSlotLabel,
-  todayCalendarDate,
 } from '../../src/services/mock-data';
+import { useTodayCalendarDate } from '../../src/hooks/useTodayCalendarDate';
 import { myExpectedServeTime } from '../../src/services/meal-plan';
 import {
   selectChefMenu,
@@ -107,7 +107,9 @@ export default function OrdersScreen() {
   const showToast = useAppStore((state) => state.showToast);
   const loadMealAttendance = useAppStore((state) => state.loadMealAttendance);
 
-  const today = todayCalendarDate();
+  // 需求 5：日期必须跟着真实时间走。这个页面常驻 Tab，写死一次的话
+  // 跨过 0 点后昨天那批卡片会一直挂着。
+  const today = useTodayCalendarDate();
   const tomorrow = addDaysToCalendarDate(today, 1);
 
   const familyOrders = useMemo(
@@ -134,6 +136,21 @@ export default function OrdersScreen() {
     pickDefaultMeal(todayOrdersByMeal, today, familyOrders),
   );
   const hasAutoAlignedRef = useRef(false);
+  /**
+   * 需求 5 + T-041 P2-1：跨过 0 点后 `today` 会往后滚一天。
+   * 同步把过期视角钳回新今天，并对账清空绑定在昨天的旧购物车草稿，避免菜单里误弹「换了餐次」。
+   */
+  useEffect(() => {
+    setSelectedDate((prev) => (prev < today ? today : prev));
+    const store = useAppStore.getState();
+    if (store.cartMealDate < today) {
+      if (store.cart.length > 0 || store.cartWishes.length > 0) {
+        store.clearCart();
+        store.showToast('新的一天开始了，昨天的待选已清空', 'info');
+      }
+      store.setMealSlot(today, store.cartMealType);
+    }
+  }, [today]);
   /** 持久化草稿对齐只跑一次，避免每次 orders 回包都把用户的餐次选择拉回去 */
   const draftAlignedRef = useRef(false);
   /** 本餐唯一 Modal 的当前视图；null = 不显示 */
@@ -416,9 +433,10 @@ export default function OrdersScreen() {
 
   // ---------------------------------------------------------------- 吸底入口
 
+  // 需求 2：明确选了「不回家吃」就不再在底部挂一句唠叨，底部保持干净
   const footerStatus =
     myStatus !== 'DINING'
-      ? '🚶 这顿不回家吃，只看看拼单'
+      ? null
       : selectedSlotState.ended
         ? '这一餐已经结束'
         : selectedOrder?.status === 'APPROVED'
@@ -701,11 +719,16 @@ function MealBoard({
         </Card>
       ) : null}
 
-      {/* ⑤ 未确认 / 已锁单开火时的引导（点菜入口在吸底条，不在页面里） */}
-      {!slotEnded && myStatus !== 'DINING' ? (
+      {/* 需求 2 + T-041 P2-2：只有「还没表态」才提醒确认回家吃饭；
+          已锁单/已开火时准确说明确认仅更新人数，避免许诺「即可点菜」却点不了 */}
+      {!slotEnded && myStatus === 'UNCONFIRMED' ? (
         <Card tone="wash" padding={space.sm} style={styles.hintCard}>
           <Text style={[typography.caption, styles.hintText]}>
-            确认回家吃饭即可点菜 · 现在只显示本餐已点的菜与进度
+            {order === null || order.status === 'OPEN'
+              ? '确认回家吃饭即可点菜 · 现在只显示本餐已点的菜与进度'
+              : order.status === 'APPROVED'
+                ? '大厨已开火，现在确认回家吃饭仅更新本餐人数'
+                : '大厨已锁单备菜，现在确认回家吃饭仅更新本餐人数'}
           </Text>
         </Card>
       ) : null}

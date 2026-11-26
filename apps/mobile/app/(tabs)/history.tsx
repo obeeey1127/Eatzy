@@ -8,7 +8,7 @@
  *
  * 默认区间是「近 7 天」，点中间日期条可切单日或任意起止区间。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 import {
@@ -30,8 +30,9 @@ import {
   TagBadge,
   type DateFilterPreset,
 } from '../../src/components';
+import { useTodayCalendarDate } from '../../src/hooks/useTodayCalendarDate';
 import { resolveDishImageUrl } from '../../src/services/dish-image';
-import { addDaysToCalendarDate, mealSlotLabel, todayCalendarDate } from '../../src/services/mock-data';
+import { addDaysToCalendarDate, mealSlotLabel } from '../../src/services/mock-data';
 import {
   matchesOrderDateRange,
   selectActiveDishes,
@@ -75,13 +76,32 @@ export default function HistoryScreen() {
   const dishes = useAppStore(selectActiveDishes);
 
   const isChef = myRole === 'CHEF';
-  const today = todayCalendarDate();
+  const today = useTodayCalendarDate();
+  const prevTodayRef = useRef(today);
 
   const [preset, setPreset] = useState<DateFilterPreset>('WEEK');
   const [range, setRange] = useState<OrderDateRange>(() => ({
     fromDate: addDaysToCalendarDate(today, -6),
     toDate: today,
   }));
+
+  // T-041 P2-5：常驻「记录」Tab 跨过 0 点后自动滚动默认近 7 天 / 当日窗口，不卡在昨天
+  useEffect(() => {
+    const prevToday = prevTodayRef.current;
+    if (prevToday === today) {
+      return;
+    }
+    prevTodayRef.current = today;
+    setRange((current) => {
+      if (preset === 'WEEK' && current.toDate === prevToday) {
+        return { fromDate: addDaysToCalendarDate(today, -6), toDate: today };
+      }
+      if (current.fromDate === prevToday && current.toDate === prevToday) {
+        return { fromDate: today, toDate: today };
+      }
+      return current;
+    });
+  }, [preset, today]);
 
   useEffect(() => {
     void loadOrdersByDateRange(range);

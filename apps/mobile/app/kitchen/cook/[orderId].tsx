@@ -762,7 +762,7 @@ export default function KitchenCookScreen() {
             <Card tone="moss" padding={space.md} style={styles.section}>
               <Text style={styles.doneTitle}>🎉 本餐全部做完了</Text>
               <Text style={kitchenTypography.body}>
-                通知家人开饭吧。这一餐会归档到历史，复盘留在菜库里。
+                通知家人开饭吧。本餐卡片会在看板保留到今晚 24 点，次日 0 点后自动归档到餐次记录。
               </Text>
             </Card>
           ) : null}

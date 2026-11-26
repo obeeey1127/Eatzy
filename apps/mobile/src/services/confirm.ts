@@ -24,15 +24,20 @@ export interface ConfirmDestructiveOptions {
 }
 
 /**
- * 问一句「确定吗？」。
- * @returns true = 用户确认执行；false = 取消 / 环境无法询问（破坏性操作宁可不做）
+ * 三端一致的「问一句」：Web 退化成 `window.confirm`，iOS / Android 走原生 `Alert.alert`。
+ *
+ * `confirmStyle` 只影响原生确认按钮的视觉：破坏性动作（撤菜 / 改不回家）用 `destructive`
+ * 染红，普通确认（「要现在进买菜清单吗？」）保持默认色，别把好意头的动作也染成危险色。
  */
-export function confirmDestructive({
-  title,
-  message,
-  confirmLabel = '确定',
-  cancelLabel = '先不动',
-}: ConfirmDestructiveOptions): Promise<boolean> {
+function askConfirm(
+  {
+    title,
+    message,
+    confirmLabel = '确定',
+    cancelLabel = '先不动',
+  }: ConfirmDestructiveOptions,
+  confirmStyle: 'destructive' | 'default',
+): Promise<boolean> {
   if (Platform.OS === 'web') {
     const target = globalThis as {
       confirm?: (prompt: string) => boolean;
@@ -57,11 +62,27 @@ export function confirmDestructive({
       message,
       [
         { text: cancelLabel, style: 'cancel', onPress: () => settle(false) },
-        { text: confirmLabel, style: 'destructive', onPress: () => settle(true) },
+        { text: confirmLabel, style: confirmStyle, onPress: () => settle(true) },
       ],
       // Android 点遮罩 / 返回键关闭：必须显式当成「取消」，否则 Promise 永不 resolve，
       // 调用方的 busy 会一直挂着（按钮永久禁用）
       { cancelable: true, onDismiss: () => settle(false) },
     );
   });
+}
+
+/**
+ * 问一句「确定吗？」（破坏性操作）。
+ * @returns true = 用户确认执行；false = 取消 / 环境无法询问（破坏性操作宁可不做）
+ */
+export function confirmDestructive(options: ConfirmDestructiveOptions): Promise<boolean> {
+  return askConfirm(options, 'destructive');
+}
+
+/**
+ * 问一句「要不要顺手做这件事？」（非破坏性确认）。
+ * @returns true = 用户确认；false = 取消 / 环境无法询问（调用方按「不做」处理）
+ */
+export function confirmAction(options: ConfirmDestructiveOptions): Promise<boolean> {
+  return askConfirm(options, 'default');
 }

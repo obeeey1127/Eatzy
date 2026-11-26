@@ -47,8 +47,10 @@ import {
   mealSlotLabel,
   getOrderAnchorTimestamp,
   isMealSlotEnded,
-  todayCalendarDate,
+  addDaysToCalendarDate,
 } from '../../src/services/mock-data';
+import { useTodayCalendarDate } from '../../src/hooks/useTodayCalendarDate';
+import { confirmAction } from '../../src/services/confirm';
 import { myExpectedServeTime } from '../../src/services/meal-plan';
 import {
   selectMyAttendanceStatus,
@@ -80,6 +82,17 @@ function isActiveOrder(order: MealOrder): boolean {
   return ACTIVE_STATUSES.includes(order.status);
 }
 
+/**
+ * 看板上的单：活跃单 + **今天刚收尾**的单。
+ *
+ * v2.0.2 需求 5：大厨点了「通知家人开饭啦 / 这一餐收尾」之后，卡片不能立刻消失——
+ * 那个人刚做完饭，回头还想看一眼这餐做了什么、谁点的菜。
+ * 所以今天（`today`）的 COMPLETED 单继续留在看板，跨过次日 0 点 `today` 滚动后自然清除。
+ */
+function isBoardOrder(order: MealOrder, today: string): boolean {
+  return isActiveOrder(order) || (order.status === 'COMPLETED' && order.mealDate === today);
+}
+
 export default function KitchenScreen() {
   const router = useRouter();
   const myRole = useAppStore(selectMyRole);
@@ -106,7 +119,9 @@ export default function KitchenScreen() {
   const [cancelBusy, setCancelBusy] = useState(false);
   const [wishPromptNames, setWishPromptNames] = useState<string[]>([]);
 
-  const today = todayCalendarDate();
+  // 需求 5：实时「今天」——跨过 0 点会自动翻日，昨天保留的卡片才会真的消失
+  const today = useTodayCalendarDate();
+  const tomorrow = addDaysToCalendarDate(today, 1);
 
   const sortedOrders = useMemo(() => {
     if (!activeFamilyId) {
@@ -126,18 +141,31 @@ export default function KitchenScreen() {
   /** 厨房只看未完结餐次：已完成 / 已取消不再占屏 */
   const activeOrders = useMemo(() => sortedOrders.filter(isActiveOrder), [sortedOrders]);
 
+  /** 看板实际渲染的集合：活跃单 + 今天已收尾的（保留到次日 0 点） */
+  const boardOrders = useMemo(
+    () => sortedOrders.filter((order) => isBoardOrder(order, today)),
+    [sortedOrders, today],
+  );
+
   const unfinishedCount = useAppStore(selectUnfinishedOrderCount);
 
-  /** 离当前时间点最近的一餐：首次进入厨房时自动落在对应日期与餐次 */
+  /**
+   * 离当前时间点最近的一餐：首次进入厨房时自动落在对应日期与餐次。
+   * 没有待处理的单、但今天刚收尾了某一餐时，回退到这批（`boardOrders`）——
+   * 从做菜页点「🎉 通知家人开饭啦」回到看板时，刚做完的那张卡还在原位。
+   */
   const nearestOrder = useMemo(() => {
     const now = Date.now();
-    return (
-      [...activeOrders].sort(
+    const closest = (list: MealOrder[]): MealOrder | null =>
+      [...list].sort(
         (a, b) =>
           Math.abs(getOrderAnchorTimestamp(a) - now) - Math.abs(getOrderAnchorTimestamp(b) - now),
-      )[0] ?? null
+      )[0] ?? null;
+    return (
+      closest(activeOrders) ??
+      closest(boardOrders.filter((order) => order.status === 'COMPLETED'))
     );
-  }, [activeOrders]);
+  }, [activeOrders, boardOrders]);
 
   const initialSlot = useMemo(() => defaultMealSlot(), []);
   const [selectedDate, setSelectedDate] = useState<string>(
@@ -157,14 +185,14 @@ export default function KitchenScreen() {
     }
   }, [hasAutoAlignedRef, nearestOrder]);
 
-  /** 可选日期：始终含今天 + 所有有未完结订单的日期 */
+  /** 可选日期：始终含今天 + 所有还在看板上的订单日期 */
   const availableDates = useMemo(() => {
     const set = new Set<string>([today]);
-    for (const order of activeOrders) {
+    for (const order of boardOrders) {
       set.add(order.mealDate);
     }
     return Array.from(set).sort();
-  }, [activeOrders, today]);
+  }, [boardOrders, today]);
 
   useEffect(() => {
     if (!availableDates.includes(selectedDate)) {
@@ -178,16 +206,23 @@ export default function KitchenScreen() {
     void loadMealAttendance(selectedDate);
   }, [loadMealAttendance, selectedDate]);
 
-  /** 当前选中日期下，按早/中/晚映射活跃订单 */
+  /**
+   * 当前选中日期下，按早/中/晚映射看板订单。
+   * 同一槽位优先放待处理的单，再补今天已收尾的（保留到次日 0 点）。
+   */
   const orderByMeal = useMemo(() => {
     const map = new Map<MealType, MealOrder>();
-    for (const order of activeOrders) {
-      if (order.mealDate === selectedDate && !map.has(order.mealType)) {
+    for (const order of boardOrders) {
+      if (order.mealDate !== selectedDate) {
+        continue;
+      }
+      const current = map.get(order.mealType);
+      if (!current || (!isActiveOrder(current) && isActiveOrder(order))) {
         map.set(order.mealType, order);
       }
     }
     return map;
-  }, [activeOrders, selectedDate]);
+  }, [boardOrders, selectedDate]);
 
   const focusedOrder = orderByMeal.get(selectedMeal) ?? null;
 
@@ -433,8 +468,10 @@ export default function KitchenScreen() {
             <SegmentedCapsule
               options={availableDates.map((date) => ({
                 key: date,
-                label: date === today ? '今天' : date.slice(5).replace('-', '/'),
-                dot: activeOrders.some((order) => order.mealDate === date),
+                label:
+                  date === today ? '今天' : date === tomorrow ? '明天' : date.slice(5).replace('-', '/'),
+                // 有收尾保留的单也算「这一天有东西看」，否则胶囊上看不出它的存在
+                dot: boardOrders.some((order) => order.mealDate === date),
               }))}
               value={selectedDate}
               onChange={(nextDate) => {
@@ -830,6 +867,20 @@ function KitchenOrderCard({
 
   const [byPerson, setByPerson] = useState(false);
   const [busy, setBusy] = useState(false);
+  /**
+   * 开火后的确认框是异步的（`confirmAction` 等用户点）。
+   * 这期间卡片可能因为订单状态变化 / 切页而卸载，卸载后再 setState 会报 warning，
+   * 跳转也只能在还挂着的时候发。
+   */
+  const mountedRef = useRef(true);
+  /** 同步防重入闸（T-041 P2-3）：React state 更新滞后一帧，连点保护必须用 ref */
+  const firingRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // 心愿菜回复：记下了直接提交，「下次吧」先收一句理由（可留空）
   const [wishBusyId, setWishBusyId] = useState<string | null>(null);
   const [declineWish, setDeclineWish] = useState<OrderWish | null>(null);
@@ -899,6 +950,47 @@ function KitchenOrderCard({
     setBusy(false);
     if (!result.ok) {
       showToast(result.message, 'warn');
+    }
+  };
+
+  /**
+   * 开火（需求 3）：开完火当场问一句「要不要直接看买菜清单」，而不是只弹一条 toast。
+   *
+   * 开火后的下一步十有八九就是去买菜，让用户自己再找一遍「去买菜清单」按钮
+   * 正是实测里最多余的一步跳转。
+   */
+  const handleFireOrder = async () => {
+    if (firingRef.current || busy) {
+      return;
+    }
+    firingRef.current = true;
+    setBusy(true);
+    try {
+      const result = await fastApproveOrder(order.id, true);
+      if (!mountedRef.current) {
+        return;
+      }
+      if (!result.ok) {
+        showToast(result.message, 'warn');
+        return;
+      }
+      const goShopping = await confirmAction({
+        title: '去看看买菜清单？',
+        message: '本餐买菜清单已生成，要现在直接进入核对食材吗？',
+        confirmLabel: '进入买菜清单',
+        cancelLabel: '留在这里',
+      });
+      if (!mountedRef.current) {
+        return;
+      }
+      if (goShopping) {
+        onOpenShopping();
+      }
+    } finally {
+      firingRef.current = false;
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   };
 
@@ -994,7 +1086,8 @@ function KitchenOrderCard({
           null
         }
         serveTimeOptions={QUICK_SERVE_TIMES_BY_MEAL[order.mealType]}
-        onEditServeTime={handleSetServeTime}
+        // 需求 5：已收尾（保留查看）的卡片绝不能再改时间，否则必撞 E4013
+        onEditServeTime={order.status === 'COMPLETED' ? undefined : handleSetServeTime}
         serveTimeBusy={serveTimeBusy}
         onSetStatus={() => undefined}
       />
@@ -1035,14 +1128,19 @@ function KitchenOrderCard({
       <OrderWishes
         wishes={order.wishRequests ?? []}
         busyWishId={wishBusyId}
-        onReply={(wish, status) => {
-          if (status === 'ACCEPTED') {
-            void replyWish(wish, 'ACCEPTED');
-            return;
-          }
-          setDeclineNote('');
-          setDeclineWish(wish);
-        }}
+        // 需求 5：已收尾的卡片只读——保留心愿内容与回复结果，不再给「记下了 / 下次吧」按钮
+        onReply={
+          order.status === 'COMPLETED'
+            ? undefined
+            : (wish, status) => {
+                if (status === 'ACCEPTED') {
+                  void replyWish(wish, 'ACCEPTED');
+                  return;
+                }
+                setDeclineNote('');
+                setDeclineWish(wish);
+              }
+        }
         onAddToDishBook={(wish) =>
           router.push({
             pathname: '/dish/edit',
@@ -1117,7 +1215,7 @@ function KitchenOrderCard({
             loading={busy}
             disabled={!canFastApprove}
             onPress={() => {
-              void run(fastApproveOrder(order.id, true));
+              void handleFireOrder();
             }}
           />
           <Text style={[typography.caption, styles.actionHint]}>
@@ -1152,7 +1250,7 @@ function KitchenOrderCard({
             loading={busy}
             disabled={!canFastApprove}
             onPress={() => {
-              void run(fastApproveOrder(order.id, true));
+              void handleFireOrder();
             }}
           />
           <Text style={[typography.caption, styles.actionHint]}>
@@ -1215,7 +1313,7 @@ function KitchenOrderCard({
 
       {order.status === 'COMPLETED' ? (
         <Text style={[typography.caption, styles.completedHint]}>
-          这一餐已经收尾，复盘留在菜库里，下次做同一道菜会置顶提醒。
+          🎉 已通知家人开饭，本餐卡片今日保留查看，明天 0 点后自动清除。
         </Text>
       ) : null}
 

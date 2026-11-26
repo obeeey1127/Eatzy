@@ -505,9 +505,8 @@ export function MealOrderSheet({
     WISH: '想吃但菜库里没有？写下来，大厨会回「记下了」或「下次吧」。',
     BLINDBOX: '按人数和口味摇一桌菜，不满意就换一批',
     // 加菜不回退到三步向导：这一屏就是「看一眼新加的菜 → 一键加菜」
-    CHECKOUT: isAppend
-      ? '这一单已经在拼了，新加的菜直接并进去即可'
-      : '三步确认，随时可以跳过细节直接提交',
+    // v2.0.2 需求 1：加菜时顶部标题已经是「给今天晚餐加菜」，不再多挂一行说明文案
+    CHECKOUT: isAppend ? undefined : '三步确认，随时可以跳过细节直接提交',
   };
 
   const body = (() => {
@@ -567,6 +566,7 @@ export function MealOrderSheet({
         return (
           <OrderCheckoutSteps
             onClose={onClose}
+            onBackToMenu={() => setView('MENU')}
             slotEnded={slotEnded}
             existingOrder={existingOrder}
             onSubmitted={onSubmitted}

@@ -55,6 +55,8 @@ export interface OrderSubmittedMeta {
 export interface OrderCheckoutStepsProps {
   /** 收起整个浮层（提交成功后由调用方关 Sheet / 关 Modal） */
   onClose: () => void;
+  /** 回到菜单视图继续挑菜（加菜移空时提供就地退路，T-041 P1-1） */
+  onBackToMenu?: () => void;
   /** 当前餐次已结束（已过当天截单时刻或已完成） */
   slotEnded: boolean;
   /** 当前餐次已有的订单（OPEN / LOCKED / APPROVED），决定「新建」还是「追加」 */
@@ -67,6 +69,7 @@ export interface OrderCheckoutStepsProps {
 
 export function OrderCheckoutSteps({
   onClose,
+  onBackToMenu,
   slotEnded,
   existingOrder,
   onSubmitted,
@@ -235,7 +238,9 @@ export function OrderCheckoutSteps({
     : lockedOrApproved
       ? '这一餐已锁单 / 开火'
       : isAppend
-        ? `确认加菜（共 ${cartTotalCount} 道）`
+        ? cartTotalCount === 0
+          ? '还没挑菜'
+          : `确认加菜（共 ${cartTotalCount} 道）`
         : cart.length === 0
           ? '把心愿菜发给大厨 ✓'
           : '确认提交点单 ✓';
@@ -259,12 +264,15 @@ export function OrderCheckoutSteps({
         </View>
       )}
 
-      {/* 只读人数徽章：人数不再让用户填，完全取本餐回家吃饭人数 */}
-      <View style={styles.dinerBadge}>
-        <Text style={styles.dinerBadgeText}>
-          👥 本餐共 {diningCount} 人回家吃饭（含大厨）
-        </Text>
-      </View>
+      {/* 只读人数徽章：人数不再让用户填，完全取本餐回家吃饭人数。
+          加菜时人数早已随首单定好，再挂一条“本餐共 N 人”只是重复信息（v2.0.2 需求 1）。 */}
+      {isAppend ? null : (
+        <View style={styles.dinerBadge}>
+          <Text style={styles.dinerBadgeText}>
+            👥 本餐共 {diningCount} 人回家吃饭（含大厨）
+          </Text>
+        </View>
+      )}
 
       {/* 步骤指示条：只给**首次点单**用；加菜是单步一键提交，画条进度只会让人以为还要填两步 */}
       {isAppend ? null : (
@@ -307,11 +315,8 @@ export function OrderCheckoutSteps({
         </View>
       )}
 
-      {isAppend ? (
-        <Text style={[typography.caption, styles.appendHint]}>
-          开饭时间与给大厨的留言已随这张单记下了，可随时在三餐卡片里直接修改。
-        </Text>
-      ) : null}
+      {/* v2.0.2 需求 1：加菜单步面板不再挂“开饭时间与留言已随这张单记下”的说明——
+          顶部标题已经说清这是加菜，多一行只会让这一屏看起来还欠点什么。 */}
 
       <Animated.View style={[styles.stepBodyWrap, { opacity: slide, transform: [{ translateX }] }]}>
         <ScrollView
@@ -328,9 +333,27 @@ export function OrderCheckoutSteps({
           {activeStep === 1 ? (
             <>
               {cart.length === 0 ? (
-                <Text style={[typography.body, styles.emptyCart]}>
-                  还没挑菜，往下写一道心愿菜也可以直接发大厨。
-                </Text>
+                isAppend ? (
+                  cartWishes.length === 0 ? (
+                    <View style={styles.emptyAppendBox}>
+                      <Text style={[typography.body, styles.emptyCart]}>
+                        这一单还没挑新菜，回去再选一道吧。
+                      </Text>
+                      {onBackToMenu ? (
+                        <Button
+                          label="← 回去再选"
+                          variant="secondary"
+                          size="sm"
+                          onPress={onBackToMenu}
+                        />
+                      ) : null}
+                    </View>
+                  ) : null
+                ) : (
+                  <Text style={[typography.body, styles.emptyCart]}>
+                    还没挑菜，往下写一道心愿菜也可以直接发大厨。
+                  </Text>
+                )
               ) : (
                 cart.map((line) => {
                   const lineTags = line.remarkTags ?? [];
@@ -399,44 +422,68 @@ export function OrderCheckoutSteps({
                 })
               )}
 
-              {/* 心愿菜：紧凑一块，不用再单开一个弹窗 */}
-              <View style={styles.wishBlock}>
-                <Text style={styles.blockTitle}>✨ 顺手加一道心愿菜</Text>
-                <View style={styles.wishInputRow}>
-                  <TextInput
-                    value={wishName}
-                    onChangeText={setWishName}
-                    placeholder="想吃的菜名，比如 玉米排骨汤"
-                    placeholderTextColor={colors.inkMuted}
-                    maxLength={40}
-                    returnKeyType="done"
-                    onSubmitEditing={addWish}
-                    style={styles.wishInput}
-                  />
-                  <Button label="＋ 加" size="sm" onPress={addWish} />
+              {/* 心愿菜：首次点单在这里直接输入；加菜时没有输入入口，
+                  只紧凑回显本次要并进去的那几条（v2.0.2 需求 1）。 */}
+              {isAppend ? (
+                cartWishes.length > 0 ? (
+                  <View style={styles.wishBlock}>
+                    <Text style={styles.blockTitle}>✨ 本次加的心愿菜</Text>
+                    {cartWishes.map((wish, index) => (
+                      <View key={`${wish.dishName}-${index}`} style={styles.wishRow}>
+                        <Text style={styles.wishName} numberOfLines={1}>
+                          {wish.dishName}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`删除心愿菜 ${wish.dishName}`}
+                          onPress={() => removeCartWish(index)}
+                          hitSlop={8}
+                        >
+                          <Text style={styles.wishRemove}>删掉</Text>
+                        </Pressable>
+                      </View>
+                    ))}
+                  </View>
+                ) : null
+              ) : (
+                <View style={styles.wishBlock}>
+                  <Text style={styles.blockTitle}>✨ 顺手加一道心愿菜</Text>
+                  <View style={styles.wishInputRow}>
+                    <TextInput
+                      value={wishName}
+                      onChangeText={setWishName}
+                      placeholder="想吃的菜名，比如 玉米排骨汤"
+                      placeholderTextColor={colors.inkMuted}
+                      maxLength={40}
+                      returnKeyType="done"
+                      onSubmitEditing={addWish}
+                      style={styles.wishInput}
+                    />
+                    <Button label="＋ 加" size="sm" onPress={addWish} />
+                  </View>
+                  {cartWishes.length === 0 ? (
+                    <Text style={[typography.caption, styles.blockHint]}>
+                      菜库里没有的菜也能点，大厨看到会回「记下了」或「下次吧」。
+                    </Text>
+                  ) : (
+                    cartWishes.map((wish, index) => (
+                      <View key={`${wish.dishName}-${index}`} style={styles.wishRow}>
+                        <Text style={styles.wishName} numberOfLines={1}>
+                          {wish.dishName}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`删除心愿菜 ${wish.dishName}`}
+                          onPress={() => removeCartWish(index)}
+                          hitSlop={8}
+                        >
+                          <Text style={styles.wishRemove}>删掉</Text>
+                        </Pressable>
+                      </View>
+                    ))
+                  )}
                 </View>
-                {cartWishes.length === 0 ? (
-                  <Text style={[typography.caption, styles.blockHint]}>
-                    菜库里没有的菜也能点，大厨看到会回「记下了」或「下次吧」。
-                  </Text>
-                ) : (
-                  cartWishes.map((wish, index) => (
-                    <View key={`${wish.dishName}-${index}`} style={styles.wishRow}>
-                      <Text style={styles.wishName} numberOfLines={1}>
-                        {wish.dishName}
-                      </Text>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`删除心愿菜 ${wish.dishName}`}
-                        onPress={() => removeCartWish(index)}
-                        hitSlop={8}
-                      >
-                        <Text style={styles.wishRemove}>删掉</Text>
-                      </Pressable>
-                    </View>
-                  ))
-                )}
-              </View>
+              )}
             </>
           ) : null}
 
@@ -762,6 +809,11 @@ const styles = StyleSheet.create({
     gap: space.sm,
     paddingVertical: space.xxs,
   },
+  emptyAppendBox: {
+    alignItems: 'center',
+    gap: space.sm,
+    paddingVertical: space.md,
+  },
   emptyCart: {
     color: colors.inkMuted,
     textAlign: 'center',
@@ -961,14 +1013,6 @@ const styles = StyleSheet.create({
   },
   blockedHint: {
     color: colors.cinnabar,
-  },
-  /** 加菜单步面板的一行紧凑提示：说清“为什么不再问时间与留言” */
-  appendHint: {
-    color: colors.inkMuted,
-    backgroundColor: colors.bgSunken,
-    borderRadius: radius.sm,
-    paddingHorizontal: space.sm,
-    paddingVertical: 6,
   },
   footer: {
     gap: space.xxs,
