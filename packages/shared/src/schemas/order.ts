@@ -417,6 +417,12 @@ export type FastApproveOrderResponse = z.infer<
   typeof FastApproveOrderResponseSchema
 >;
 
+// O21: PATCH /v1/families/:fid/orders/:orderId/note
+export const UpdateOrderNoteRequestSchema = z.object({
+  note: z.string().trim().max(300, '留言最多 300 字').nullable(),
+});
+export type UpdateOrderNoteRequest = z.infer<typeof UpdateOrderNoteRequestSchema>;
+
 // O18 / O19 / O20: 餐次「是否回家吃饭」就餐确认与个人期望开饭时间（大厨默认 DINING，至少 1 人）
 export const MealAttendanceEntrySchema = z.object({
   userId: UuidSchema,

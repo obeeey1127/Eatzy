@@ -86,6 +86,8 @@ export const API_ROUTES = {
       `${API_PREFIX}/families/${fid}/orders/${orderId}/fast-approve`,
     attendance: (fid: string) => `${API_PREFIX}/families/${fid}/meal-attendance`,
     serveTime: (fid: string) => `${API_PREFIX}/families/${fid}/meal-attendance/serve-time`,
+    note: (fid: string, orderId: string) =>
+      `${API_PREFIX}/families/${fid}/orders/${orderId}/note`,
   },
 
   // 站内通知中心 N1-N3（跨家庭按当前用户）
