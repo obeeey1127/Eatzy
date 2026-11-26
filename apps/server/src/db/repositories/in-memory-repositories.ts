@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ReviewRating } from '@eatzy/shared';
 import {
   UniqueConstraintError,
@@ -26,6 +27,11 @@ import {
   MealOrderRecord,
   MealOrderRepository,
   MemberWithUser,
+  NewNotification,
+  NotificationListInput,
+  NotificationListResult,
+  NotificationRecord,
+  NotificationRepository,
   OrderItemRecord,
   OrderItemRepository,
   RefreshTokenRecord,
@@ -78,6 +84,7 @@ interface InMemoryState {
   mealOrders: MealOrderRecord[];
   orderItems: OrderItemRecord[];
   shoppingListItems: ShoppingListRecord[];
+  notifications: NotificationRecord[];
 }
 
 /** 深拷贝并保留 Date / Map 实例（JSON 序列化会把 Date 变成字符串）。 */
@@ -103,6 +110,28 @@ const clone = <T>(value: T): T => {
   }
   return value;
 };
+
+/** 通知游标：base64(`createdAtISO|id`)。 */
+function encodeNotificationCursor(row: { createdAt: Date; id: string }): string {
+  return Buffer.from(`${row.createdAt.toISOString()}|${row.id}`).toString('base64');
+}
+
+function decodeNotificationCursor(
+  cursor: string,
+): { createdAtMs: number; id: string } | null {
+  try {
+    const raw = Buffer.from(cursor, 'base64').toString('utf8');
+    const sep = raw.indexOf('|');
+    if (sep < 0) return null;
+    const iso = raw.slice(0, sep);
+    const id = raw.slice(sep + 1);
+    const createdAtMs = new Date(iso).getTime();
+    if (!id || Number.isNaN(createdAtMs)) return null;
+    return { createdAtMs, id };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * 纯内存仓库实现，语义与 Drizzle 实现对齐（含条件吊销、名额占用等 CAS 语义）。
@@ -131,8 +160,16 @@ export function createInMemoryRepositories(
     mealOrders: [],
     orderItems: [],
     shoppingListItems: [],
+    notifications: [],
     ...seed,
   };
+
+  /**
+   * v2.0 餐次级串行锁：按 slotKey 的 Promise 链。锁持有至当前事务结束
+   * （由 `transaction` 在 finally 里释放），从而让并发 O2 / O19 在同餐次串行执行。
+   */
+  const slotLocks = new Map<string, Promise<void>>();
+  const txContext = new AsyncLocalStorage<{ releases: (() => void)[] }>();
 
   const users: UserRepository = {
     async findById(id) {
@@ -565,6 +602,10 @@ export function createInMemoryRepositories(
       );
       if (existing) {
         existing.status = input.status;
+        // expectedServeTime === undefined → 保留原值；null → 清空；值 → 写入。
+        if (input.expectedServeTime !== undefined) {
+          existing.expectedServeTime = input.expectedServeTime;
+        }
         existing.updatedAt = input.now;
         return clone(existing);
       }
@@ -575,9 +616,23 @@ export function createInMemoryRepositories(
         mealType: input.mealType,
         userId: input.userId,
         status: input.status,
+        expectedServeTime: input.expectedServeTime ?? null,
         updatedAt: input.now,
       };
       state.mealAttendances.push(row);
+      return clone(row);
+    },
+    async updateExpectedServeTime(input) {
+      const row = state.mealAttendances.find(
+        (a) =>
+          a.familyId === input.familyId &&
+          a.mealDate === input.mealDate &&
+          a.mealType === input.mealType &&
+          a.userId === input.userId,
+      );
+      if (!row) return null;
+      row.expectedServeTime = input.expectedServeTime;
+      row.updatedAt = input.now;
       return clone(row);
     },
   };
@@ -1021,6 +1076,28 @@ export function createInMemoryRepositories(
   };
 
   const mealOrders: MealOrderRepository = {
+    async slotLock(familyId, mealDate, mealType) {
+      const key = `${familyId}:${mealDate}:${mealType}`;
+      let releaseHeld!: () => void;
+      const held = new Promise<void>((resolve) => {
+        releaseHeld = resolve;
+      });
+      const prev = slotLocks.get(key) ?? Promise.resolve();
+      const chained = prev.then(() => held);
+      slotLocks.set(key, chained);
+      await prev;
+      const release = () => {
+        releaseHeld();
+        if (slotLocks.get(key) === chained) slotLocks.delete(key);
+      };
+      const ctx = txContext.getStore();
+      if (ctx) {
+        ctx.releases.push(release);
+      } else {
+        // 不在事务内（正常不会被调用）：立即释放，避免死锁。
+        release();
+      }
+    },
     async findActiveBySlot(familyId, mealDate, mealType) {
       const row = state.mealOrders.find(
         (o) =>
@@ -1334,6 +1411,21 @@ export function createInMemoryRepositories(
       state.orderItems.splice(idx, 1);
       return true;
     },
+    async deleteActiveByRequester(orderId, requesterId) {
+      const removed: { id: string; dishName: string }[] = [];
+      state.orderItems = state.orderItems.filter((i) => {
+        if (
+          i.orderId === orderId &&
+          i.requesterId === requesterId &&
+          i.status !== 'REJECTED'
+        ) {
+          removed.push({ id: i.id, dishName: i.dishName });
+          return false;
+        }
+        return true;
+      });
+      return removed;
+    },
     async countPending(orderId) {
       return state.orderItems.filter(
         (i) => i.orderId === orderId && i.status === 'PENDING',
@@ -1438,6 +1530,112 @@ export function createInMemoryRepositories(
     },
   };
 
+  const notificationsRepo: NotificationRepository = {
+    async createMany(rows) {
+      const at = now();
+      // 先校验 dedupe 唯一（模拟 uq_notifications_dedupe）。
+      const seen = new Set<string>();
+      for (const r of rows) {
+        if (!r.dedupeKey) continue;
+        const key = `${r.recipientUserId}:${r.dedupeKey}`;
+        const dup =
+          seen.has(key) ||
+          state.notifications.some(
+            (n) =>
+              n.recipientUserId === r.recipientUserId &&
+              n.dedupeKey === r.dedupeKey,
+          );
+        if (dup) throw new UniqueConstraintError('uq_notifications_dedupe');
+        seen.add(key);
+      }
+      const created = rows.map((r) => {
+        const rec: NotificationRecord = {
+          id: randomUUID(),
+          familyId: r.familyId,
+          recipientUserId: r.recipientUserId,
+          type: r.type,
+          title: r.title,
+          body: r.body,
+          orderId: r.orderId ?? null,
+          mealDate: r.mealDate ?? null,
+          mealType: r.mealType ?? null,
+          payload: clone(r.payload ?? {}),
+          dedupeKey: r.dedupeKey ?? null,
+          readAt: null,
+          createdAt: r.createdAt ?? at,
+        };
+        state.notifications.push(rec);
+        return rec;
+      });
+      return created.map(clone);
+    },
+    async listByRecipient(input: NotificationListInput): Promise<NotificationListResult> {
+      const familyNameById = new Map(
+        state.families.map((f) => [f.id, f.name] as const),
+      );
+      let rows = state.notifications.filter(
+        (n) =>
+          n.recipientUserId === input.recipientUserId &&
+          (input.familyId === undefined || n.familyId === input.familyId) &&
+          (!input.unreadOnly || n.readAt === null),
+      );
+      rows = [...rows].sort(
+        (a, b) =>
+          b.createdAt.getTime() - a.createdAt.getTime() ||
+          b.id.localeCompare(a.id),
+      );
+      if (input.cursor) {
+        const key = decodeNotificationCursor(input.cursor);
+        if (key) {
+          rows = rows.filter((n) => {
+            const t = n.createdAt.getTime();
+            return (
+              t < key.createdAtMs ||
+              (t === key.createdAtMs && n.id < key.id)
+            );
+          });
+        }
+      }
+      const page = rows.slice(0, input.limit);
+      const hasMore = rows.length > input.limit;
+      const last = page[page.length - 1];
+      const nextCursor =
+        hasMore && last ? encodeNotificationCursor(last) : null;
+      return {
+        items: page.map((n) => ({
+          ...clone(n),
+          familyName: familyNameById.get(n.familyId) ?? null,
+        })),
+        nextCursor,
+      };
+    },
+    async countUnread(recipientUserId) {
+      return state.notifications.filter(
+        (n) => n.recipientUserId === recipientUserId && n.readAt === null,
+      ).length;
+    },
+    async markRead(id, recipientUserId, at) {
+      const row = state.notifications.find(
+        (n) => n.id === id && n.recipientUserId === recipientUserId,
+      );
+      if (!row) return null;
+      if (row.readAt === null) row.readAt = at;
+      const familyName =
+        state.families.find((f) => f.id === row.familyId)?.name ?? null;
+      return { ...clone(row), familyName };
+    },
+    async markAllRead(recipientUserId, at) {
+      let n = 0;
+      for (const row of state.notifications) {
+        if (row.recipientUserId === recipientUserId && row.readAt === null) {
+          row.readAt = at;
+          n += 1;
+        }
+      }
+      return n;
+    },
+  };
+
   const repos: Repositories = {
     users,
     credentials: credentialsRepo,
@@ -1456,15 +1654,19 @@ export function createInMemoryRepositories(
     mealOrders,
     orderItems,
     shoppingList,
+    notifications: notificationsRepo,
     async transaction<T>(fn: (tx: Repositories) => Promise<T>): Promise<T> {
       // 模拟 PG 事务语义：回调抛错时回滚到事务开始前的快照。
       // 这让「先降级后升级」这类顺序 bug、以及部分写入 bug 能被单测真实抓到。
       const snapshot = clone(state);
+      const ctx: { releases: (() => void)[] } = { releases: [] };
       try {
-        return await fn(repos);
+        return await txContext.run(ctx, () => fn(repos));
       } catch (err) {
         Object.assign(state, snapshot);
         throw err;
+      } finally {
+        for (const release of ctx.releases) release();
       }
     },
   };

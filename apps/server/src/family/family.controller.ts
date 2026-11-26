@@ -137,6 +137,7 @@ export class FamilyController {
     return this.families.removeMember({
       familyId: ctx.familyId,
       targetUserId,
+      actorId: ctx.userId,
     });
   }
 

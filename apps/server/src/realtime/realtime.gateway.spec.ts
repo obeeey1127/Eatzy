@@ -58,7 +58,11 @@ describe('RealtimeGateway — WS 鉴权与房间', () => {
     );
     expect(ok).toBe(true);
     expect(socket.rooms.sort()).toEqual(
-      [`family:${family.id}`, `family:${family2.id}`].sort(),
+      [
+        `family:${family.id}`,
+        `family:${family2.id}`,
+        `user:${chef.user.id}`,
+      ].sort(),
     );
     expect(socket.emitted[0]?.event).toBe(WS_EVENTS.AUTH_OK);
   });

@@ -10,9 +10,10 @@ import { FamilyGuard } from '../common/guards/family.guard';
 import { ChefGuard } from '../common/guards/chef.guard';
 import { TokenService } from '../auth/token.service';
 import { RealtimeModule } from '../realtime/realtime.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
-  imports: [RealtimeModule],
+  imports: [RealtimeModule, NotificationsModule],
   controllers: [FamilyController, ChefHandoverController],
   providers: [
     FamilyService,

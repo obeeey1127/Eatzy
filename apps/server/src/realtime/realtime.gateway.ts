@@ -104,6 +104,8 @@ export class RealtimeGateway
     for (const fid of familyIds) {
       await socket.join(this.realtime.familyRoom(fid));
     }
+    // v2.0：加入个人房间，站内通知只投递到本人（不泄露给其他家庭成员）。
+    await socket.join(this.realtime.userRoom(user.id));
 
     socket.data.userId = user.id;
     socket.data.familyIds = familyIds;

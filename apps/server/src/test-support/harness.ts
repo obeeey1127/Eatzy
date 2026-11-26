@@ -27,6 +27,7 @@ import {
 import { DishesService } from '../dishes/dishes.service';
 import { OrdersService } from '../orders/orders.service';
 import { MealAttendanceService } from '../orders/meal-attendance.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 export class FakeClock implements Clock {
   constructor(private current = new Date('2026-01-01T00:00:00.000Z')) {}
@@ -97,6 +98,7 @@ export interface TestHarness {
   dishes: DishesService;
   orders: OrdersService;
   attendance: MealAttendanceService;
+  notifications: NotificationsService;
 }
 
 export function createHarness(overrides?: {
@@ -128,15 +130,29 @@ export function createHarness(overrides?: {
     clock,
     tokens,
   );
-  const family = new FamilyService(repos, config, clock, continuity);
-  const purge = new AccountPurgeService(repos, config, clock, continuity);
   const realtime = new RealtimeService();
   const merge = new IngredientMergeService();
   const push = new PushDispatcherService(new NoopLoggingPushDispatcher());
-  const handovers = new ChefHandoverService(repos, clock, realtime, push);
+  const notifications = new NotificationsService(repos, realtime, clock, push);
+  const family = new FamilyService(
+    repos,
+    config,
+    clock,
+    continuity,
+    realtime,
+    notifications,
+  );
+  const purge = new AccountPurgeService(repos, config, clock, continuity);
+  const handovers = new ChefHandoverService(
+    repos,
+    clock,
+    realtime,
+    push,
+    notifications,
+  );
   const dishes = new DishesService(repos, clock, merge, realtime);
-  const orders = new OrdersService(repos, clock, merge, realtime, push);
-  const attendance = new MealAttendanceService(repos, clock, realtime);
+  const orders = new OrdersService(repos, clock, merge, realtime, push, notifications);
+  const attendance = new MealAttendanceService(repos, clock, realtime, notifications);
 
   return {
     repos,
@@ -156,6 +172,7 @@ export function createHarness(overrides?: {
     dishes,
     orders,
     attendance,
+    notifications,
   };
 }
 

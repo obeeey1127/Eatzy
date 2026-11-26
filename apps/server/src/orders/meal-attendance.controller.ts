@@ -10,10 +10,13 @@ import {
 import {
   MealAttendanceQuerySchema,
   SetMealAttendanceRequestSchema,
+  SetServeTimeRequestSchema,
   type MealAttendanceListResponse,
   type MealAttendanceQuery,
   type SetMealAttendanceRequest,
   type SetMealAttendanceResponse,
+  type SetServeTimeRequest,
+  type SetServeTimeResponse,
 } from '@eatzy/shared';
 import { MealAttendanceService } from './meal-attendance.service';
 import { FamilyGuard } from '../common/guards/family.guard';
@@ -62,6 +65,24 @@ export class MealAttendanceController {
     body: SetMealAttendanceRequest,
   ): Promise<SetMealAttendanceResponse> {
     return this.attendance.setAttendance({
+      familyId: ctx.familyId,
+      userId: user.id,
+      userName: user.nickname,
+      body,
+    });
+  }
+
+  // O20 —— 个人期望开饭时间
+  @Put('serve-time')
+  @HttpCode(200)
+  @UseGuards(FamilyGuard)
+  setServeTime(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(SetServeTimeRequestSchema))
+    body: SetServeTimeRequest,
+  ): Promise<SetServeTimeResponse> {
+    return this.attendance.setServeTime({
       familyId: ctx.familyId,
       userId: user.id,
       userName: user.nickname,

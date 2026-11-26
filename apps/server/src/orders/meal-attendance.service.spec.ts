@@ -192,10 +192,11 @@ describe('MealAttendanceService — v1.8 就餐确认（O18/O19）', () => {
     expect(detail.dinersCount).toBe(3); // 大厨 + 两位已确认食客
   });
 
-  it('syncs active order dinersCount and broadcasts on DINING <-> NOT_DINING', async () => {
-    const { h, diner, family, dish } = await seed();
+  it('withdraws the diner own dishes on NOT_DINING and keeps the order alive for others', async () => {
+    const { h, diner, diner2, family, dish, plainDish } = await seed();
     const { attendance, events } = withCapturingRealtime(h);
 
+    await setDining(h, family.id, diner2.user.id, '食客二号');
     await attendance.setAttendance({
       familyId: family.id,
       userId: diner.user.id,
@@ -212,31 +213,59 @@ describe('MealAttendanceService — v1.8 就餐确认（O18/O19）', () => {
         items: [{ dishId: dish.id, quantity: 1 }],
       },
     });
-    expect((await h.orders.detail(family.id, created.orderId)).dinersCount).toBe(
-      2,
-    );
+    await h.orders.createOrAppend({
+      familyId: family.id,
+      userId: diner2.user.id,
+      userName: '食客二号',
+      body: {
+        mealDate: DATE,
+        mealType: 'DINNER',
+        items: [{ dishId: plainDish.id, quantity: 1 }],
+      },
+    });
+    const before = await h.orders.detail(family.id, created.orderId);
+    expect(before.status).toBe('OPEN');
+    expect(before.dinersCount).toBe(3);
 
-    await attendance.setAttendance({
+    const res = await attendance.setAttendance({
       familyId: family.id,
       userId: diner.user.id,
       userName: '食客',
       body: { mealDate: DATE, mealType: 'DINNER', status: 'NOT_DINING' },
     });
-    expect((await h.orders.detail(family.id, created.orderId)).dinersCount).toBe(
-      1,
+    expect(res.impact).toMatchObject({
+      withdrawnItemCount: 1,
+      withdrawnItemNames: ['红烧排骨'],
+      orderCancelled: false,
+      dishesKept: false,
+    });
+
+    const after = await h.orders.detail(family.id, created.orderId);
+    expect(after.status).toBe('OPEN');
+    expect(after.items).toHaveLength(1); // 只剩食客二号的菜
+    expect(after.dinersCount).toBe(2); // 大厨 + 食客二号
+
+    const withdrawnEvt = events.find(
+      (e) => e.event === WS_EVENTS.ORDER_ATTENDANCE_WITHDRAWN,
     );
-    expect(events.at(-1)).toMatchObject({
-      event: WS_EVENTS.MEAL_ATTENDANCE_UPDATED,
+    expect(withdrawnEvt).toMatchObject({
       payload: {
-        familyId: family.id,
-        mealDate: DATE,
-        mealType: 'DINNER',
+        orderId: created.orderId,
         userId: diner.user.id,
-        userName: '食客',
-        status: 'NOT_DINING',
-        diningCount: 1,
+        withdrawnItemNames: ['红烧排骨'],
+        orderCancelled: false,
       },
     });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: WS_EVENTS.MEAL_ATTENDANCE_UPDATED,
+        payload: expect.objectContaining({
+          userId: diner.user.id,
+          status: 'NOT_DINING',
+          diningCount: 2,
+        }),
+      }),
+    );
 
     await attendance.setAttendance({
       familyId: family.id,
@@ -244,12 +273,12 @@ describe('MealAttendanceService — v1.8 就餐确认（O18/O19）', () => {
       userName: '食客',
       body: { mealDate: DATE, mealType: 'DINNER', status: 'DINING' },
     });
-    expect((await h.orders.detail(family.id, created.orderId)).dinersCount).toBe(
-      2,
-    );
+    expect(
+      (await h.orders.detail(family.id, created.orderId)).dinersCount,
+    ).toBe(3);
     expect(events.at(-1)).toMatchObject({
       event: WS_EVENTS.MEAL_ATTENDANCE_UPDATED,
-      payload: { status: 'DINING', diningCount: 2 },
+      payload: { status: 'DINING', diningCount: 3 },
     });
   });
 

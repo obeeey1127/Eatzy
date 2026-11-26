@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
   ERROR_CODES,
   type AcceptHandoverResponse,
@@ -17,11 +17,14 @@ import {
   REPOSITORIES,
   type HandoverRecord,
   type MemberWithUser,
+  type NewNotification,
+  type NotificationRecord,
   type Repositories,
 } from '../db/repositories/ports';
 import { isUniqueViolationOf } from '../db/repositories/drizzle-repositories';
 import { RealtimeService } from '../realtime/realtime.service';
 import { PushDispatcherService } from '../realtime/push-dispatcher.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 /** 交接申请默认有效期：24h（docs/05 决策 D-3）。 */
 export const HANDOVER_TTL_MS = 24 * 60 * 60 * 1000;
@@ -56,6 +59,8 @@ export class ChefHandoverService {
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly realtime: RealtimeService,
     private readonly push: PushDispatcherService,
+    /** v2.0 可选站内通知（§7.2 CHEF_HANDOVER_CHANGED）。 */
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   // ============ F9 列表 ============
@@ -137,6 +142,7 @@ export class ChefHandoverService {
     }
 
     let created: HandoverRecord;
+    let createNotices: NotificationRecord[] = [];
     try {
       // 惰性过期必须在事务外落库：否则后续抛错回滚会把 EXPIRED 状态一并撤销，
       // 僵尸 PENDING 继续占住 uq_handover_pending 槽位。
@@ -146,7 +152,7 @@ export class ChefHandoverService {
         if (existing) {
           throw new AppException(ERROR_CODES.FAMILY_HANDOVER_PENDING);
         }
-        return tx.chefHandovers.create({
+        const rec = await tx.chefHandovers.create({
           familyId,
           initiatorId: actorId,
           targetId: body.targetUserId,
@@ -154,6 +160,13 @@ export class ChefHandoverService {
           message: body.message ?? null,
           expiresAt: new Date(now.getTime() + HANDOVER_TTL_MS),
         });
+        createNotices = await this.recordHandoverNotices(tx, {
+          familyId,
+          request: rec,
+          status: 'PENDING',
+          actorId,
+        });
+        return rec;
       });
     } catch (err) {
       // 并发双发起：uq_handover_pending 兜底
@@ -164,6 +177,7 @@ export class ChefHandoverService {
     }
 
     await this.emitChanged(familyId, created, 'PENDING');
+    await this.notifications?.broadcast(createNotices);
     return this.toDto(created, await this.buildNameMap(familyId));
   }
 
@@ -282,10 +296,17 @@ export class ChefHandoverService {
       const family = await tx.families.findById(input.familyId);
       const ownerId = family?.createdBy ?? null;
       const members = await tx.familyMembers.listActive(input.familyId);
+      const notices = await this.recordHandoverNotices(tx, {
+        familyId: input.familyId,
+        request: closed,
+        status: 'ACCEPTED',
+        actorId: input.actorId,
+      });
       return {
         request: closed,
         members: members.map((m) => toMemberDto(m, ownerId)),
         currentChefUserId: newChefId,
+        notices,
       };
     });
 
@@ -296,8 +317,11 @@ export class ChefHandoverService {
       'ACCEPTED',
       result.currentChefUserId,
     );
+    await this.notifications?.broadcast(result.notices);
+    const { notices: _notices, ...accepted } = result;
+    void _notices;
     return {
-      ...result,
+      ...accepted,
       request: this.toDto(result.request, await this.buildNameMap(input.familyId)),
     };
   }
@@ -309,9 +333,10 @@ export class ChefHandoverService {
     actorId: string;
     body: RejectHandoverRequest;
   }): Promise<ChefHandoverRequest> {
-    const closed = await this.closePending(input, 'REJECTED', 'target');
+    const { closed, notices } = await this.closePending(input, 'REJECTED', 'target');
     void input.body;
     await this.emitChanged(input.familyId, closed, 'REJECTED');
+    await this.notifications?.broadcast(notices);
     return this.toDto(closed, await this.buildNameMap(input.familyId));
   }
 
@@ -321,8 +346,9 @@ export class ChefHandoverService {
     requestId: string;
     actorId: string;
   }): Promise<ChefHandoverRequest> {
-    const closed = await this.closePending(input, 'CANCELLED', 'initiator');
+    const { closed, notices } = await this.closePending(input, 'CANCELLED', 'initiator');
     await this.emitChanged(input.familyId, closed, 'CANCELLED');
+    await this.notifications?.broadcast(notices);
     return this.toDto(closed, await this.buildNameMap(input.familyId));
   }
 
@@ -331,7 +357,7 @@ export class ChefHandoverService {
     input: { familyId: string; requestId: string; actorId: string },
     to: Extract<HandoverStatus, 'REJECTED' | 'CANCELLED'>,
     requiredParty: 'target' | 'initiator',
-  ): Promise<HandoverRecord> {
+  ): Promise<{ closed: HandoverRecord; notices: NotificationRecord[] }> {
     return this.runInHandoverTx(input.familyId, async (tx) => {
       const locked = await tx.families.lockForUpdate(input.familyId);
       if (!locked) throw new AppException(ERROR_CODES.FAMILY_NOT_MEMBER);
@@ -365,8 +391,53 @@ export class ChefHandoverService {
       if (!closed) {
         throw new AppException(ERROR_CODES.FAMILY_CHEF_STATE_CONFLICT);
       }
-      return closed;
+      const notices = await this.recordHandoverNotices(tx, {
+        familyId: input.familyId,
+        request: closed,
+        status: to,
+        actorId: input.actorId,
+      });
+      return { closed, notices };
     });
+  }
+
+  /**
+   * v2.0 §7.2：交接状态变化 → 发起人与接收人（排除操作者）的站内通知。
+   * 必须在业务事务内调用（与交接状态同生共死）。
+   */
+  private async recordHandoverNotices(
+    tx: Repositories,
+    input: {
+      familyId: string;
+      request: HandoverRecord;
+      status: HandoverStatus;
+      actorId: string;
+    },
+  ): Promise<NotificationRecord[]> {
+    if (!this.notifications) return [];
+    const members = await tx.familyMembers.listActive(input.familyId);
+    const nameById = new Map(
+      members.map((m) => [m.membership.userId, m.user.nickname] as const),
+    );
+    const recipients = [input.request.initiatorId, input.request.targetId].filter(
+      (id) => id !== input.actorId && nameById.has(id),
+    );
+    if (recipients.length === 0) return [];
+    const initiatorName = nameById.get(input.request.initiatorId) ?? '家人';
+    const targetName = nameById.get(input.request.targetId) ?? '家人';
+    const rows: NewNotification[] = recipients.map((recipientUserId) => ({
+      familyId: input.familyId,
+      recipientUserId,
+      type: 'CHEF_HANDOVER_CHANGED',
+      title: '厨师交接有更新',
+      body: handoverNoticeBody(input.status, initiatorName, targetName),
+      payload: {
+        requestId: input.request.id,
+        status: input.status,
+        direction: input.request.direction,
+      },
+    }));
+    return this.notifications.record(tx, rows);
   }
 
   // ============ 内部 ============
@@ -514,6 +585,27 @@ function handoverPushBody(
       return `${ctx.initiatorName} 撤回了厨师交接申请`;
     case 'EXPIRED':
       return '厨师交接申请已超时失效';
+  }
+}
+
+function handoverNoticeBody(
+  status: HandoverStatus,
+  initiatorName: string,
+  targetName: string,
+): string {
+  switch (status) {
+    case 'PENDING':
+      return `${initiatorName} 发起了厨师交接，请到家人页处理`;
+    case 'ACCEPTED':
+      return `${targetName} 已接手大厨，交接完成`;
+    case 'REJECTED':
+      return '这次厨师交接已被拒绝';
+    case 'CANCELLED':
+      return `${initiatorName} 撤回了厨师交接`;
+    case 'EXPIRED':
+      return '厨师交接申请已超时失效';
+    default:
+      return '厨师交接状态有更新';
   }
 }
 

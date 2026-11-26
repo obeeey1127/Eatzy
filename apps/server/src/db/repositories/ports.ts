@@ -10,11 +10,13 @@ import type {
   MealType,
   MemberRole,
   MemberStatus,
+  NotificationType,
   OrderStatus,
   OrderWish,
   PushProvider,
   ReviewRating,
   ReviewReaction,
+  ServeTimePlan,
   UnitGroup,
   UserStatus,
 } from '@eatzy/shared';
@@ -108,7 +110,58 @@ export interface MealAttendanceRecord {
   mealType: MealType;
   userId: string;
   status: AttendanceStatus;
+  /** v2.0 个人期望开饭时间 HH:mm；NOT_DINING 时恒为 NULL。 */
+  expectedServeTime: string | null;
   updatedAt: Date;
+}
+
+/** v2.0 站内通知记录（按接收人落库）。 */
+export interface NotificationRecord {
+  id: string;
+  familyId: string;
+  recipientUserId: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  orderId: string | null;
+  mealDate: string | null;
+  mealType: MealType | null;
+  payload: Record<string, unknown>;
+  dedupeKey: string | null;
+  readAt: Date | null;
+  createdAt: Date;
+  /** 列表渲染用：家庭名（joined，非持久化字段）。 */
+  familyName?: string | null;
+}
+
+/** v2.0 新建通知入参（id / createdAt 由实现生成或缺省）。 */
+export interface NewNotification {
+  familyId: string;
+  recipientUserId: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  orderId?: string | null;
+  mealDate?: string | null;
+  mealType?: MealType | null;
+  payload?: Record<string, unknown>;
+  dedupeKey?: string | null;
+  createdAt?: Date;
+}
+
+export interface NotificationListInput {
+  recipientUserId: string;
+  /** base64(`createdAtISO|id`) 游标，向后翻页。 */
+  cursor?: string;
+  limit: number;
+  unreadOnly?: boolean;
+  /** 可选：仅某个家庭；缺省跨家庭。 */
+  familyId?: string;
+}
+
+export interface NotificationListResult {
+  items: NotificationRecord[];
+  nextCursor: string | null;
 }
 
 export interface InviteCodeRecord {
@@ -266,6 +319,8 @@ export interface MealOrderDetail {
   items: OrderItemWithRequester[];
   /** v1.5：本单已提交的评价（含 15 天自动默认好评）。 */
   reviews?: CookingReviewWithAuthor[];
+  /** v2.0：本单综合开饭时间计划（含每人期望明细与晚到名单）。 */
+  serveTimePlan?: ServeTimePlan | null;
 }
 
 /** 厨师交接申请记录。 */
@@ -503,8 +558,27 @@ export interface MealAttendanceRepository {
     mealType: MealType;
     userId: string;
     status: AttendanceStatus;
+    /**
+     * v2.0 个人期望开饭时间：
+     * - `undefined` = 保留原值（只在状态切换时不动期望）
+     * - `null` = 清空
+     * - `HH:mm` = 写入
+     */
+    expectedServeTime?: string | null;
     now: Date;
   }): Promise<MealAttendanceRecord>;
+  /**
+   * v2.0：仅更新某 (slot, user) 行的期望开饭时间；行不存在时返回 null。
+   * `expectedServeTime = null` 表示清空。
+   */
+  updateExpectedServeTime(input: {
+    familyId: string;
+    mealDate: string;
+    mealType: MealType;
+    userId: string;
+    expectedServeTime: string | null;
+    now: Date;
+  }): Promise<MealAttendanceRecord | null>;
 }
 
 export interface ChefHandoverRepository {
@@ -700,6 +774,17 @@ export interface MealOrderListFilters {
 }
 
 export interface MealOrderRepository {
+  /**
+   * v2.0 餐次级串行锁（在事务最开始获取，持有至事务结束）。
+   *
+   * PG 实现：`SELECT pg_advisory_xact_lock(hashtext($familyId), hashtext($date||':'||$type))`。
+   * In-Memory 实现：按 `slotKey` 的 Promise 链串行队列（持有至事务提交，供单测量化并发）。
+   */
+  slotLock(
+    familyId: string,
+    mealDate: string,
+    mealType: MealType,
+  ): Promise<void>;
   /** 某餐次的「活跃」订单（status <> CANCELLED），最多一张。 */
   findActiveBySlot(
     familyId: string,
@@ -827,6 +912,14 @@ export interface OrderItemRepository {
     itemId: string;
     requesterId: string;
   }): Promise<boolean>;
+  /**
+   * v2.0（O19 自动退菜）：物理删除某人在本单的全部非 REJECTED 明细，
+   * 返回被删明细的 `{ id, dishName }`（供通知/Toast 展示菜名）。
+   */
+  deleteActiveByRequester(
+    orderId: string,
+    requesterId: string,
+  ): Promise<{ id: string; dishName: string }[]>;
   countPending(orderId: string): Promise<number>;
   countActive(orderId: string): Promise<number>;
   /**
@@ -895,7 +988,27 @@ export interface Repositories {
   mealOrders: MealOrderRepository;
   orderItems: OrderItemRepository;
   shoppingList: ShoppingListRepository;
+  notifications: NotificationRepository;
   transaction<T>(fn: (tx: Repositories) => Promise<T>): Promise<T>;
+}
+
+/** v2.0 站内通知仓库（按接收人隔离；幂等已读、只清本人未读）。 */
+export interface NotificationRepository {
+  createMany(rows: NewNotification[]): Promise<NotificationRecord[]>;
+  /** 按接收人倒序游标分页（created_at DESC, id DESC），附带家庭名。 */
+  listByRecipient(input: NotificationListInput): Promise<NotificationListResult>;
+  countUnread(recipientUserId: string): Promise<number>;
+  /**
+   * 单条已读（幂等）：仅当 id 且属接收人时命中；已读再次调用保持原 readAt。
+   * 未命中（不存在 / 非本人）返回 null → 服务层转 E6001（不泄露他人通知存在性）。
+   */
+  markRead(
+    id: string,
+    recipientUserId: string,
+    at: Date,
+  ): Promise<NotificationRecord | null>;
+  /** 全部已读：仅清本人未读，返回本次更新条数。 */
+  markAllRead(recipientUserId: string, at: Date): Promise<number>;
 }
 
 export const REPOSITORIES = Symbol('REPOSITORIES');

@@ -9,7 +9,8 @@ export type PushEvent =
   | 'order.completed'
   | 'order.wish.replied'
   | 'order.review.added'
-  | 'chef.handover.changed';
+  | 'chef.handover.changed'
+  | 'notification.created';
 
 export interface PushMessage {
   event: PushEvent;
@@ -17,6 +18,8 @@ export interface PushMessage {
   title: string;
   body: string;
   data?: Record<string, unknown>;
+  /** v2.0：定向推送的接收人（站内通知按用户房间投递；空/缺省表示家庭级广播）。 */
+  recipientUserIds?: string[];
 }
 
 /** 可注入推送派发端口：默认只写日志，预留 APNs / 厂商通道接线位。 */

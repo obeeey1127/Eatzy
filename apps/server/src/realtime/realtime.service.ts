@@ -36,6 +36,32 @@ export class RealtimeService implements RealtimeBroadcaster {
     return `family:${familyId}`;
   }
 
+  /** v2.0：按用户房间投递（站内通知等私人消息，绝不发到家庭房间）。 */
+  userRoom(userId: string): string {
+    return `user:${userId}`;
+  }
+
+  /** v2.0：向单个用户的房间投递事件（隐私边界：只有本人 socket 在 `user:{id}`）。 */
+  emitToUser(
+    userId: string,
+    event: WsEventName,
+    payload: Record<string, unknown>,
+  ): void {
+    if (!this.server) {
+      this.logger.debug(`realtime not attached; drop ${event} -> user:${userId}`);
+      return;
+    }
+    try {
+      this.server.to(this.userRoom(userId)).emit(event, payload);
+    } catch (err) {
+      this.logger.warn(
+        `realtime emitToUser failed (${event}): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
   emitToFamily(
     familyId: string,
     event: WsEventName,
@@ -114,5 +140,19 @@ export class RealtimeService implements RealtimeBroadcaster {
     payload: Record<string, unknown>,
   ): void {
     this.emitToFamily(familyId, WS_EVENTS.MEAL_ATTENDANCE_UPDATED, payload);
+  }
+  /** v2.0：改「不回家」后撤回菜品事件。 */
+  orderAttendanceWithdrawn(
+    familyId: string,
+    payload: Record<string, unknown>,
+  ): void {
+    this.emitToFamily(familyId, WS_EVENTS.ORDER_ATTENDANCE_WITHDRAWN, payload);
+  }
+  /** v2.0：站内通知创建（发到用户房间，不泄露给其他家庭成员）。 */
+  notificationCreated(
+    userId: string,
+    payload: Record<string, unknown>,
+  ): void {
+    this.emitToUser(userId, WS_EVENTS.NOTIFICATION_CREATED, payload);
   }
 }

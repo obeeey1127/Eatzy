@@ -19,6 +19,7 @@ import {
   REPOSITORIES,
   type FamilyRecord,
   type MemberWithUser,
+  type NewNotification,
   type Repositories,
 } from '../db/repositories/ports';
 import {
@@ -26,6 +27,7 @@ import {
   type ContinuityOutcome,
 } from './chef-continuity.service';
 import type { RealtimeService } from '../realtime/realtime.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 /** 去混淆字符集：去掉 I/O/0/1，避免口头/手抄歧义。 */
 const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -47,6 +49,8 @@ export class FamilyService {
     private readonly continuity: ChefContinuityService,
     /** 可选实时广播：单测可不注入，成员变更事件因此变成 no-op。 */
     @Optional() private readonly realtime?: RealtimeService,
+    /** v2.0 可选站内通知：成员变动写入接收人的通知中心。 */
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   // ============ F1 创建家庭 ============
@@ -111,7 +115,7 @@ export class FamilyService {
     }
 
     // 占用名额 + 写入成员必须原子：名额被占用但成员写入失败会造成邀请码泄漏
-    return this.repos.transaction(async (tx) => {
+    const joined = await this.repos.transaction(async (tx) => {
       const consumed = await tx.inviteCodes.consumeUse(invite.id);
       if (!consumed) throw new AppException(ERROR_CODES.FAMILY_INVITE_INVALID);
 
@@ -136,6 +140,15 @@ export class FamilyService {
         role: membership.role,
       };
     });
+
+    const joiner = await this.repos.users.findById(input.userId);
+    await this.notifyMemberChanged({
+      familyId: invite.familyId,
+      actorId: input.userId,
+      changeType: 'join',
+      userName: joiner?.nickname ?? '新成员',
+    });
+    return joined;
   }
 
   // ============ F4 生成邀请码（CHEF） ============
@@ -216,11 +229,19 @@ export class FamilyService {
   async removeMember(input: {
     familyId: string;
     targetUserId: string;
+    /** 操作者（大厨）；用于把操作用户排除在通知接收人之外。 */
+    actorId?: string;
   }): Promise<ContinuityOutcome> {
     const target = await this.repos.users.findById(input.targetUserId);
     const outcome = await this.continuity.removeMember(input);
     this.realtime?.familyMemberChanged(input.familyId, {
       type: 'leave',
+      userName: target?.nickname ?? '已注销用户',
+    });
+    await this.notifyMemberChanged({
+      familyId: input.familyId,
+      actorId: input.actorId ?? null,
+      changeType: 'leave',
       userName: target?.nickname ?? '已注销用户',
     });
     return outcome;
@@ -237,11 +258,56 @@ export class FamilyService {
       type: 'leave',
       userName: leaver?.nickname ?? '已注销用户',
     });
+    await this.notifyMemberChanged({
+      familyId: input.familyId,
+      actorId: input.userId,
+      changeType: 'leave',
+      userName: leaver?.nickname ?? '已注销用户',
+    });
     return {
       left: true,
       familyDormant: outcome.familyDormant,
       transferredOwnerTo: outcome.transferredOwnerTo,
     };
+  }
+
+  /**
+   * v2.0 §7.2：成员加入/离开写入全体活跃成员的通知中心（排除操作者）。
+   * 业务已提交，这里用独立事务写通知并广播；通知失败不影响家庭操作。
+   */
+  private async notifyMemberChanged(input: {
+    familyId: string;
+    actorId: string | null;
+    changeType: 'join' | 'leave' | 'role';
+    userName: string;
+  }): Promise<void> {
+    if (!this.notifications) return;
+    try {
+      const members = await this.repos.familyMembers.listActive(input.familyId);
+      const rows: NewNotification[] = members
+        .filter((m) => m.membership.userId !== input.actorId)
+        .map((m) => ({
+          familyId: input.familyId,
+          recipientUserId: m.membership.userId,
+          type: 'FAMILY_MEMBER_CHANGED',
+          title: '家人变动',
+          body:
+            input.changeType === 'join'
+              ? `${input.userName} 加入了家庭`
+              : `${input.userName} 退出了家庭`,
+          payload: {
+            changeType: input.changeType,
+            subjectName: input.userName,
+          },
+        }));
+      if (rows.length === 0) return;
+      const records = await this.repos.transaction((tx) =>
+        this.notifications!.record(tx, rows),
+      );
+      await this.notifications.broadcast(records);
+    } catch {
+      // 通知是业务结果的附属证据，失败不反向影响家庭操作。
+    }
   }
 
   private toFamily(

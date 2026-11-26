@@ -8,6 +8,7 @@ import { OrdersModule } from './orders/orders.module';
 import { UploadsModule } from './uploads/uploads.module';
 import { DevicesModule } from './devices/devices.module';
 import { RealtimeModule } from './realtime/realtime.module';
+import { NotificationsModule } from './notifications/notifications.module';
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { RealtimeModule } from './realtime/realtime.module';
     UploadsModule,
     DevicesModule,
     RealtimeModule,
+    NotificationsModule,
   ],
   controllers: [HealthController],
   providers: [],

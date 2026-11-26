@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import {
   AUTO_REVIEW_DAYS,
@@ -6,6 +6,7 @@ import {
   MEAL_CUTOFF_TIMES,
   MEAL_TYPE_LABELS,
   REVIEW_RATING_LABELS,
+  isServeTimeWithinMealWindow,
   type AddManualShoppingItemRequest,
   type ApproveOrderResponse,
   type CreateCookingReviewRequest,
@@ -24,6 +25,7 @@ import {
   type OrderWishInput,
   type ReplyOrderWishRequest,
   type ReviewRating,
+  type ServeTimePlan,
   type ShoppingListGroup,
   type ShoppingListItem,
   type ShoppingListResponse,
@@ -39,6 +41,8 @@ import {
   type MealOrderDetail,
   type MealOrderListFilters,
   type MealOrderRecord,
+  type NewNotification,
+  type NotificationRecord,
   type OrderItemRecord,
   type Repositories,
   type ShoppingListRecord,
@@ -55,7 +59,11 @@ import {
 import { normalizeIngredientName } from '../ingredients/ingredient-normalizer';
 import { RealtimeService } from '../realtime/realtime.service';
 import { PushDispatcherService } from '../realtime/push-dispatcher.service';
-import { countDiningMembers } from './meal-attendance.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import {
+  buildServeTimePlanForSlot,
+  countDiningMembers,
+} from './meal-attendance.service';
 
 const CATEGORY_ORDER = ['MAIN', 'AUXILIARY', 'SEASONING'] as const;
 
@@ -147,6 +155,7 @@ function buildWishes(input: {
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
+  private readonly notifications: NotificationsService;
 
   constructor(
     @Inject(REPOSITORIES) private readonly repos: Repositories,
@@ -154,7 +163,12 @@ export class OrdersService {
     private readonly merge: IngredientMergeService,
     private readonly realtime: RealtimeService,
     private readonly push: PushDispatcherService,
-  ) {}
+    @Optional() notifications?: NotificationsService,
+  ) {
+    this.notifications =
+      notifications ??
+      new NotificationsService(this.repos, this.realtime, this.clock, this.push);
+  }
 
   // ============ O1 查餐次订单 ============
   async list(familyId: string, query: OrderQuery): Promise<OrderListResponse> {
@@ -179,8 +193,10 @@ export class OrdersService {
     const orders = await this.repos.mealOrders.list(familyId, filters);
     // v1.5：扫一遍待物化的 15 天自动默认好评，保证列表读到的就是最新状态。
     await this.ensureAutoDefaultReviews(familyId, orders);
+    // v2.0：按日期批量查 attendance 计算 serveTimePlan（同日最多 1 次查询，无 N+1）。
+    const planMap = await this.loadServeTimePlans(familyId, orders);
     const details = await Promise.all(
-      orders.map((order) => this.buildDetail(familyId, order)),
+      orders.map((order) => this.buildDetail(familyId, order, planMap)),
     );
     return { orders: details.map((d) => this.toMealOrderDto(d)) };
   }
@@ -200,6 +216,19 @@ export class OrdersService {
 
     // v1.4：一顿饭一道菜只点一次。先做与 DB 无关的入参校验（quantity 恒为 1）。
     this.assertItemQuantityIsOne(body.items);
+
+    // v2.0：携带的个人期望时间必须落在本餐合理窗口内（E4012）。
+    if (
+      body.expectedServeTime !== undefined &&
+      body.expectedServeTime !== null &&
+      !isServeTimeWithinMealWindow(body.mealType, body.expectedServeTime)
+    ) {
+      throw new AppException(
+        ERROR_CODES.ORDER_SERVE_TIME_OUT_OF_WINDOW,
+        undefined,
+        { mealType: body.mealType, expectedServeTime: body.expectedServeTime },
+      );
+    }
 
     // v1.8：食客必须先确认本餐回家吃饭（大厨默认吃饭，免校验）；
     // 同时实时计算本餐就餐人数，订单人数不再信任前端传值。
@@ -288,12 +317,29 @@ export class OrdersService {
       items: OrderItemRecord[];
       newWishCount: number;
       appended: boolean;
+      notifications: NotificationRecord[];
     };
     try {
       result = await this.repos.transaction(async (tx) => {
+        // v2.0：餐次级串行锁（与 O19 / O20 串行，杜绝「不回家的人又被加菜」）。
+        await tx.mealOrders.slotLock(familyId, body.mealDate, body.mealType);
         // 事务内锁当前厨师并重做归属校验（安全边界，见 docs/05 §3.1.4）
         const chef = await this.requireLockedChef(tx, familyId);
         await this.assertDishesOwnedBy(tx, familyId, body.items, chef);
+        // v2.0：先写当前用户的个人期望时间（不覆盖他人），再聚合计算订单物化值。
+        await this.upsertRequesterServeTime(tx, {
+          familyId,
+          userId,
+          mealDate: body.mealDate,
+          mealType: body.mealType,
+          expectedServeTime: body.expectedServeTime,
+        });
+        const plan = await this.computePlanFromTx(
+          tx,
+          familyId,
+          body.mealDate,
+          body.mealType,
+        );
         const order = await tx.mealOrders.create({
           familyId,
           mealDate: body.mealDate,
@@ -301,7 +347,8 @@ export class OrdersService {
           note: body.note ?? null,
           // v1.8：人数以实时确认回家吃饭人数为准（至少 1 人）。
           dinersCount: liveDinersCount,
-          expectedServeTime: body.expectedServeTime ?? null,
+          // v2.0：订单时间 = 综合建议（物化投影），客户端不再直写。
+          expectedServeTime: plan.suggestedServeTime,
           tasteTags,
           wishRequests: newWishes,
           chefUserId: chef,
@@ -315,11 +362,24 @@ export class OrdersService {
                 requesterId: userId,
                 rows: dishSnapshots,
               });
+        const notificationRows = await this.buildOrderSubmittedNotifications(tx, {
+          familyId,
+          orderId: order.id,
+          mealDate: body.mealDate,
+          mealType: body.mealType,
+          requesterId: userId,
+          requesterName: input.userName,
+          chefId: chef,
+          itemNames: dishSnapshots.map((d) => d.dishName),
+          wishCount: newWishes.length,
+        });
+        const records = await this.notifications.record(tx, notificationRows);
         return {
           order,
           items,
           newWishCount: newWishes.length,
           appended: false,
+          notifications: records,
         };
       });
     } catch (err) {
@@ -352,6 +412,7 @@ export class OrdersService {
       result.items,
       result.newWishCount,
       result.appended,
+      result.notifications,
     );
   }
 
@@ -383,8 +444,14 @@ export class OrdersService {
     if (input.order.status === 'COMPLETED') {
       throw new AppException(ERROR_CODES.ORDER_SLOT_CLOSED);
     }
+    if (input.order.status === 'APPROVED') {
+      // v2.0：已开火不能再加菜（与 LOCKED 的 E4003 区分开）。
+      throw new AppException(ERROR_CODES.ORDER_ALREADY_COOKING, undefined, {
+        status: input.order.status,
+      });
+    }
     if (input.order.status !== 'OPEN') {
-      // LOCKED / APPROVED
+      // LOCKED
       throw new AppException(ERROR_CODES.ORDER_LOCKED_FOR_EDIT, undefined, {
         status: input.order.status,
       });
@@ -394,6 +461,8 @@ export class OrdersService {
     this.assertWishCapacity(input.order.wishRequests, newWishes);
 
     const result = await this.repos.transaction(async (tx) => {
+      // v2.0：餐次级串行锁（与 O19 / O20 串行）。
+      await tx.mealOrders.slotLock(familyId, input.order.mealDate, input.order.mealType);
       // 事务内锁当前厨师 + 重做归属校验
       const chef = await this.requireLockedChef(tx, familyId);
       await this.assertDishesOwnedBy(tx, familyId, body.items, chef);
@@ -411,47 +480,111 @@ export class OrdersService {
       const fresh =
         (await tx.mealOrders.findByIdInFamily(familyId, input.order.id)) ??
         input.order;
-      this.assertWishCapacity(fresh.wishRequests, newWishes);
 
-      const mergedTasteTags = mergeTasteTags(
-        fresh.tasteTags,
-        input.tasteTags,
-        TASTE_TAGS_MERGED_LIMIT,
-      );
-      const mergedWishes = [...fresh.wishRequests, ...newWishes];
+      // v2.0 并发防线：事务外读到的状态可能在拿锁前已被 O19 改写。
+      // CANCELLED（被自动取消）→ 落到新单；其余非 OPEN 状态按原错误码拒绝。
+      if (fresh.status !== 'OPEN' && fresh.status !== 'CANCELLED') {
+        if (fresh.status === 'APPROVED') {
+          throw new AppException(ERROR_CODES.ORDER_ALREADY_COOKING, undefined, {
+            status: fresh.status,
+          });
+        }
+        if (fresh.status === 'COMPLETED') {
+          throw new AppException(ERROR_CODES.ORDER_SLOT_CLOSED, undefined, {
+            status: fresh.status,
+          });
+        }
+        throw new AppException(ERROR_CODES.ORDER_LOCKED_FOR_EDIT, undefined, {
+          status: fresh.status,
+        });
+      }
+      if (fresh.status === 'OPEN') {
+        this.assertWishCapacity(fresh.wishRequests, newWishes);
+      }
 
-      // 原单无备注而本次带备注 → 更新；元数据按「本次是否显式提供」覆盖/并集。
-      const note = body.note && !fresh.note ? body.note : undefined;
-      const updated = await tx.mealOrders.updateMetadataAndWishes(
+      // v2.0：写当前用户的个人期望时间（不覆盖他人），再聚合计算。
+      await this.upsertRequesterServeTime(tx, {
         familyId,
-        fresh.id,
-        {
-          ...(note !== undefined ? { note } : {}),
-          // v1.8：追加时同样以实时确认回家吃饭人数覆盖旧值。
-          dinersCount: input.dinersCount,
-          ...(body.expectedServeTime !== undefined
-            ? { expectedServeTime: body.expectedServeTime }
-            : {}),
-          ...(input.tasteTags.length > 0
-            ? { tasteTags: mergedTasteTags }
-            : {}),
-          ...(newWishes.length > 0 ? { wishRequests: mergedWishes } : {}),
-        },
+        userId,
+        mealDate: fresh.mealDate,
+        mealType: fresh.mealType,
+        expectedServeTime: body.expectedServeTime,
+      });
+      const plan = await this.computePlanFromTx(
+        tx,
+        familyId,
+        fresh.mealDate,
+        fresh.mealType,
       );
+
+      let targetOrder: MealOrderRecord;
+      if (fresh.status === 'CANCELLED') {
+        // 空单已被 O19 自动取消：本次点菜开一张新单（餐次锁已持有，无唯一键竞争）。
+        targetOrder = await tx.mealOrders.create({
+          familyId,
+          mealDate: fresh.mealDate,
+          mealType: fresh.mealType,
+          note: body.note ?? null,
+          dinersCount: input.dinersCount,
+          expectedServeTime: plan.suggestedServeTime,
+          tasteTags: input.tasteTags,
+          wishRequests: newWishes,
+          chefUserId: chef,
+        });
+      } else {
+        const mergedTasteTags = mergeTasteTags(
+          fresh.tasteTags,
+          input.tasteTags,
+          TASTE_TAGS_MERGED_LIMIT,
+        );
+        const mergedWishes = [...fresh.wishRequests, ...newWishes];
+
+        // 原单无备注而本次带备注 → 更新；元数据按「本次是否显式提供」覆盖/并集。
+        const note = body.note && !fresh.note ? body.note : undefined;
+        const updated = await tx.mealOrders.updateMetadataAndWishes(
+          familyId,
+          fresh.id,
+          {
+            ...(note !== undefined ? { note } : {}),
+            // v1.8：追加时同样以实时确认回家吃饭人数覆盖旧值。
+            dinersCount: input.dinersCount,
+            // v2.0：订单时间恒为综合建议（物化投影）。
+            expectedServeTime: plan.suggestedServeTime,
+            ...(input.tasteTags.length > 0
+              ? { tasteTags: mergedTasteTags }
+              : {}),
+            ...(newWishes.length > 0 ? { wishRequests: mergedWishes } : {}),
+          },
+        );
+        targetOrder = updated ?? fresh;
+      }
 
       const items =
         dishSnapshots.length === 0
           ? []
           : await this.createItemsGuarded(tx, familyId, {
-              orderId: fresh.id,
+              orderId: targetOrder.id,
               requesterId: userId,
               rows: dishSnapshots,
             });
+      const notificationRows = await this.buildOrderSubmittedNotifications(tx, {
+        familyId,
+        orderId: targetOrder.id,
+        mealDate: targetOrder.mealDate,
+        mealType: targetOrder.mealType,
+        requesterId: userId,
+        requesterName: input.userName,
+        chefId: chef,
+        itemNames: dishSnapshots.map((d) => d.dishName),
+        wishCount: newWishes.length,
+      });
+      const records = await this.notifications.record(tx, notificationRows);
       return {
-        order: updated ?? fresh,
+        order: targetOrder,
         items,
         newWishCount: newWishes.length,
-        appended: true,
+        appended: fresh.status === 'OPEN',
+        notifications: records,
       };
     });
     return this.finishSubmission(
@@ -462,6 +595,7 @@ export class OrdersService {
       result.items,
       result.newWishCount,
       result.appended,
+      result.notifications,
     );
   }
 
@@ -639,7 +773,7 @@ export class OrdersService {
     }
   }
 
-  /** 提交后的统一收尾：DTO 映射 + WS 广播 + 推送。 */
+  /** 提交后的统一收尾：DTO 映射 + WS 广播 + 推送 + 通知广播。 */
   private async finishSubmission(
     userName: string,
     familyId: string,
@@ -648,6 +782,7 @@ export class OrdersService {
     items: OrderItemRecord[],
     newWishCount: number,
     appended: boolean,
+    notificationRecords: NotificationRecord[] = [],
   ): Promise<CreateOrAppendOrderResponse> {
     // v1.8：批量补菜品封面，供食客三餐看板直接展示食物图片。
     const coverMap = await this.loadDishCoverMap(
@@ -682,6 +817,8 @@ export class OrdersService {
       data: { orderId },
     });
 
+    await this.notifications.broadcast(notificationRecords);
+
     return {
       orderId,
       status: order.status,
@@ -689,6 +826,144 @@ export class OrdersService {
       items: itemsWithName,
       wishRequests: order.wishRequests,
     };
+  }
+
+  // ============ v2.0 多期望时间的内部工具 ============
+  /**
+   * v2.0：把「本次点单携带的个人期望时间」写入当前用户的 attendance 行（保留 status）。
+   * `expectedServeTime === undefined` 时不触碰（沿用既有个人期望）。
+   */
+  private async upsertRequesterServeTime(
+    tx: Repositories,
+    input: {
+      familyId: string;
+      userId: string;
+      mealDate: string;
+      mealType: MealType;
+      expectedServeTime: string | null | undefined;
+    },
+  ): Promise<void> {
+    if (input.expectedServeTime === undefined) return;
+    const existing = await tx.mealAttendances.findBySlotAndUser(
+      input.familyId,
+      input.mealDate,
+      input.mealType,
+      input.userId,
+    );
+    await tx.mealAttendances.upsert({
+      familyId: input.familyId,
+      mealDate: input.mealDate,
+      mealType: input.mealType,
+      userId: input.userId,
+      status: existing?.status ?? 'DINING',
+      expectedServeTime: input.expectedServeTime,
+      now: this.clock.now(),
+    });
+  }
+
+  /** v2.0：事务内按餐次聚合计算综合建议开饭时间。 */
+  private async computePlanFromTx(
+    tx: Repositories,
+    familyId: string,
+    mealDate: string,
+    mealType: MealType,
+  ): Promise<ServeTimePlan> {
+    const [members, records] = await Promise.all([
+      tx.familyMembers.listActive(familyId),
+      tx.mealAttendances.listBySlot(familyId, mealDate, mealType),
+    ]);
+    return buildServeTimePlanForSlot(members, records, mealType);
+  }
+
+  /** v2.0：O2 提交后给当前大厨落「新点单」通知（不推给自己）。 */
+  private async buildOrderSubmittedNotifications(
+    tx: Repositories,
+    input: {
+      familyId: string;
+      orderId: string;
+      mealDate: string;
+      mealType: MealType;
+      requesterId: string;
+      requesterName: string;
+      chefId: string;
+      itemNames: string[];
+      wishCount: number;
+    },
+  ): Promise<NewNotification[]> {
+    if (input.chefId === input.requesterId) return [];
+    const parts: string[] = [];
+    if (input.itemNames.length > 0) parts.push(`${input.itemNames.length} 道菜`);
+    if (input.wishCount > 0) parts.push(`${input.wishCount} 条心愿`);
+    return [
+      {
+        familyId: input.familyId,
+        recipientUserId: input.chefId,
+        type: 'ORDER_SUBMITTED',
+        title: '有新的点单啦',
+        body: `${input.requesterName} 提交了点单（${
+          parts.join('、') || '新的点单'
+        }）`,
+        orderId: input.orderId,
+        mealDate: input.mealDate,
+        mealType: input.mealType,
+      },
+    ];
+  }
+
+  /** v2.0：除操作者外的全部活跃成员（锁单/开火/完成/取消的通知接收人）。 */
+  private async activeOthers(
+    tx: Repositories,
+    familyId: string,
+    excludeUserId: string,
+  ): Promise<string[]> {
+    const members = await tx.familyMembers.listActive(familyId);
+    return members
+      .filter((m) => m.membership.userId !== excludeUserId)
+      .map((m) => m.membership.userId);
+  }
+
+  /** v2.0：给「除操作者外全部活跃成员」各落一条同文案通知。 */
+  private async buildMembersNotificationRows(
+    tx: Repositories,
+    input: {
+      familyId: string;
+      type: NewNotification['type'];
+      title: string;
+      body: string;
+      order: MealOrderRecord;
+      excludeUserId: string;
+    },
+  ): Promise<NewNotification[]> {
+    const recipients = await this.activeOthers(
+      tx,
+      input.familyId,
+      input.excludeUserId,
+    );
+    return recipients.map((recipientUserId) => ({
+      familyId: input.familyId,
+      recipientUserId,
+      type: input.type,
+      title: input.title,
+      body: input.body,
+      orderId: input.order.id,
+      mealDate: input.order.mealDate,
+      mealType: input.order.mealType,
+    }));
+  }
+
+  /** v2.0：事务外落通知（用于未包事务的单步写路径）。 */
+  private async notifyAndBroadcast(rows: NewNotification[]): Promise<void> {
+    if (rows.length === 0) return;
+    try {
+      const records = await this.repos.notifications.createMany(rows);
+      await this.notifications.broadcast(records);
+    } catch (err) {
+      this.logger.warn(
+        `notifyAndBroadcast failed: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
   }
 
   // ============ O3 订单详情 ============
@@ -903,6 +1178,20 @@ export class OrdersService {
       body: `${input.chefName} 处理了「${updated.dishName}」`,
       data: { orderId: input.orderId, itemId: input.itemId },
     });
+    if (updated.requesterId !== input.chefId) {
+      await this.notifyAndBroadcast([
+        {
+          familyId: input.familyId,
+          recipientUserId: updated.requesterId,
+          type: 'ORDER_ITEM_DECIDED',
+          title: '你的菜品有结果啦',
+          body: `${input.chefName} 处理了「${updated.dishName}」`,
+          orderId: input.orderId,
+          mealDate: order.mealDate,
+          mealType: order.mealType,
+        },
+      ]);
+    }
 
     return this.toOrderItemDto(
       await this.withDishCover(input.familyId, updated),
@@ -924,7 +1213,7 @@ export class OrdersService {
       });
     }
 
-    const locked = await this.repos.transaction(async (tx) => {
+    const lockedResult = await this.repos.transaction(async (tx) => {
       // 事务内二次校验「零 PENDING 明细」（防另一端刚插入新明细）。
       const pending = await tx.orderItems.countPending(input.orderId);
       if (pending > 0) {
@@ -933,14 +1222,29 @@ export class OrdersService {
           hint: '仍有待审批菜品，请先处理完再锁单',
         });
       }
-      return tx.mealOrders.transition(input.familyId, input.orderId, {
+      const transitioned = await tx.mealOrders.transition(input.familyId, input.orderId, {
         from: 'OPEN',
         to: 'LOCKED',
         version: order.version,
         lockedBy: input.chefId,
         lockedAt: this.clock.now(),
       });
+      const records = transitioned
+        ? await this.notifications.record(
+            tx,
+            await this.buildMembersNotificationRows(tx, {
+              familyId: input.familyId,
+              type: 'ORDER_LOCKED',
+              title: '这餐已锁单',
+              body: `${input.chefName} 已锁定 ${transitioned.mealDate} 的点单，准备开火啦`,
+              order: transitioned,
+              excludeUserId: input.chefId,
+            }),
+          )
+        : [];
+      return { order: transitioned, records };
     });
+    const locked = lockedResult.order;
     if (!locked) {
       throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT);
     }
@@ -949,6 +1253,7 @@ export class OrdersService {
       orderId: input.orderId,
       byName: input.chefName,
     });
+    await this.notifications.broadcast(lockedResult.records);
     return this.toMealOrderDto(await this.buildDetail(input.familyId, locked));
   }
 
@@ -1012,7 +1317,18 @@ export class OrdersService {
       // 不改变配料所属分类，因此这里始终按 merged 的 category 统计。
       const summary = { MAIN: 0, AUXILIARY: 0, SEASONING: 0 };
       for (const item of merged) summary[item.category] += 1;
-      return { transitioned, summary };
+      const records = await this.notifications.record(
+        tx,
+        await this.buildMembersNotificationRows(tx, {
+          familyId: input.familyId,
+          type: 'ORDER_APPROVED',
+          title: '大厨已开火',
+          body: `${transitioned.mealDate} 的饭菜已经开火，等开饭吧`,
+          order: transitioned,
+          excludeUserId: input.chefId,
+        }),
+      );
+      return { transitioned, summary, records };
     });
 
     this.realtime.orderApproved(input.familyId, {
@@ -1029,6 +1345,7 @@ export class OrdersService {
       }已确认`,
       data: { orderId: input.orderId },
     });
+    await this.notifications.broadcast(approved.records);
 
     return {
       orderId: input.orderId,
@@ -1037,7 +1354,6 @@ export class OrdersService {
       shoppingListSummary: approved.summary,
     };
   }
-
   // ============ O17 一键同意并开火 ============
   async fastApprove(input: {
     familyId: string;
@@ -1144,11 +1460,23 @@ export class OrdersService {
       // isPantryStaple 的覆盖值只影响展示分组，不影响分类归属。
       const summary = { MAIN: 0, AUXILIARY: 0, SEASONING: 0 };
       for (const item of merged) summary[item.category] += 1;
+      const records = await this.notifications.record(
+        tx,
+        await this.buildMembersNotificationRows(tx, {
+          familyId: input.familyId,
+          type: 'ORDER_APPROVED',
+          title: '大厨已开火',
+          body: `${transitioned.mealDate} 的饭菜已经开火，等开饭吧`,
+          order: transitioned,
+          excludeUserId: input.chefId,
+        }),
+      );
       return {
         transitioned,
         summary,
         autoConfirmedItemCount,
         autoAcceptedWishCount,
+        records,
       };
     });
 
@@ -1166,6 +1494,7 @@ export class OrdersService {
       }已确认`,
       data: { orderId: input.orderId },
     });
+    await this.notifications.broadcast(result.records);
 
     return {
       orderId: input.orderId,
@@ -1230,7 +1559,7 @@ export class OrdersService {
     }
 
     let dishCount = 0;
-    const completed = await this.repos.transaction(async (tx) => {
+    const completeResult = await this.repos.transaction(async (tx) => {
       const transitioned = await tx.mealOrders.transition(
         input.familyId,
         input.orderId,
@@ -1252,8 +1581,20 @@ export class OrdersService {
         await tx.dishes.incrementCookCount(input.familyId, item.dishId);
       }
       dishCount = cooked.length;
-      return transitioned;
+      const records = await this.notifications.record(
+        tx,
+        await this.buildMembersNotificationRows(tx, {
+          familyId: input.familyId,
+          type: 'ORDER_COMPLETED',
+          title: '开饭啦！',
+          body: `${input.chefName} 已做好 ${transitioned.mealDate} 的饭菜，快来用餐并给菜品打分吧`,
+          order: transitioned,
+          excludeUserId: input.chefId,
+        }),
+      );
+      return { transitioned, records };
     });
+    const completed = completeResult.transitioned;
 
     // v1.5（Item #8）：大厨出锅 → 家庭房间广播 + 离线推送，提醒食客来吃饭并打分。
     this.realtime.orderCompleted(input.familyId, {
@@ -1274,6 +1615,7 @@ export class OrdersService {
         mealType: completed.mealType,
       },
     });
+    await this.notifications.broadcast(completeResult.records);
 
     return this.toMealOrderDto(await this.buildDetail(input.familyId, completed));
   }
@@ -1463,6 +1805,21 @@ export class OrdersService {
         body: `${input.userName} 点评了「${dish.name}」：${finalContent}`,
         data: { orderId: input.orderId, dishId: dish.id },
       });
+      const chefRecipient = order.chefUserId ?? dish.createdBy;
+      if (chefRecipient && chefRecipient !== input.userId) {
+        await this.notifyAndBroadcast([
+          {
+            familyId: input.familyId,
+            recipientUserId: chefRecipient,
+            type: 'ORDER_REVIEW_ADDED',
+            title: rating !== null ? '家人给菜品打了分' : '家人夸你的菜啦',
+            body: `${input.userName} 点评了「${dish.name}」：${finalContent}`,
+            orderId: input.orderId,
+            mealDate: order.mealDate,
+            mealType: order.mealType,
+          },
+        ]);
+      }
     }
 
     return {
@@ -1521,6 +1878,24 @@ export class OrdersService {
       body: `${input.chefName} 取消了 ${cancelled.mealDate} 的订单`,
       data: { orderId: input.orderId },
     });
+    {
+      const members = await this.repos.familyMembers.listActive(input.familyId);
+      const rows: NewNotification[] = members
+        .filter((m) => m.membership.userId !== input.chefId)
+        .map((m) => ({
+          familyId: input.familyId,
+          recipientUserId: m.membership.userId,
+          type: 'ORDER_CANCELLED',
+          title: '订单已取消',
+          body: `${input.chefName} 取消了 ${cancelled.mealDate} 的订单${
+            cancelled.cancelReason ? `：${cancelled.cancelReason}` : ''
+          }`,
+          orderId: input.orderId,
+          mealDate: cancelled.mealDate,
+          mealType: cancelled.mealType,
+        }));
+      await this.notifyAndBroadcast(rows);
+    }
     return this.toMealOrderDto(await this.buildDetail(input.familyId, cancelled));
   }
 
@@ -1577,7 +1952,28 @@ export class OrdersService {
       if (!row) {
         throw new AppException(ERROR_CODES.ORDER_WISH_NOT_FOUND);
       }
-      return { row, wish: wishRequests[idx]! };
+      const repliedWish = wishRequests[idx]!;
+      const records =
+        repliedWish.requesterId !== input.chefId
+          ? await this.notifications.record(tx, [
+              {
+                familyId: input.familyId,
+                recipientUserId: repliedWish.requesterId,
+                type: 'ORDER_WISH_REPLIED',
+                title:
+                  input.body.status === 'ACCEPTED'
+                    ? '大厨记下你的心愿啦'
+                    : '大厨回复了心愿菜',
+                body: `${input.chefName} 回复了「${repliedWish.dishName}」${
+                  replyNote ? `：${replyNote}` : ''
+                }`,
+                orderId: input.orderId,
+                mealDate: row.mealDate,
+                mealType: row.mealType,
+              },
+            ])
+          : [];
+      return { row, wish: repliedWish, records };
     });
 
     this.realtime.orderWishReplied(input.familyId, {
@@ -1596,6 +1992,7 @@ export class OrdersService {
       body: `${input.chefName} 回复了「${updated.wish.dishName}」`,
       data: { orderId: input.orderId, wishId: updated.wish.id },
     });
+    await this.notifications.broadcast(updated.records);
 
     return this.toMealOrderDto(
       await this.buildDetail(input.familyId, updated.row),
@@ -1760,6 +2157,7 @@ export class OrdersService {
   private async buildDetail(
     familyId: string,
     order: MealOrderRecord,
+    planMap?: Map<string, ServeTimePlan | null>,
   ): Promise<MealOrderDetail> {
     const [items, reviewRows] = await Promise.all([
       this.repos.orderItems.listForOrder(order.id),
@@ -1786,13 +2184,50 @@ export class OrdersService {
       chefNickname =
         chef && chef.status === 'active' ? chef.nickname : '已注销用户';
     }
+    const serveTimePlan = planMap
+      ? (planMap.get(order.id) ?? null)
+      : ((await this.loadServeTimePlans(familyId, [order])).get(order.id) ??
+        null);
     return {
       order,
       lockedByName,
       chefNickname,
       items: itemsWithCover,
       reviews: reviewRows,
+      serveTimePlan,
     };
+  }
+
+  /**
+   * v2.0：按日期批量读取 attendance → 计算每个订单的 serveTimePlan。
+   * 同日三餐最多 1 次 `listByDate`，无 N+1。无参与者时返回 null（老数据兼容）。
+   */
+  private async loadServeTimePlans(
+    familyId: string,
+    orders: MealOrderRecord[],
+  ): Promise<Map<string, ServeTimePlan | null>> {
+    const result = new Map<string, ServeTimePlan | null>();
+    if (orders.length === 0) return result;
+    const members = await this.repos.familyMembers.listActive(familyId);
+    const dates = [...new Set(orders.map((o) => o.mealDate))];
+    const recordsByDate = new Map<
+      string,
+      Awaited<ReturnType<Repositories['mealAttendances']['listByDate']>>
+    >();
+    await Promise.all(
+      dates.map(async (d) => {
+        recordsByDate.set(
+          d,
+          await this.repos.mealAttendances.listByDate(familyId, d),
+        );
+      }),
+    );
+    for (const order of orders) {
+      const records = recordsByDate.get(order.mealDate) ?? [];
+      const plan = buildServeTimePlanForSlot(members, records, order.mealType);
+      result.set(order.id, plan.participants.length > 0 ? plan : null);
+    }
+    return result;
   }
 
   /** v1.8：批量读取菜品封面并生成 dishId → coverUrl 映射。 */
@@ -1860,6 +2295,7 @@ export class OrdersService {
       note: detail.order.note,
       dinersCount: detail.order.dinersCount,
       expectedServeTime: detail.order.expectedServeTime,
+      serveTimePlan: detail.serveTimePlan ?? null,
       tasteTags: detail.order.tasteTags,
       wishRequests: detail.order.wishRequests,
       chefUserId: detail.order.chefUserId,

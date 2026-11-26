@@ -271,6 +271,8 @@ export const mealAttendances = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     status: varchar('status', { length: 16 }).notNull(),
+    /** v2.0 个人期望开饭时间 HH:mm；NOT_DINING 时必须为 NULL。 */
+    expectedServeTime: varchar('expected_serve_time', { length: 5 }),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -280,6 +282,10 @@ export const mealAttendances = pgTable(
       'meal_attendances_status_check',
       sql`${t.status} IN ('DINING', 'NOT_DINING')`,
     ),
+    check(
+      'meal_attendances_serve_time_fmt',
+      sql`${t.expectedServeTime} IS NULL OR ${t.expectedServeTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`,
+    ),
     uniqueIndex('uq_meal_attendance_slot_user').on(
       t.familyId,
       t.mealDate,
@@ -287,6 +293,50 @@ export const mealAttendances = pgTable(
       t.userId,
     ),
     index('idx_meal_attendance_family_date').on(t.familyId, t.mealDate),
+  ],
+);
+
+/**
+ * v2.0 站内通知中心（按接收人落库）。
+ *
+ * read_at IS NULL = 未读；`type` 由 Zod 在应用层校验（不加 DB CHECK，避免每次
+ * 新增类型都要迁移）。
+ */
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    familyId: uuid('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    recipientUserId: uuid('recipient_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    type: varchar('type', { length: 48 }).notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    orderId: uuid('order_id').references(() => mealOrders.id, {
+      onDelete: 'set null',
+    }),
+    mealDate: varchar('meal_date', { length: 10 }),
+    mealType: varchar('meal_type', { length: 16 }),
+    payload: jsonb('payload').notNull().default(sql`'{}'::jsonb`),
+    dedupeKey: text('dedupe_key'),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('idx_notifications_recipient_time').on(
+      t.recipientUserId,
+      t.createdAt.desc(),
+      t.id.desc(),
+    ),
+    index('idx_notifications_unread')
+      .on(t.recipientUserId)
+      .where(sql`read_at IS NULL`),
+    uniqueIndex('uq_notifications_dedupe')
+      .on(t.recipientUserId, t.dedupeKey)
+      .where(sql`dedupe_key IS NOT NULL`),
   ],
 );
 
@@ -592,6 +642,7 @@ export type RefreshTokenRow = typeof refreshTokens.$inferSelect;
 export type FamilyRow = typeof families.$inferSelect;
 export type FamilyMemberRow = typeof familyMembers.$inferSelect;
 export type MealAttendanceRow = typeof mealAttendances.$inferSelect;
+export type NotificationRow = typeof notifications.$inferSelect;
 export type InviteCodeRow = typeof inviteCodes.$inferSelect;
 export type DishRow = typeof dishes.$inferSelect;
 export type MealOrderRow = typeof mealOrders.$inferSelect;

@@ -8,6 +8,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   lte,
   or,
   sql,
@@ -29,6 +30,7 @@ import {
   inviteCodes,
   mealAttendances,
   mealOrders,
+  notifications,
   orderItems,
   refreshTokens,
   shoppingListItems,
@@ -60,6 +62,11 @@ import type {
   MealOrderRecord,
   MealOrderRepository,
   MemberWithUser,
+  NewNotification,
+  NotificationListInput,
+  NotificationListResult,
+  NotificationRecord,
+  NotificationRepository,
   OrderItemRecord,
   OrderItemRepository,
   OrderItemWithRequester,
@@ -172,8 +179,61 @@ function toMealAttendanceRecord(
     mealType: row.mealType as MealAttendanceRecord['mealType'],
     userId: row.userId,
     status: row.status === 'DINING' ? 'DINING' : 'NOT_DINING',
+    expectedServeTime: row.expectedServeTime ?? null,
     updatedAt: row.updatedAt,
   };
+}
+
+function toNotificationRecord(
+  row: typeof notifications.$inferSelect,
+  familyName?: string | null,
+): NotificationRecord {
+  return {
+    id: row.id,
+    familyId: row.familyId,
+    recipientUserId: row.recipientUserId,
+    type: row.type as NotificationRecord['type'],
+    title: row.title,
+    body: row.body,
+    orderId: row.orderId ?? null,
+    mealDate: row.mealDate ?? null,
+    mealType: (row.mealType as MealAttendanceRecord['mealType'] | null) ?? null,
+    payload:
+      typeof row.payload === 'object' && row.payload !== null
+        ? (row.payload as Record<string, unknown>)
+        : {},
+    dedupeKey: row.dedupeKey ?? null,
+    readAt: row.readAt ?? null,
+    createdAt: row.createdAt,
+    ...(familyName !== undefined ? { familyName } : {}),
+  };
+}
+
+/** 通知游标：base64(`createdAtISO|id`)。 */
+function encodeNotificationCursor(row: {
+  createdAt: Date;
+  id: string;
+}): string {
+  return Buffer.from(`${row.createdAt.toISOString()}|${row.id}`).toString(
+    'base64',
+  );
+}
+
+function decodeNotificationCursor(
+  cursor: string,
+): { createdAtMs: number; id: string } | null {
+  try {
+    const raw = Buffer.from(cursor, 'base64').toString('utf8');
+    const sep = raw.indexOf('|');
+    if (sep < 0) return null;
+    const iso = raw.slice(0, sep);
+    const id = raw.slice(sep + 1);
+    const createdAtMs = new Date(iso).getTime();
+    if (!id || Number.isNaN(createdAtMs)) return null;
+    return { createdAtMs, id };
+  } catch {
+    return null;
+  }
 }
 
 function toDishRecord(row: typeof dishes.$inferSelect): DishRecord {
@@ -1513,6 +1573,7 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           mealType: input.mealType,
           userId: input.userId,
           status: input.status,
+          expectedServeTime: input.expectedServeTime ?? null,
           updatedAt: input.now,
         })
         .onConflictDoUpdate({
@@ -1522,15 +1583,45 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
             mealAttendances.mealType,
             mealAttendances.userId,
           ],
-          set: { status: input.status, updatedAt: input.now },
+          set: {
+            status: input.status,
+            // undefined → 保留原列（只在状态切换时不动期望）；null/值 → 覆盖。
+            ...(input.expectedServeTime !== undefined
+              ? { expectedServeTime: input.expectedServeTime }
+              : {}),
+            updatedAt: input.now,
+          },
         })
         .returning();
       if (!row) throw new Error('meal_attendances.upsert 未返回行');
       return toMealAttendanceRecord(row);
     },
+    async updateExpectedServeTime(input) {
+      const [row] = await db
+        .update(mealAttendances)
+        .set({
+          expectedServeTime: input.expectedServeTime,
+          updatedAt: input.now,
+        })
+        .where(
+          and(
+            eq(mealAttendances.familyId, input.familyId),
+            eq(mealAttendances.mealDate, input.mealDate),
+            eq(mealAttendances.mealType, input.mealType),
+            eq(mealAttendances.userId, input.userId),
+          ),
+        )
+        .returning();
+      return row ? toMealAttendanceRecord(row) : null;
+    },
   };
 
   const mealOrdersRepo: MealOrderRepository = {
+    async slotLock(familyId, mealDate, mealType) {
+      await db.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext(${familyId}), hashtext(${`${mealDate}:${mealType}`}))`,
+      );
+    },
     async findActiveBySlot(familyId, mealDate, mealType) {
       const [row] = await db
         .select()
@@ -1845,6 +1936,18 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         .returning({ id: orderItems.id });
       return rows.length > 0;
     },
+    async deleteActiveByRequester(orderId, requesterId) {
+      return db
+        .delete(orderItems)
+        .where(
+          and(
+            eq(orderItems.orderId, orderId),
+            eq(orderItems.requesterId, requesterId),
+            sql`${orderItems.status} <> 'REJECTED'`,
+          ),
+        )
+        .returning({ id: orderItems.id, dishName: orderItems.dishName });
+    },
     async countPending(orderId) {
       const [row] = await db
         .select({ value: count() })
@@ -1995,6 +2098,128 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
     },
   };
 
+  const notificationsRepo: NotificationRepository = {
+    async createMany(rows: NewNotification[]) {
+      if (rows.length === 0) return [];
+      try {
+        const inserted = await db
+          .insert(notifications)
+          .values(
+            rows.map((r) => ({
+              familyId: r.familyId,
+              recipientUserId: r.recipientUserId,
+              type: r.type,
+              title: r.title,
+              body: r.body,
+              orderId: r.orderId ?? null,
+              mealDate: r.mealDate ?? null,
+              mealType: r.mealType ?? null,
+              payload: r.payload ?? {},
+              dedupeKey: r.dedupeKey ?? null,
+              ...(r.createdAt ? { createdAt: r.createdAt } : {}),
+            })),
+          )
+          .returning();
+        return inserted.map((row) => toNotificationRecord(row));
+      } catch (err) {
+        throw mapUniqueViolation(err);
+      }
+    },
+    async listByRecipient(
+      input: NotificationListInput,
+    ): Promise<NotificationListResult> {
+      const conditions = [eq(notifications.recipientUserId, input.recipientUserId)];
+      if (input.familyId !== undefined) {
+        conditions.push(eq(notifications.familyId, input.familyId));
+      }
+      if (input.unreadOnly) {
+        conditions.push(isNull(notifications.readAt));
+      }
+      if (input.cursor) {
+        const key = decodeNotificationCursor(input.cursor);
+        if (key) {
+          const at = new Date(key.createdAtMs);
+          conditions.push(
+            or(
+              lt(notifications.createdAt, at),
+              and(
+                eq(notifications.createdAt, at),
+                lt(notifications.id, key.id),
+              ),
+            )!,
+          );
+        }
+      }
+      const rows = await db
+        .select({ n: notifications, familyName: families.name })
+        .from(notifications)
+        .leftJoin(families, eq(notifications.familyId, families.id))
+        .where(and(...conditions))
+        .orderBy(desc(notifications.createdAt), desc(notifications.id))
+        .limit(input.limit + 1);
+      const hasMore = rows.length > input.limit;
+      const page = hasMore ? rows.slice(0, input.limit) : rows;
+      const items = page.map((r) =>
+        toNotificationRecord(r.n, r.familyName ?? null),
+      );
+      const last = page[page.length - 1];
+      const nextCursor =
+        hasMore && last ? encodeNotificationCursor(last.n) : null;
+      return { items, nextCursor };
+    },
+    async countUnread(recipientUserId: string) {
+      const [row] = await db
+        .select({ value: count() })
+        .from(notifications)
+        .where(
+          and(
+            eq(notifications.recipientUserId, recipientUserId),
+            isNull(notifications.readAt),
+          ),
+        );
+      return Number(row?.value ?? 0);
+    },
+    async markRead(id: string, recipientUserId: string, at: Date) {
+      const [existing] = await db
+        .select()
+        .from(notifications)
+        .where(
+          and(
+            eq(notifications.id, id),
+            eq(notifications.recipientUserId, recipientUserId),
+          ),
+        )
+        .limit(1);
+      if (!existing) return null;
+      if (existing.readAt !== null) return toNotificationRecord(existing);
+      const [updated] = await db
+        .update(notifications)
+        .set({ readAt: at })
+        .where(
+          and(
+            eq(notifications.id, id),
+            eq(notifications.recipientUserId, recipientUserId),
+            isNull(notifications.readAt),
+          ),
+        )
+        .returning();
+      return updated ? toNotificationRecord(updated) : toNotificationRecord(existing);
+    },
+    async markAllRead(recipientUserId: string, at: Date) {
+      const rows = await db
+        .update(notifications)
+        .set({ readAt: at })
+        .where(
+          and(
+            eq(notifications.recipientUserId, recipientUserId),
+            isNull(notifications.readAt),
+          ),
+        )
+        .returning({ id: notifications.id });
+      return rows.length;
+    },
+  };
+
   return {
     users: usersRepo,
     credentials: credentialsRepo,
@@ -2013,6 +2238,7 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
     mealOrders: mealOrdersRepo,
     orderItems: orderItemsRepo,
     shoppingList: shoppingListRepo,
+    notifications: notificationsRepo,
     async transaction<T>(fn: (tx: Repositories) => Promise<T>): Promise<T> {
       return db.transaction(async (tx) =>
         fn(createDrizzleRepositories(tx as unknown as DrizzleDb)),

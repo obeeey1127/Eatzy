@@ -32,3 +32,24 @@ export function parseHhMm(value: string | undefined | null): number {
   if (!match) return Number.NaN;
   return Number(match[1]) * 60 + Number(match[2]);
 }
+
+/**
+ * v2.0：餐次是否已结束（不可再改回家状态 / 期望时间）。
+ *
+ * - `mealDate` 早于本地当天 → 已结束；
+ * - `mealDate` 等于当天且当前分钟数已过 `cutoff`（`HH:mm`）→ 已结束；
+ * - 未来日期或未到截止 → 未结束。
+ */
+export function isMealSlotEnded(
+  mealDate: string,
+  cutoff: string | undefined,
+  now: Date,
+): boolean {
+  const { today, minutes } = toShanghaiSnapshot(now);
+  if (mealDate < today) return true;
+  if (mealDate === today) {
+    const cutoffMinutes = parseHhMm(cutoff);
+    if (!Number.isNaN(cutoffMinutes) && minutes >= cutoffMinutes) return true;
+  }
+  return false;
+}
