@@ -18,6 +18,7 @@ import { create } from 'zustand';
 import {
   AUTO_REVIEW_DAYS,
   ERROR_MESSAGES,
+  MEAL_SLOT_LIMITS,
   MEAL_TYPES,
   MEAL_TYPE_LABELS,
   WS_EVENTS,
@@ -25,6 +26,8 @@ import {
   WsDishChangedPayloadSchema,
   WsFamilyMemberChangedPayloadSchema,
   WsMealAttendanceUpdatedPayloadSchema,
+  WsMealPhotoAddedPayloadSchema,
+  WsMealPhotoDeletedPayloadSchema,
   WsMealSlotSettingsUpdatedPayloadSchema,
   WsNotificationCreatedPayloadSchema,
   WsOrderApprovedPayloadSchema,
@@ -69,6 +72,7 @@ import type {
   LoginRequest,
   MealAttendanceEntry,
   MealOrder,
+  MealPhoto,
   MealSlotAttendance,
   MealSlotSetting,
   MealType,
@@ -107,6 +111,12 @@ import {
   syncOrderWithPlan,
   withdrawMemberFromOrder,
 } from '../services/meal-plan';
+import {
+  canManageMealPhoto,
+  isMealPhotoWindowOpen,
+  isSameMealSlot,
+  sortMealPhotos,
+} from '../services/meal-photo';
 import { createMockTransport } from '../services/mock-transport';
 import { loadNotificationsSafe } from '../services/notifications-safe';
 import { RealtimeClient, type RealtimeStatus } from '../services/realtime';
@@ -128,6 +138,7 @@ import {
   createMockDishDetails,
   createMockDishes,
   createMockFamily,
+  createMockMealPhotos,
   createMockMealSlotSettings,
   createMockMemberProfile,
   createMockMembers,
@@ -146,6 +157,11 @@ import {
   type BlindboxPlan,
 } from '../services/mock-data';
 import { buildShoppingList } from '../services/shopping-list';
+
+/**
+ * 空相册常量：同一个引用给所有「没照片」的场景，避免每次渲染都生成新数组。
+ */
+const EMPTY_MEAL_PHOTOS: readonly MealPhoto[] = [];
 
 const STORAGE_KEY = 'eatzy.session.v1';
 
@@ -211,6 +227,45 @@ function scheduleRealtimeRefresh(get: () => AppStore): void {
 }
 
 let realtimeRecoveryInFlight = false;
+
+let dishLibraryRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * 静默刷新菜库列表（P1-3，防抖 600ms）。
+ *
+ * 与 `scheduleRealtimeRefresh` 的区别：那个会拉整车工作区并把 `workspaceLoading`
+ * 置 true（页面会闪一圈 loading）。“别人给菜换了封面 / 删了封面”只需要菜品列表本身，
+ * 所以这里只拉菜库并静默替换 `dishesByFamily`，不碰任何加载态。
+ */
+function scheduleDishLibraryRefresh(familyId: string): void {
+  if (!realMode()) {
+    return;
+  }
+  if (dishLibraryRefreshTimer) {
+    clearTimeout(dishLibraryRefreshTimer);
+  }
+  dishLibraryRefreshTimer = setTimeout(() => {
+    dishLibraryRefreshTimer = null;
+    void (async () => {
+      try {
+        const dishes = await remote.listDishesRemote(familyId, 'ALL');
+        // 用模块级 store 句柄：这个 helper 在 store 外部，拿不到闭包里的 `set`
+        useAppStore.setState((state) => ({
+          dishesByFamily: { ...state.dishesByFamily, [familyId]: dishes },
+        }));
+      } catch {
+        // 拉不到就等下一次 WS / 手动刷新，不打扰正在操作的家人
+      }
+    })();
+  }, 600);
+}
+
+/**
+ * 餐桌相册请求序号（P2-4）。
+ * 记录页「切日期就拉一次」，快速连点会让多个请求同时在飞：
+ * 先发的后回来会用旧结果覆盖刚上传的新照片。只采纳序号最大的那次返回。
+ */
+let loadMealPhotosSeq = 0;
 
 /**
  * v2.4：App 回前台时串行重放离线勾选。
@@ -329,6 +384,25 @@ export interface BulkDineOutResult extends AuthResult {
   results?: BulkDineOutResponse['results'];
 }
 
+/**
+ * v2.4 Wave B O26 上传入参：`image-picker` 的产物 + 槽位信息。
+ * `dishId` 只允许居家餐次关联（外出传 null），真正的门禁在服务端 E4027。
+ */
+export interface MealPhotoUploadInput {
+  uri: string;
+  mimeType?: string | null;
+  fileName?: string | null;
+  mealDate: string;
+  mealType: MealType;
+  dishId?: string | null;
+  caption?: string | null;
+}
+
+/** O26 成功时把刚落库的照片带回去，页面可以接着做「设为封面」等后续 */
+export interface MealPhotoUploadResult extends AuthResult {
+  photo?: MealPhoto;
+}
+
 /** submitOrder 的可选参数（v1.7 / v2.0.1） */
 export interface SubmitOrderOptions {
   /** 不自己弹成功 toast：调用方（如大厨加菜、三餐页）会弹一句更具体的，避开双 Toast */
@@ -392,6 +466,12 @@ interface PersistedSession {
   mealSlotSettingsByFamily: Record<string, Record<string, MealSlotSetting>>;
   /** v2.4 弱网离线打勾待同步队列（真机同样必需：断网勾选不能丢） */
   shoppingSyncQueue: ShoppingSyncOpLocal[];
+  /**
+   * v2.4 Wave B 餐桌实拍：`familyId -> MealPhoto[]`（Mock 的本地 URI 也一起落盘）。
+   * `undefined` 专门用来区分「旧缓存里没有这个字段」与「缓存里就是空的相册」：
+   * 前者回退演示种子，后者绝不能回退，否则删掉的照片会重启复活（P1-2）。
+   */
+  mealPhotosByFamily?: Record<string, MealPhoto[]>;
 }
 
 /**
@@ -467,6 +547,87 @@ function sanitizeMealSlotSettings(
 }
 
 /**
+ * 旧缓存里的餐桌实拍逐条清洗。
+ * 为什么不能直接相信缓存：Mock 的图片是本地 URI（image-picker 的临时目录），
+ * 缓存里可能残留半条记录（缺 url / 缺槽位）——直接渲染就是一块白底裂图框。
+ * 清洗规则：缺 id / mealDate / mealType / 三档 url 的整条丢弃，caption 超长截断，
+ * 其余字段补齐默认值，保证页面上只需考虑「契约内的数据」。
+ *
+ * v2.4 终审 P3-2 / P3-3：
+ *  - `mealType` 必须是契约内的三餐之一，否则这条照片永远匹配不到任何槽位（幽灵数据）；
+ *  - `familyId` 以「外层键」为准：内层与键不一致会把照片挂到错误的家庭相册里；
+ *  - 同一槽位最多 6 张（与服务端上限一致），多于 6 张的部分丢弃。
+ */
+function sanitizeMealPhotos(parsed: unknown): Record<string, MealPhoto[]> {
+  if (typeof parsed !== 'object' || parsed === null) {
+    return {};
+  }
+  const out: Record<string, MealPhoto[]> = {};
+  for (const [familyId, list] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!Array.isArray(list)) {
+      continue;
+    }
+    const photos: MealPhoto[] = [];
+    /** 每个餐次槽位单独计数：上限是 6 而不是全局 6 */
+    const perSlot = new Map<string, number>();
+    for (const raw of list) {
+      if (typeof raw !== 'object' || raw === null) {
+        continue;
+      }
+      const item = raw as Record<string, unknown>;
+      if (
+        typeof item.id !== 'string' ||
+        typeof item.mealDate !== 'string' ||
+        typeof item.mealType !== 'string' ||
+        typeof item.coverUrl !== 'string' ||
+        typeof item.thumbUrl !== 'string' ||
+        typeof item.originalUrl !== 'string'
+      ) {
+        continue;
+      }
+      if (!MEAL_TYPES.includes(item.mealType as MealType)) {
+        continue;
+      }
+      const slotKey = `${item.mealDate}|${item.mealType}`;
+      const used = perSlot.get(slotKey) ?? 0;
+      if (used >= MEAL_SLOT_LIMITS.mealPhotosPerSlot) {
+        continue;
+      }
+      perSlot.set(slotKey, used + 1);
+      const caption =
+        typeof item.caption === 'string' && item.caption.trim().length > 0
+          ? item.caption.trim().slice(0, MEAL_SLOT_LIMITS.mealPhotoCaptionMax)
+          : null;
+      photos.push({
+        id: item.id,
+        // 以缓存的外层键为准：内层 familyId 写错会让照片落进别人的相册
+        familyId,
+        mealDate: item.mealDate,
+        mealType: item.mealType as MealType,
+        dishId: typeof item.dishId === 'string' ? item.dishId : null,
+        dishName: typeof item.dishName === 'string' ? item.dishName : null,
+        uploaderId: typeof item.uploaderId === 'string' ? item.uploaderId : '',
+        uploaderNickname: typeof item.uploaderNickname === 'string' ? item.uploaderNickname : '家人',
+        caption,
+        coverUrl: item.coverUrl,
+        thumbUrl: item.thumbUrl,
+        originalUrl: item.originalUrl,
+        createdAt: typeof item.createdAt === 'string' ? item.createdAt : nowIso(),
+      });
+    }
+    /**
+     * P1-2：即使过滤后是空数组也要保留这个键。
+     * 以前用 `if (photos.length > 0)` 才写入，于是「把演示相册删光」重启后
+     * `mealPhotosByFamily` 变成 `{}`，bootstrap 判定「缓存里没存过相册」又把
+     * `demoSeed()` 的演示照片塞回来——用户删掉的图会一夜复活。
+     * 空数组 = 「这个家的相册我现在就是空的」，是一个有效状态，必须原样保留。
+     */
+    out[familyId] = photos;
+  }
+  return out;
+}
+
+/**
  * 旧版本（v1.0）的缓存里可能残留「本地视角开关」这类已经删掉的字段。
  * 恢复时只拷白名单字段：直接 `{...parsed}` 展开会把旧字段原样带进状态树，
  * 升级安装包后就会出现「类型上没有、运行时却存在」的幽灵字段。
@@ -507,6 +668,14 @@ function sanitizePersisted(parsed: unknown): PersistedSession | null {
     // v2.4：旧缓存没有这两个字段，缺省即「空」，不需要迁移
     mealSlotSettingsByFamily: sanitizeMealSlotSettings(raw.mealSlotSettingsByFamily),
     shoppingSyncQueue: sanitizeShoppingSyncQueue(raw.shoppingSyncQueue),
+    // v2.4 Wave B：餐桌实拍。
+    // P1-2：`undefined` = 旧版本缓存里**根本没有这个字段**（只能这时才回退演示种子）；
+    // 只要缓存里存过这个字段（哪怕某个家庭是空数组 `[]`），就一律以缓存为准，
+    // 否则「删完演示照片 → 重启 → 照片复活」。
+    mealPhotosByFamily:
+      raw.mealPhotosByFamily === undefined
+        ? undefined
+        : sanitizeMealPhotos(raw.mealPhotosByFamily),
   };
 }
 
@@ -549,6 +718,14 @@ export interface AppState {
    * 撤销外出后 `guestCount` 还要留着，两者不是同一份真相。
    */
   mealSlotSettingsByFamily: Record<string, Record<string, MealSlotSetting>>;
+
+  /**
+   * v2.4 Wave B 餐桌实拍：`familyId -> MealPhoto[]`（已按 createdAt 倒序）。
+   * 为什么按家庭一整个数组存而不是 `familyId -> slotKey -> photos`：
+   * 记录页一次只看一天，要的是「这一天三餐的全部照片」；拆成两层反而要循环拼三次，
+   * 而 6 张/餐次的上限与权限校验本来就只看槽位内条数，一个 filter 就够。
+   */
+  mealPhotosByFamily: Record<string, MealPhoto[]>;
 
   /**
    * v2.4 买菜清单离线待同步队列（按 `orderId:itemId` 合并，异步落 AsyncStorage）。
@@ -816,6 +993,24 @@ export interface AppActions {
     mealType: MealType,
     dineOutNote: string | null,
   ) => Promise<AuthResult>;
+
+  // ---------------------------------------------------------------- 餐桌实拍（v2.4 Wave B）
+  /** O27：按餐次或日期区间拉餐桌相册（记录页切日期 / 厨房看板进页时调） */
+  loadMealPhotos: (query: {
+    mealDate?: string;
+    mealType?: MealType;
+    fromDate?: string;
+    toDate?: string;
+  }) => Promise<void>;
+  /**
+   * O26：上传一张出锅实拍。
+   * Mock 就地落本地记录（不经过 sharp / 存储），真机走 multipart，两条路径同一份返回值形状。
+   */
+  uploadMealPhoto: (input: MealPhotoUploadInput) => Promise<MealPhotoUploadResult>;
+  /** O28：删除照片（仅上传者或大厨，E4024） */
+  deleteMealPhoto: (photoId: string) => Promise<AuthResult>;
+  /** O29：把照片设为关联菜品的新封面（仅上传者或大厨，E4024 / E4027） */
+  setMealPhotoAsDishCover: (photoId: string) => Promise<AuthResult>;
   /** A11：设置本人常驻忌口胶囊 + 备注 */
   updateDietaryProfile: (input: {
     dietaryAvoidTags: DietaryAvoidTag[];
@@ -903,6 +1098,7 @@ function emptySeed(): Pick<
   | 'chefHandoversByFamily'
   | 'attendanceByFamily'
   | 'mealSlotSettingsByFamily'
+  | 'mealPhotosByFamily'
   | 'notifications'
   | 'notificationsUnread'
 > {
@@ -917,6 +1113,7 @@ function emptySeed(): Pick<
     chefHandoversByFamily: {},
     attendanceByFamily: {},
     mealSlotSettingsByFamily: {},
+    mealPhotosByFamily: {},
     notifications: [],
     notificationsUnread: 0,
   };
@@ -935,6 +1132,7 @@ function demoSeed(): Pick<
   | 'chefHandoversByFamily'
   | 'attendanceByFamily'
   | 'mealSlotSettingsByFamily'
+  | 'mealPhotosByFamily'
   | 'notifications'
   | 'notificationsUnread'
 > {
@@ -995,6 +1193,8 @@ function demoSeed(): Pick<
     },
     // v2.4：昨天晚餐已外出（海底捞）—— 记录页往前翻一天就能看到真实的外出卡片
     mealSlotSettingsByFamily: { [MOCK_FAMILY_ID]: mealSlotSettings },
+    // v2.4 Wave B：昨天晚餐预置一张餐桌实拍——记录页往前翻一天就有相册可看
+    mealPhotosByFamily: { [MOCK_FAMILY_ID]: createMockMealPhotos() },
     // v2.0：通知中心一进演示就有东西可看（未读 / 已读 / 跨家庭三种形态齐备）
     notifications,
     notificationsUnread: notifications.filter((item) => item.readAt === null).length,
@@ -1030,6 +1230,7 @@ function pickPersisted(state: AppState): PersistedSession {
     cartWishes: state.cartWishes,
     mealSlotSettingsByFamily: state.mealSlotSettingsByFamily,
     shoppingSyncQueue: state.shoppingSyncQueue,
+    mealPhotosByFamily: state.mealPhotosByFamily,
   };
 }
 
@@ -1896,6 +2097,14 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           Object.keys(persisted.mealSlotSettingsByFamily ?? {}).length > 0
             ? persisted.mealSlotSettingsByFamily
             : seed.mealSlotSettingsByFamily,
+        // v2.4 Wave B：相册同样要重启可恢复。
+        // P1-2：只有「旧缓存里根本没存过这个字段」（`=== undefined`）才用种子演示照片；
+        // 只要存过（哪怕内容是 `{ [familyId]: [] }`），就以缓存为准——
+        // 否则用户把演示相册删光后重启，6 张演示图会一张不少地活回来。
+        mealPhotosByFamily:
+          persisted.mealPhotosByFamily !== undefined
+            ? persisted.mealPhotosByFamily
+            : seed.mealPhotosByFamily,
         shoppingSyncQueue:
           offlineQueue.length > 0 ? offlineQueue : persisted.shoppingSyncQueue,
       });
@@ -2214,6 +2423,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       chefHandoversByFamily: {},
       // v2.4：离职前把没同步的勾选清掉，不能让下一个人接手到别人的待同步项
       mealSlotSettingsByFamily: {},
+      // 餐桌相册也是家庭隐私：退出登录后不能留给下一个人看
+      mealPhotosByFamily: {},
       shoppingSyncQueue: [],
       shoppingSyncReplaying: false,
       // 一次性跨页信号不能留给下一个登录的人
@@ -5085,6 +5296,11 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       // 拉完最新订单后必须再校一次购物车：家人在这段时间里可能已经把我们待选的菜提交了。
       // 所有 WS 事件最终都走这里，所以这一行同时覆盖了 ORDER_SUBMITTED 的撞菜剔除。
       get().pruneCartConflicts();
+      /**
+       * v2.4 Wave B：顺带拉一次今天的餐桌相册。
+       * 失败静默降级（`loadMealPhotos` 自己吞错）：拉不到相册不应该让整个工作区报错。
+       */
+      void get().loadMealPhotos({ mealDate: todayCalendarDate() });
     } catch (error) {
       set({ workspaceLoading: false });
       get().showToast(errorMessage(error, '数据没拉下来，下拉再试一次'), 'warn');
@@ -5747,6 +5963,333 @@ async setMealAttendance(mealDate, mealType, status, expectedServeTime) {
     }
   },
 
+  // ---------------------------------------------------------------- 餐桌实拍（v2.4 Wave B O26–O29）
+
+  async loadMealPhotos(query) {
+    const familyId = get().activeFamilyId;
+    if (!familyId) {
+      return;
+    }
+    // Mock：照片就在 state 里（种子 + 上传动作直接写），不为纯读动作再跑一趟 transport
+    if (!realMode()) {
+      return;
+    }
+    /**
+     * P2-3：入口先校验参数。两者都没有时 `inScope` 里的区间比较会退化成
+     * `mealDate >= '' && mealDate <= ''`，恒为 false，于是「本次查询范围」是空集，
+     * 拉回来的照片变成「既不在范围里也不被替换」的幽灵数据。直接不请求。
+     */
+    const hasSlot = Boolean(query.mealDate);
+    const hasRange = Boolean(query.fromDate && query.toDate);
+    if (!hasSlot && !hasRange) {
+      return;
+    }
+    /**
+     * P2-4：并发保护。记录页会「切日期就拉一次」，快速连点会同时飞多个请求，
+     * 先发的后回来就会用旧结果覆盖刚上传的新照片。只采纳最新一次请求的返回。
+     */
+    loadMealPhotosSeq += 1;
+    const seq = loadMealPhotosSeq;
+    try {
+      const photos = await remote.listMealPhotosRemote(familyId, query);
+      if (seq !== loadMealPhotosSeq) {
+        return;
+      }
+      set((state) => {
+        const existing = state.mealPhotosByFamily[familyId] ?? [];
+        /**
+         * 本次查询覆盖到的范围整段替换，而不是简单追加：
+         * 家人删掉的照片服务端已经没了，靠「合并」会把它永远赖在本地不消失。
+         */
+        const inScope = (photo: MealPhoto) => {
+          if (query.mealType && photo.mealType !== query.mealType) {
+            return false;
+          }
+          if (query.mealDate) {
+            return photo.mealDate === query.mealDate;
+          }
+          return photo.mealDate >= (query.fromDate ?? '') && photo.mealDate <= (query.toDate ?? '');
+        };
+        const kept = existing.filter((photo) => !inScope(photo));
+        return {
+          mealPhotosByFamily: {
+            ...state.mealPhotosByFamily,
+            [familyId]: sortMealPhotos([...kept, ...photos]),
+          },
+        };
+      });
+      // P2-4：拉回来的相册同样要落盘，否则冷启动会退回上一次的缓存快照
+      void persistSession(get());
+    } catch {
+      // 相册拉不到不该打断记录页主流程（订单与评价还能看），静默降级
+    }
+  },
+
+  async uploadMealPhoto(input) {
+    const state = get();
+    const familyId = state.activeFamilyId;
+    const user = state.user;
+    if (!familyId || !user) {
+      return { ok: false, message: '请先进入一个家庭' };
+    }
+    if (input.uri.trim().length === 0) {
+      return { ok: false, message: '请选择要上传的照片' };
+    }
+    const caption =
+      input.caption && input.caption.trim().length > 0
+        ? input.caption.trim().slice(0, MEAL_SLOT_LIMITS.mealPhotoCaptionMax)
+        : null;
+    const dishId = input.dishId ?? null;
+
+    /** 把照片合进 state（真机 / Mock 共用）：同一 id 不重复追加 */
+    const mergePhoto = (photo: MealPhoto) => {
+      set((current) => {
+        const list = current.mealPhotosByFamily[familyId] ?? [];
+        const withoutDuplicate = list.filter((item) => item.id !== photo.id);
+        return {
+          mealPhotosByFamily: {
+            ...current.mealPhotosByFamily,
+            [familyId]: sortMealPhotos([photo, ...withoutDuplicate]),
+          },
+        };
+      });
+    };
+
+    if (realMode()) {
+      try {
+        const photo = await remote.uploadMealPhotoRemote(familyId, {
+          uri: input.uri,
+          mimeType: input.mimeType,
+          fileName: input.fileName,
+          mealDate: input.mealDate,
+          mealType: input.mealType,
+          dishId,
+          caption,
+        });
+        mergePhoto(photo);
+        void persistSession(get());
+        get().showToast('照片已经收进餐桌日记', 'success');
+        return { ok: true, message: '照片已经收进餐桌日记', photo };
+      } catch (error) {
+        const code = error instanceof ApiError ? error.code : undefined;
+        return { ok: false, code, message: errorMessage(error, '照片没传上去，稍后再试') };
+      }
+    }
+
+    // ---------------------------------------------------------- Mock 闭环
+    const existing = state.mealPhotosByFamily[familyId] ?? [];
+    const slotPhotos = existing.filter((photo) =>
+      isSameMealSlot(photo, input.mealDate, input.mealType),
+    );
+    if (slotPhotos.length >= MEAL_SLOT_LIMITS.mealPhotosPerSlot) {
+      return {
+        ok: false,
+        code: ERROR_CODES.MEAL_PHOTO_LIMIT_EXCEEDED,
+        message: ERROR_MESSAGES[ERROR_CODES.MEAL_PHOTO_LIMIT_EXCEEDED],
+      };
+    }
+    const setting =
+      state.mealSlotSettingsByFamily[familyId]?.[
+        mealSlotKey(input.mealDate, input.mealType)
+      ] ?? null;
+    const dineOut = setting?.dineOut === true;
+    const order =
+      (state.ordersByFamily[familyId] ?? []).find(
+        (item) =>
+          item.mealDate === input.mealDate &&
+          item.mealType === input.mealType &&
+          item.status !== 'CANCELLED',
+      ) ?? null;
+    if (
+      !isMealPhotoWindowOpen({
+        mealDate: input.mealDate,
+        mealType: input.mealType,
+        today: todayCalendarDate(),
+        orderStatus: order?.status ?? null,
+        dineOut,
+      })
+    ) {
+      return {
+        ok: false,
+        code: ERROR_CODES.MEAL_PHOTO_SLOT_NOT_READY,
+        message: ERROR_MESSAGES[ERROR_CODES.MEAL_PHOTO_SLOT_NOT_READY],
+      };
+    }
+    let dishName: string | null = null;
+    if (dishId) {
+      // 外出餐次不允许关联菜品；居家餐次必须属于本单非驳回明细（两条都是 E4027）
+      const item = order?.items.find(
+        (row) => row.dishId === dishId && row.status !== 'REJECTED',
+      );
+      if (dineOut || !item) {
+        return {
+          ok: false,
+          code: ERROR_CODES.MEAL_PHOTO_DISH_INVALID,
+          message: ERROR_MESSAGES[ERROR_CODES.MEAL_PHOTO_DISH_INVALID],
+        };
+      }
+      dishName = item.dishName;
+    }
+    const photo: MealPhoto = {
+      id: makeId(),
+      familyId,
+      mealDate: input.mealDate,
+      mealType: input.mealType,
+      dishId,
+      dishName,
+      uploaderId: user.id,
+      uploaderNickname: user.nickname,
+      caption,
+      // Mock 没有 sharp / 存储服务：本地 URI 直接当三档地址，三端都能加载
+      coverUrl: input.uri,
+      thumbUrl: input.uri,
+      originalUrl: input.uri,
+      createdAt: nowIso(),
+    };
+    mergePhoto(photo);
+    void persistSession(get());
+    get().showToast('照片已经收进餐桌日记', 'success');
+    return { ok: true, message: '照片已经收进餐桌日记', photo };
+  },
+
+  async deleteMealPhoto(photoId) {
+    const state = get();
+    const familyId = state.activeFamilyId;
+    const user = state.user;
+    if (!familyId || !user) {
+      return { ok: false, message: '请先进入一个家庭' };
+    }
+    const list = state.mealPhotosByFamily[familyId] ?? [];
+    const photo = list.find((item) => item.id === photoId);
+    if (!photo) {
+      return {
+        ok: false,
+        code: ERROR_CODES.MEAL_PHOTO_NOT_FOUND,
+        message: ERROR_MESSAGES[ERROR_CODES.MEAL_PHOTO_NOT_FOUND],
+      };
+    }
+    const isChef = selectMyRole(state) === CHEF_ROLE;
+    if (!canManageMealPhoto(photo, user.id, isChef)) {
+      return {
+        ok: false,
+        code: ERROR_CODES.MEAL_PHOTO_FORBIDDEN,
+        message: ERROR_MESSAGES[ERROR_CODES.MEAL_PHOTO_FORBIDDEN],
+      };
+    }
+
+    if (realMode()) {
+      try {
+        await remote.deleteMealPhotoRemote(familyId, photoId);
+      } catch (error) {
+        const code = error instanceof ApiError ? error.code : undefined;
+        return { ok: false, code, message: errorMessage(error, '照片没删掉，稍后再试') };
+      }
+    }
+
+    set((current) => {
+      const others = (current.mealPhotosByFamily[familyId] ?? []).filter(
+        (item) => item.id !== photoId,
+      );
+      /**
+       * 防裂图（与服务端 `dishes.clearCoverByUrl` 一致）：
+       * 这张图如果正被某道菜当封面，删除后必须立刻清空封面，
+       * 否则菜库与订单里会永远挂着一个 404 的图片地址。
+       *
+       * P1-3：两侧必须**先归一化再比**——开发态服务端回的是相对路径，
+       * 而从相册拉回来的照片已经补成绝对 URL，直接 `===` 永远不命中，
+       * 表现就是「照片删了，菜封面还是那张裂图」。
+       */
+      const coverDishIds = new Set(
+        (current.dishesByFamily[familyId] ?? [])
+          .filter(
+            (dish) =>
+              isSameImageUrl(dish.coverUrl, photo.coverUrl) ||
+              isSameImageUrl(dish.thumbUrl, photo.thumbUrl),
+          )
+          .map((dish) => dish.id),
+      );
+      const patched = coverDishIds.size > 0
+        ? applyDishCover(current, familyId, coverDishIds, null, null)
+        : null;
+      return {
+        ...(patched ?? {}),
+        mealPhotosByFamily: { ...current.mealPhotosByFamily, [familyId]: others },
+      };
+    });
+    void persistSession(get());
+    get().showToast('照片已从餐桌日记删除', 'info');
+    return { ok: true, message: '照片已删除' };
+  },
+
+  async setMealPhotoAsDishCover(photoId) {
+    const state = get();
+    const familyId = state.activeFamilyId;
+    const user = state.user;
+    if (!familyId || !user) {
+      return { ok: false, message: '请先进入一个家庭' };
+    }
+    const photo = (state.mealPhotosByFamily[familyId] ?? []).find((item) => item.id === photoId);
+    if (!photo) {
+      return {
+        ok: false,
+        code: ERROR_CODES.MEAL_PHOTO_NOT_FOUND,
+        message: ERROR_MESSAGES[ERROR_CODES.MEAL_PHOTO_NOT_FOUND],
+      };
+    }
+    const isChef = selectMyRole(state) === CHEF_ROLE;
+    if (!canManageMealPhoto(photo, user.id, isChef)) {
+      return {
+        ok: false,
+        code: ERROR_CODES.MEAL_PHOTO_FORBIDDEN,
+        message: ERROR_MESSAGES[ERROR_CODES.MEAL_PHOTO_FORBIDDEN],
+      };
+    }
+    if (!photo.dishId) {
+      return {
+        ok: false,
+        code: ERROR_CODES.MEAL_PHOTO_DISH_INVALID,
+        message: '这张照片没有关联菜品，先在拍的时候选一道菜',
+      };
+    }
+    // 菜品被删除后（软删后菜库列表里就没有它了）不再允许挂封面，与服务端 O29 同一条门禁
+    const dish = (state.dishesByFamily[familyId] ?? []).find((item) => item.id === photo.dishId);
+    if (!dish) {
+      return {
+        ok: false,
+        code: ERROR_CODES.MEAL_PHOTO_DISH_INVALID,
+        message: ERROR_MESSAGES[ERROR_CODES.MEAL_PHOTO_DISH_INVALID],
+      };
+    }
+
+    if (realMode()) {
+      try {
+        const result = await remote.setMealPhotoAsDishCoverRemote(familyId, photoId);
+        set((current) =>
+          applyDishCover(
+            current,
+            familyId,
+            new Set([result.dishId]),
+            result.coverUrl,
+            photo.thumbUrl,
+          ),
+        );
+        void persistSession(get());
+        get().showToast('已设为菜品新封面', 'success');
+        return { ok: true, message: '已设为菜品新封面' };
+      } catch (error) {
+        const code = error instanceof ApiError ? error.code : undefined;
+        return { ok: false, code, message: errorMessage(error, '封面没设成，稍后再试') };
+      }
+    }
+
+    set((current) =>
+      applyDishCover(current, familyId, new Set([photo.dishId as string]), photo.coverUrl, photo.thumbUrl),
+    );
+    void persistSession(get());
+    get().showToast('已设为菜品新封面', 'success');
+    return { ok: true, message: '已设为菜品新封面' };
+  },
+
   async updateDietaryProfile(input) {
     const state = get();
     const user = state.user;
@@ -6291,6 +6834,75 @@ async setMealAttendance(mealDate, mealType, status, expectedServeTime) {
         }
         break;
       }
+      case WS_EVENTS.MEAL_PHOTO_ADDED: {
+        const parsed = WsMealPhotoAddedPayloadSchema.safeParse(payload);
+        if (!parsed.success || parsed.data.familyId !== familyId) {
+          break;
+        }
+        const fid = parsed.data.familyId;
+        /**
+         * P1-1：WS 推送**不经过**任何 `remote.*` 请求函数，地址不会自动归一。
+         * 开发态服务端推的是 `/uploads/...` 相对路径，直接丢进 `<Image>` 就是裂图。
+         */
+        const incoming = remote.resolveMealPhotoUrls(parsed.data.photo);
+        set((current) => {
+          const list = current.mealPhotosByFamily[fid] ?? [];
+          // 幂等：自己刚上传的那一张也会回声，不能变成两条
+          if (list.some((item) => item.id === incoming.id)) {
+            return {};
+          }
+          return {
+            mealPhotosByFamily: {
+              ...current.mealPhotosByFamily,
+              [fid]: sortMealPhotos([incoming, ...list]),
+            },
+          };
+        });
+        // 自己刚拍的那张不夸自己
+        if (incoming.uploaderId !== get().user?.id) {
+          get().showToast(`${incoming.uploaderNickname} 往餐桌日记里加了一张照片`, 'info');
+        }
+        break;
+      }
+      case WS_EVENTS.MEAL_PHOTO_DELETED: {
+        const parsed = WsMealPhotoDeletedPayloadSchema.safeParse(payload);
+        if (!parsed.success || parsed.data.familyId !== familyId) {
+          break;
+        }
+        const fid = parsed.data.familyId;
+        const removedId = parsed.data.photoId;
+        set((current) => {
+          const list = current.mealPhotosByFamily[fid] ?? [];
+          const removed = list.find((item) => item.id === removedId) ?? null;
+          /**
+           * P1-3：别人删掉的照片如果正被某道菜当封面，本地必须同步清空。
+           * 服务端自己会 `dishes.clearCoverByUrl` 并发 `DISH_UPDATED`，
+           * 但从事件到我方拉完菜库之间有一个窗口，期间菜库里挂着 404 裂图。
+           * 这里先在本地兜住（两侧先过 `resolveImageUrl` 归一化再比）。
+           */
+          const coverDishIds = removed
+            ? new Set(
+                (current.dishesByFamily[fid] ?? [])
+                  .filter(
+                    (dish) =>
+                      isSameImageUrl(dish.coverUrl, removed.coverUrl) ||
+                      isSameImageUrl(dish.thumbUrl, removed.thumbUrl),
+                  )
+                  .map((dish) => dish.id),
+              )
+            : new Set<string>();
+          const patched =
+            coverDishIds.size > 0 ? applyDishCover(current, fid, coverDishIds, null, null) : null;
+          return {
+            ...(patched ?? {}),
+            mealPhotosByFamily: {
+              ...current.mealPhotosByFamily,
+              [fid]: list.filter((item) => item.id !== removedId),
+            },
+          };
+        });
+        break;
+      }
       case WS_EVENTS.DISH_CREATED:
       case WS_EVENTS.DISH_UPDATED: {
         const parsed = WsDishChangedPayloadSchema.safeParse(payload);
@@ -6301,6 +6913,14 @@ async setMealAttendance(mealDate, mealType, status, expectedServeTime) {
               : `${parsed.data.byName} 改了「${parsed.data.name}」`,
             'info',
           );
+          /**
+           * P1-3（第三条）：别人「设封面 / 删封面」也是发 DISH_UPDATED。
+           * 只弹 toast 不刷新数据的话，菜库里会一直显示旧封面（或旧图裂着），
+           * 直到用户手动下拉。这里静默防抖重拉一次菜品列表。
+           */
+          if (realMode()) {
+            scheduleDishLibraryRefresh(parsed.data.familyId);
+          }
         }
         break;
       }
@@ -6610,6 +7230,13 @@ export function selectMealSlotSetting(
     mealDate,
     mealType,
   );
+}
+
+export function selectFamilyMealPhotos(state: AppState, familyId: string | null): readonly MealPhoto[] {
+  if (!familyId) {
+    return EMPTY_MEAL_PHOTOS;
+  }
+  return state.mealPhotosByFamily[familyId] ?? EMPTY_MEAL_PHOTOS;
 }
 
 /**
@@ -7026,6 +7653,67 @@ function mergeDishDetail(
       [detail.familyId]: exists
         ? list.map((dish) => (dish.id === detail.id ? summary : dish))
         : [summary, ...list],
+    },
+  };
+}
+
+/**
+ * 图片地址比对（P1-3）。
+ *
+ * 开发态里「菜品的 coverUrl」和「照片的 coverUrl」很可能一个是 `/uploads/a.jpg`
+ * （服务端原样下发）另一个是 `http://host/api/uploads/a.jpg`（`resolveImageUrl` 补全后），
+ * 直接 `===` 会永远不相等，于是删照片后菜品封面留着一个 404 的裂图。
+ * 两侧都先归一化再比，才能真正命中。
+ */
+function isSameImageUrl(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  if (!left || !right) {
+    return false;
+  }
+  const a = remote.resolveImageUrl(left) ?? left;
+  const b = remote.resolveImageUrl(right) ?? right;
+  return a === b;
+}
+
+/**
+ * 把若干道菜换成同一张封面（或清空）。
+ *
+ * 三处必须一起改，否则一定会看到「菜库是新的、订单里还是旧的」：
+ *  1) `dishesByFamily`：菜库列表卡片；
+ *  2) `dishDetails`：菜品详情页；
+ *  3) `ordersByFamily` 每张单的 `dishCoverUrl`：三餐看板 / 记录页 / 厨房直接拿它渲染。
+ */
+function applyDishCover(
+  state: AppState,
+  familyId: string,
+  dishIds: ReadonlySet<string>,
+  coverUrl: string | null,
+  thumbUrl: string | null,
+): Pick<AppState, 'dishesByFamily' | 'dishDetails' | 'ordersByFamily'> {
+  // 只约束 id：DishSummary / DishDetail 都有可选的 coverUrl / thumbUrl，
+  // 但两者可选性不同，写死成「必有且非 undefined」会把详情与摘要一起判成不兼容。
+  const patch = <T extends { id: string }>(dish: T): T =>
+    dishIds.has(dish.id) ? ({ ...dish, coverUrl, thumbUrl } as T) : dish;
+  return {
+    dishesByFamily: {
+      ...state.dishesByFamily,
+      [familyId]: (state.dishesByFamily[familyId] ?? []).map(patch),
+    },
+    dishDetails: state.dishDetails.map(patch),
+    ordersByFamily: {
+      ...state.ordersByFamily,
+      [familyId]: (state.ordersByFamily[familyId] ?? []).map((order) =>
+        order.items.some((item) => dishIds.has(item.dishId))
+          ? {
+              ...order,
+              items: order.items.map((item) =>
+                dishIds.has(item.dishId) ? { ...item, dishCoverUrl: coverUrl } : item,
+              ),
+            }
+          : order,
+      ),
     },
   };
 }

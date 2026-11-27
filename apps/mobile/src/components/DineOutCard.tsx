@@ -8,7 +8,7 @@
  * 卡内自带的「补记一句」用**本组件自己的** `BottomSheet`（不是 Modal 套 Modal）：
  * 外出聚餐没有订单，任何人（而不只是大厨）都能随时补一句餐桌日记（O25）。
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
 import { MEAL_SLOT_LIMITS, type MealType } from '@eatzy/shared';
 
@@ -31,6 +31,12 @@ export interface DineOutCardProps {
   /** 大厨在厨房页可以直接撤销外出（三餐/记录页不传） */
   onRevoke?: () => void;
   revokeBusy?: boolean;
+  /**
+   * 卡片底部的可选内容（v2.4 Wave B 餐桌实拍条挂在这里）。
+   * 为什么用 children 而不是在卡片里直接写：外出卡片在记录页 / 三餐页 / 厨房都很常见，
+   * 但「能不能传照片」只有页面知道（进行中的餐次不行），卡片不替业务下判断。
+   */
+  children?: ReactNode;
   style?: StyleProp<ViewStyle>;
 }
 
@@ -42,6 +48,7 @@ export function DineOutCard({
   editable = true,
   onRevoke,
   revokeBusy = false,
+  children,
   style,
 }: DineOutCardProps) {
   const updateDineOutNote = useAppStore((state) => state.updateDineOutNote);
@@ -127,6 +134,13 @@ export function DineOutCard({
             ) : null}
           </View>
         ) : null}
+        {/*
+          v2.4 Wave B 餐桌实拍条挂在这里。
+          分隔线由 `MealPhotoStrip` 自己画（`withTopDivider`）：它没照片也不让拍时会
+          `return null`，连发丝线一起消失。以前由这张卡片包一层带 border 的 View 判断，
+          而 `children` 永远是一个元素（即使它渲染成 null），于是卡片底部会多出一条空的发丝线。
+        */}
+        {children}
       </View>
 
       {/* 单 Modal 原则：卡片自己只挂这一个浮层，编辑在浮层内联完成 */}

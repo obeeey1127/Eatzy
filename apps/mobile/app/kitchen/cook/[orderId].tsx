@@ -43,6 +43,7 @@ import {
   DietaryAlertBar,
   DiningMetaBar,
   EmptyState,
+  MealPhotoUploadBody,
 } from '../../../src/components';
 import { mealSlotLabel } from '../../../src/services/mock-data';
 import {
@@ -127,6 +128,15 @@ export default function KitchenCookScreen() {
   const [running, setRunning] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [timers, setTimers] = useState<CookTimer[]>([]);
+  /**
+   * v2.4 终审 P0-2：出餐后的三个可选步骤共用**一个** `BottomSheet`，
+   * 用它自己的状态机切换内部视图（`null` = 不开）：
+   *   WISHES（心愿菜收库）→ DONE_PROMPT（出餐完成提示）→ PHOTO（拍一张成品照）。
+   * 全程零 dismiss + present，iOS 不会因为「同 tick 关 A 开 B」而把第二个 Modal 丢掉。
+   */
+  const [postCookStep, setPostCookStep] = useState<null | 'WISHES' | 'DONE_PROMPT' | 'PHOTO'>(
+    null,
+  );
   const [customTimerOpen, setCustomTimerOpen] = useState(false);
   const [customMinutes, setCustomMinutes] = useState('15');
   const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -437,9 +447,11 @@ export default function KitchenCookScreen() {
       .filter((name) => !existingNames.has(name.toLowerCase()));
     if (uncollected.length > 0) {
       setWishPromptNames(uncollected);
+      setPostCookStep('WISHES');
       return;
     }
-    router.replace('/(tabs)/kitchen');
+    // v2.4 Wave B：不再一口气把人踹回看板，先问一句「要不要拍张成品照」
+    setPostCookStep('DONE_PROMPT');
   };
 
   if (!order || (cookItems.length === 0 && acceptedWishes.length === 0)) {
@@ -983,43 +995,122 @@ export default function KitchenCookScreen() {
           </Text>
         </BottomSheet>
 
-        {/* v1.5 需求 #13：心愿菜做完后弹窗邀请大厨一键收入自己的菜库 */}
+        {/*
+          v2.4 终审 P0-2：出餐后的三个可选步骤（心愿菜收库 → 出餐完成提示 → 拍一张成品照）
+          **共用同一个 `<BottomSheet>`**，靠 `postCookStep` 只切换内部视图。
+
+          为什么不能各挂一个 `<BottomSheet>`：每个 BottomSheet 底层都是一个 RN `<Modal>`。
+          iOS 的 UIKit 不允许同一个 tick 里 dismiss 一个 Modal 又 present 另一个，
+          第二个会被直接丢弃——表现就是「点拍一张毫无反应」、整页卡在上一层的残影里（必现）。
+          只切内容不 dismiss/present，从根本上免疫；与 `MealSlotSettingsSheet` 同一范式。
+        */}
         <BottomSheet
-          visible={wishPromptNames.length > 0}
+          visible={postCookStep !== null}
           onClose={() => {
-            setWishPromptNames([]);
+            if (postCookStep === 'WISHES') {
+              // 收库是可选步骤：关掉它就往下走出餐打卡，而不是把人踹回看板
+              setWishPromptNames([]);
+              setPostCookStep('DONE_PROMPT');
+              return;
+            }
+            // 拍完 / 关掉都直接回厨房：做完饭的人不该还停在常亮做菜页
+            setPostCookStep(null);
             router.replace('/(tabs)/kitchen');
           }}
-          title="把刚做完的心愿菜收入菜库？"
-          subtitle="心愿菜做成功了，收进你的菜库后，家人以后就能直接点到它"
-          footer={
-            <Button
-              label="先不加，回厨房"
-              variant="ghost"
-              size="md"
-              fullWidth
-              onPress={() => {
-                setWishPromptNames([]);
-                router.replace('/(tabs)/kitchen');
-              }}
-            />
+          title={
+            postCookStep === 'WISHES'
+              ? '把刚做完的心愿菜收入菜库？'
+              : postCookStep === 'PHOTO'
+                ? '拍一张出锅实拍'
+                : '🎉 出餐完成！'
           }
-        >
-          {wishPromptNames.map((dishName) => (
-            <View key={dishName} style={styles.wishCollectRow}>
-              <Text style={styles.wishCollectName} numberOfLines={1}>
-                ✨ {dishName}
-              </Text>
+          subtitle={
+            postCookStep === 'WISHES'
+              ? '心愿菜做成功了，收进你的菜库后，家人以后就能直接点到它'
+              : postCookStep === 'PHOTO'
+                ? `${mealSlotLabel(order.mealDate, order.mealType)} · 拍完自动回厨房看板`
+                : `${mealSlotLabel(order.mealDate, order.mealType)}已经收尾，家人会收到开饭通知`
+          }
+          // 只有「出餐完成提示」是短内容；心愿菜列表与拍照表单都需要可滚
+          scrollable={postCookStep !== 'DONE_PROMPT'}
+          footer={
+            postCookStep === 'WISHES' ? (
               <Button
-                label="＋ 收入我的菜库"
-                size="sm"
+                label="先不加"
+                variant="ghost"
+                size="md"
+                fullWidth
                 onPress={() => {
                   setWishPromptNames([]);
-                  router.replace({ pathname: '/dish/edit', params: { prefillName: dishName } });
+                  setPostCookStep('DONE_PROMPT');
                 }}
               />
-            </View>
-          ))}
+            ) : postCookStep === 'DONE_PROMPT' ? (
+              <>
+                <Button
+                  label="📷 拍一张成品照"
+                  size="lg"
+                  fullWidth
+                  onPress={() => {
+                    // 只切内部视图：不 dismiss、不 present，iOS 不会吞掉第二个 Modal
+                    setPostCookStep('PHOTO');
+                  }}
+                />
+                <Button
+                  label="直接回厨房"
+                  variant="ghost"
+                  size="md"
+                  fullWidth
+                  onPress={() => {
+                    setPostCookStep(null);
+                    router.replace('/(tabs)/kitchen');
+                  }}
+                />
+              </>
+            ) : undefined
+          }
+        >
+          {postCookStep === 'WISHES'
+            ? wishPromptNames.map((dishName) => (
+                <View key={dishName} style={styles.wishCollectRow}>
+                  <Text style={styles.wishCollectName} numberOfLines={1}>
+                    ✨ {dishName}
+                  </Text>
+                  <Button
+                    label="＋ 收入我的菜库"
+                    size="sm"
+                    onPress={() => {
+                      setWishPromptNames([]);
+                      setPostCookStep(null);
+                      router.replace({ pathname: '/dish/edit', params: { prefillName: dishName } });
+                    }}
+                  />
+                </View>
+              ))
+            : postCookStep === 'PHOTO'
+              ? (
+                  <MealPhotoUploadBody
+                    mealDate={order.mealDate}
+                    mealType={order.mealType}
+                    dishes={cookItems.map((item) => ({ id: item.dishId, name: item.dishName }))}
+                    // 从 DONE_PROMPT 切到 PHOTO 时这个 body 是**新挂载**的，草稿自然从零开始；
+                    // `resetKey` 是兜底：如果以后改成常驻渲染，也不会把上一次的选图 / 配文带过来
+                    resetKey={`PHOTO|${order.id}`}
+                    onUploaded={() => {
+                      setPostCookStep(null);
+                      router.replace('/(tabs)/kitchen');
+                    }}
+                    onDismiss={() => {
+                      setPostCookStep(null);
+                      router.replace('/(tabs)/kitchen');
+                    }}
+                  />
+                )
+              : (
+                  <Text style={styles.donePromptHint}>
+                    拍完会自动回到厨房看板，这张照片也会留在「记录」的餐桌日记里。
+                  </Text>
+                )}
         </BottomSheet>
       </SafeAreaView>
     </>
@@ -1027,6 +1118,12 @@ export default function KitchenCookScreen() {
 }
 
 const styles = StyleSheet.create({
+  donePromptHint: {
+    fontFamily: fonts.body,
+    fontSize: 15,
+    lineHeight: 22,
+    color: colors.inkSoft,
+  },
   dietaryWrap: {
     paddingHorizontal: space.md,
     paddingTop: space.xs,

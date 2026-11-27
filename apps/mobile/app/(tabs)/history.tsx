@@ -18,6 +18,7 @@ import {
   REVIEW_RATING_LABELS,
   mealSlotKey,
   type MealOrder,
+  type MealType,
   type ReviewRating,
 } from '@eatzy/shared';
 
@@ -30,10 +31,13 @@ import {
   DishThumb,
   EmptyState,
   ItemStatusTag,
+  MealPhotoSheet,
+  MealPhotoStrip,
   OrderStatusTag,
   ReorderSheet,
   TabScaffold,
   TagBadge,
+  type MealPhotoSheetTarget,
 } from '../../src/components';
 import { useTodayCalendarDate } from '../../src/hooks/useTodayCalendarDate';
 import { resolveDishImageUrl } from '../../src/services/dish-image';
@@ -78,8 +82,15 @@ export default function HistoryScreen() {
   /** v2.4 餐次计划（外出 / 访客）：记录页要展示「外出聚餐」卡片 */
   const loadMealSlotSettings = useAppStore((state) => state.loadMealSlotSettings);
   const mealSlotSettingsByFamily = useAppStore((state) => state.mealSlotSettingsByFamily);
+  /** v2.4 Wave B：这一天的餐桌实拍（记录页切日期时按天拉一次） */
+  const loadMealPhotos = useAppStore((state) => state.loadMealPhotos);
   /** v2.4「照这顿点」的模板订单 */
   const [reorderSource, setReorderSource] = useState<MealOrder | null>(null);
+  /**
+   * v2.4 Wave B 餐桌实拍浮层（UPLOAD / VIEW 同一个 BottomSheet）。
+   * 与 `reorderSource` 互斥：同一时刻页面上只允许一个浮层。
+   */
+  const [photoTarget, setPhotoTarget] = useState<MealPhotoSheetTarget | null>(null);
   // v1.9：历史记录里的菜品封面必须用「全家的菜」来反查。
   // 用 selectChefMenu 时，一旦换过大厨，旧订单里的菜就不在当前大厨的菜单里，
   // resolveDishImageUrl 反查不到就退回占位字，历史封面全部丢失。
@@ -112,6 +123,22 @@ export default function HistoryScreen() {
     void loadMealSlotSettings({ date });
   }, [date, loadMealSlotSettings]);
 
+  // v2.4 Wave B：切日期顺手把这一天的餐桌实拍拉回来（Mock 下是纯本地、直接返回）
+  useEffect(() => {
+    void loadMealPhotos({ mealDate: date });
+  }, [date, loadMealPhotos]);
+
+  /** 打开餐桌实拍浮层：先把「照这顿点」关掉，保证同一时刻只有一个 BottomSheet */
+  const openPhotoSheet = (target: MealPhotoSheetTarget) => {
+    setReorderSource(null);
+    setPhotoTarget(target);
+  };
+  /** 打开「照这顿点」：反过来先把实拍浮层关掉 */
+  const openReorderSheet = (order: MealOrder) => {
+    setPhotoTarget(null);
+    setReorderSource(order);
+  };
+
   const familyOrders = useMemo(
     () => (activeFamilyId ? (ordersByFamily[activeFamilyId] ?? []) : []),
     [activeFamilyId, ordersByFamily],
@@ -140,6 +167,24 @@ export default function HistoryScreen() {
   const completedCount = historyOrders.filter((order) => order.status === 'COMPLETED').length;
 
   /**
+   * 这一餐是不是已经有「已完结订单卡片」。
+   * 昨天晚餐这类数据既标了外出、又留了一张已完成单（演示种子的历史包袱），
+   * 两张卡都在时相册只挂订单卡一次——同一张照片在两个卡片里各出现一遍，看着像重复上传。
+   */
+  const hasHistoryOrderFor = (mealType: MealType) =>
+    historyOrders.some((order) => order.mealDate === date && order.mealType === mealType);
+
+  /**
+   * 这一餐是不是「外出聚餐」槽位。
+   * 外出餐次按契约不允许关联菜品（E4027），所以补传浮层里不能给「关联一道菜」的胶囊——
+   * 演示数据里「昨天晚餐」既是已完成单、又被标成了海底捞，正好会踩到这条。
+   */
+  const isDineOutSlot = (mealDate: string, mealType: MealType) => {
+    const settings = activeFamilyId ? mealSlotSettingsByFamily[activeFamilyId] ?? {} : {};
+    return settings[mealSlotKey(mealDate, mealType)]?.dineOut === true;
+  };
+
+  /**
    * v2.4：当天确实外出聚餐的餐次（按早 → 午 → 晚顺序）。
    * 只认 `dineOut === true` 的槽位——未外出的空设置一行都不该占。
    */
@@ -166,7 +211,24 @@ export default function HistoryScreen() {
           mealType={mealType}
           venueName={setting?.venueName ?? null}
           dineOutNote={setting?.dineOutNote ?? null}
-        />
+        >
+          {/*
+            外出聚餐同样有「餐桌日记」：照片按餐次归档，不关联菜品（契约要求 dishId=null）。
+            同一餐次已经有已完结订单卡时不再挂一次，避免同一张照片在一屏里出现两遍。
+          */}
+          {hasHistoryOrderFor(mealType) ? null : (
+            <MealPhotoStrip
+              mealDate={date}
+              mealType={mealType}
+              canUpload
+              withTopDivider
+              onOpenPhoto={(photoId) =>
+                openPhotoSheet({ mode: 'VIEW', mealDate: date, mealType, photoId })
+              }
+              onRequestUpload={() => openPhotoSheet({ mode: 'UPLOAD', mealDate: date, mealType })}
+            />
+          )}
+        </DineOutCard>
       ))}
 
       {historyOrders.length === 0 && dineOutSlots.length === 0 ? (
@@ -334,7 +396,7 @@ export default function HistoryScreen() {
                       variant="secondary"
                       size="sm"
                       fullWidth
-                      onPress={() => setReorderSource(order)}
+                      onPress={() => openReorderSheet(order)}
                     />
                   ) : null}
 
@@ -352,16 +414,57 @@ export default function HistoryScreen() {
                   ) : null}
                 </>
               )}
+
+              {/*
+                v2.4 Wave B 餐桌日记：已完结餐次才挂实拍条（历史日期可以一直补传）。
+                没有照片又不让传时组件自己 return null，卡片不会多出空白。
+              */}
+              {order.status === 'COMPLETED' ? (
+                <MealPhotoStrip
+                  mealDate={order.mealDate}
+                  mealType={order.mealType}
+                  canUpload
+                  onOpenPhoto={(photoId) =>
+                    openPhotoSheet({
+                      mode: 'VIEW',
+                      mealDate: order.mealDate,
+                      mealType: order.mealType,
+                      photoId,
+                    })
+                  }
+                  onRequestUpload={() =>
+                    openPhotoSheet({
+                      mode: 'UPLOAD',
+                      mealDate: order.mealDate,
+                      mealType: order.mealType,
+                      dishes: isDineOutSlot(order.mealDate, order.mealType)
+                        ? undefined
+                        : items.map((item) => ({ id: item.dishId, name: item.dishName })),
+                    })
+                  }
+                />
+              ) : null}
             </Card>
           );
         })
       )}
 
-      {/* v2.4「照这顿点」浮层：本页唯一额外的浮层，与页面其他 Modal 互斥 */}
+      {/* v2.4「照这顿点」浮层：与下面的餐桌实拍浮层严格互斥（同一时刻只开一个） */}
       <ReorderSheet
         visible={reorderSource !== null}
         onClose={() => setReorderSource(null)}
         sourceOrder={reorderSource}
+      />
+
+      {/* v2.4 Wave B 餐桌实拍：UPLOAD / VIEW 共用一个 BottomSheet，本页只挂这一个 */}
+      <MealPhotoSheet
+        visible={photoTarget !== null}
+        mode={photoTarget?.mode ?? 'UPLOAD'}
+        onClose={() => setPhotoTarget(null)}
+        mealDate={photoTarget?.mealDate ?? date}
+        mealType={photoTarget?.mealType ?? 'DINNER'}
+        dishes={photoTarget?.dishes}
+        initialPhotoId={photoTarget?.photoId ?? null}
       />
     </TabScaffold>
   );

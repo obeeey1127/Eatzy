@@ -32,6 +32,7 @@ import {
   type FamilyMember,
   type MealAttendanceEntry,
   type MealOrder,
+  type MealPhoto,
   type MealSlotAttendance,
   type MealSlotSetting,
   type MealType,
@@ -63,6 +64,7 @@ import {
   createMockDishDetails,
   createMockFamily,
   createMockMealSlotSettings,
+  createMockMealPhotos,
   createMockMembers,
   createMockNotifications,
   createMockOrders,
@@ -76,6 +78,11 @@ import {
   toOrderDishReview,
   todayCalendarDate,
 } from './mock-data';
+import {
+  canManageMealPhoto,
+  isMealPhotoWindowOpen,
+  sortMealPhotos,
+} from './meal-photo';
 import { buildShoppingList } from './shopping-list';
 
 /** 路由里带 :fid / :orderId 这类动态段，用后缀匹配而不是全等 */
@@ -136,6 +143,8 @@ interface MockWorld {
   notifications: Notification[];
   /** v2.4：餐次计划（外出 / 访客）`date:MEAL_TYPE` -> setting */
   mealSlotSettings: Record<string, MealSlotSetting>;
+  /** v2.4 Wave B：餐桌实拍（Mock 就是一张内存表，O26–O29 都在它上面改） */
+  mealPhotos: MealPhoto[];
 }
 
 let world: MockWorld | null = null;
@@ -160,6 +169,7 @@ function getWorld(): MockWorld {
           setting,
         ]),
       ),
+      mealPhotos: createMockMealPhotos(),
     };
   }
   return world;
@@ -309,7 +319,7 @@ function slotDineOut(w: MockWorld, mealDate: string, mealType: MealType): boolea
   return mealSlotSettingOf(w, mealDate, mealType).dineOut;
 }
 
-/** 同餐次未完结订单（餐次唯一槽位）。锁单 / 开火都算「还在进行」 */
+/** 同一餐次未完结订单（餐次唯一槽位）。锁单 / 开火都算「还在进行」 */
 function activeOrderOfSlot(
   w: MockWorld,
   mealDate: string,
@@ -327,10 +337,43 @@ function activeOrderOfSlot(
   );
 }
 
+/** 某一餐的订单（含已完成；取消的不算）：实拍窗口与关联菜品校验都看它 */
+function slotOrderOf(
+  w: MockWorld,
+  mealDate: string,
+  mealType: MealType,
+): MealOrder | null {
+  return (
+    w.orders.find(
+      (order) =>
+        order.mealDate === mealDate &&
+        order.mealType === mealType &&
+        order.status !== 'CANCELLED',
+    ) ?? null
+  );
+}
+
+/** 仅上传者或当前大厨可删除 / 设封面（与服务端 assertCanManage 一致） */
+function canManagePhoto(w: MockWorld, photo: MealPhoto, userId: string): boolean {
+  return canManageMealPhoto(photo, userId, activeChefId(w) === userId);
+}
+
+/**
+ * 删除照片后的防裂图（与服务端 `dishes.clearCoverByUrl` 一致）：
+ * 这张图若正被用作某道菜的封面，立即清空封面，否则菜库会一直挂着一条死链接。
+ */
+function clearDishCoverByUrl(w: MockWorld, coverUrl: string): void {
+  w.dishes = w.dishes.map((dish) =>
+    dish.coverUrl === coverUrl ? { ...dish, coverUrl: null, thumbUrl: null } : dish,
+  );
+  w.details = w.details.map((dish) =>
+    dish.coverUrl === coverUrl ? { ...dish, coverUrl: null, thumbUrl: null } : dish,
+  );
+}
+
 function unreadCountOf(notifications: readonly Notification[]): number {
   return notifications.filter((item) => item.readAt === null).length;
 }
-
 /** 倒序（创建时间新的在前），与 N1 的 `created_at DESC, id DESC` 一致 */
 function sortedNotifications(notifications: readonly Notification[]): Notification[] {
   return [...notifications].sort((a, b) => {
@@ -404,6 +447,11 @@ function todayIso(): string {
 
 function makeHandoverId(): string {
   return `aaaaaaaa-aaaa-4aaa-8aaa-${Date.now().toString(16).padStart(12, '0').slice(-12)}`;
+}
+
+/** 实拍照片 id（Mock 本地生成，形状与真 UUID 一致，Zod 能过） */
+function makeMealPhotoId(): string {
+  return `55555555-5555-4555-8555-${Date.now().toString(16).padStart(12, '0').slice(-12)}`;
 }
 
 /** 交接成功后：原子互换角色（先降后升，对齐后端 §3.1.3 的顺序铁律） */
@@ -1254,6 +1302,145 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         confirmCancelExisting: payload.confirmCancelExisting === true,
       });
       return ok({ setting: applied.setting, cancelledOrderId: applied.cancelledOrderId });
+    }
+
+    // ------------------------------------------------------------ 餐桌实拍 O26–O29（v2.4 Wave B）
+    // 单模态注册顺序：`dish-cover` 子路径比 `:photoId` 多一级，两条正则不会互串，
+    // 但先判更长的那条更好读。
+    if (
+      method === 'POST' &&
+      matches(route, API_ROUTES.mealSlots.photoDishCover(':fid', ':photoId'))
+    ) {
+      const photoId = route.split('/')[5] ?? '';
+      const photo = w.mealPhotos.find((item) => item.id === photoId);
+      if (!photo) {
+        fail('E4023', ERROR_MESSAGES.E4023);
+      }
+      if (!canManagePhoto(w, photo, user.id)) {
+        fail('E4024', ERROR_MESSAGES.E4024);
+      }
+      if (!photo.dishId) {
+        fail('E4027', ERROR_MESSAGES.E4027);
+      }
+      const dish = w.dishes.find((item) => item.id === photo.dishId);
+      // 菜品已被删除（软删后列表里就没有它了）→ 不能再挂封面，与服务端 O29 同一条门禁
+      if (!dish) {
+        fail('E4027', ERROR_MESSAGES.E4027);
+      }
+      w.dishes = w.dishes.map((item) =>
+        item.id === dish.id ? { ...item, coverUrl: photo.coverUrl, thumbUrl: photo.thumbUrl } : item,
+      );
+      w.details = w.details.map((item) =>
+        item.id === dish.id ? { ...item, coverUrl: photo.coverUrl, thumbUrl: photo.thumbUrl } : item,
+      );
+      return ok({ dishId: dish.id, coverUrl: photo.coverUrl });
+    }
+    if (method === 'DELETE' && matches(route, API_ROUTES.mealSlots.photo(':fid', ':photoId'))) {
+      const photoId = route.split('/')[5] ?? '';
+      const photo = w.mealPhotos.find((item) => item.id === photoId);
+      if (!photo) {
+        fail('E4023', ERROR_MESSAGES.E4023);
+      }
+      if (!canManagePhoto(w, photo, user.id)) {
+        fail('E4024', ERROR_MESSAGES.E4024);
+      }
+      w.mealPhotos = w.mealPhotos.filter((item) => item.id !== photoId);
+      // 防裂图：这张图同时是某道菜的封面时立刻清掉
+      clearDishCoverByUrl(w, photo.coverUrl);
+      return ok({ deleted: true as const });
+    }
+    if (method === 'GET' && matches(route, API_ROUTES.mealSlots.photos(':fid'))) {
+      const mealDate = typeof request.query.mealDate === 'string' ? request.query.mealDate : null;
+      const mealType =
+        MEAL_TYPES.find((item) => item === request.query.mealType) ?? null;
+      const fromDate = typeof request.query.fromDate === 'string' ? request.query.fromDate : null;
+      const toDate = typeof request.query.toDate === 'string' ? request.query.toDate : null;
+      if (!mealDate && !(fromDate && toDate)) {
+        fail('E1001', '请提供 mealDate 或 fromDate + toDate');
+      }
+      const photos = sortMealPhotos(
+        w.mealPhotos.filter((photo) => {
+          if (mealDate) {
+            return photo.mealDate === mealDate && (!mealType || photo.mealType === mealType);
+          }
+          return (
+            photo.mealDate >= (fromDate ?? '') &&
+            photo.mealDate <= (toDate ?? '') &&
+            (!mealType || photo.mealType === mealType)
+          );
+        }),
+      );
+      return ok({ photos });
+    }
+    if (method === 'POST' && matches(route, API_ROUTES.mealSlots.photos(':fid'))) {
+      const fileUri = typeof payload.fileUri === 'string' ? payload.fileUri.trim() : '';
+      if (fileUri.length === 0) {
+        fail('E1001', '请选择要上传的照片');
+      }
+      const mealDate = typeof payload.mealDate === 'string' ? payload.mealDate : null;
+      const mealType = MEAL_TYPES.find((item) => item === payload.mealType) ?? null;
+      if (!mealDate || !mealType) {
+        fail('E1001', '需要指明是哪一天哪一餐');
+      }
+      const rawCaption = payload.caption;
+      const caption =
+        typeof rawCaption === 'string' && rawCaption.trim().length > 0
+          ? rawCaption.trim().slice(0, MEAL_SLOT_LIMITS.mealPhotoCaptionMax)
+          : null;
+      const dishId =
+        typeof payload.dishId === 'string' && payload.dishId.length > 0 ? payload.dishId : null;
+
+      const dineOut = slotDineOut(w, mealDate, mealType);
+      const order = slotOrderOf(w, mealDate, mealType);
+      if (
+        !isMealPhotoWindowOpen({
+          mealDate,
+          mealType,
+          today: todayCalendarDate(),
+          orderStatus: order?.status ?? null,
+          dineOut,
+        })
+      ) {
+        fail('E4025', ERROR_MESSAGES.E4025);
+      }
+      let dishName: string | null = null;
+      if (dishId) {
+        // 外出餐次 / 没有订单 → 不允许关联菜品
+        if (dineOut || !order) {
+          fail('E4027', ERROR_MESSAGES.E4027);
+        }
+        const item = order.items.find(
+          (row) => row.dishId === dishId && row.status !== 'REJECTED',
+        );
+        if (!item) {
+          fail('E4027', ERROR_MESSAGES.E4027);
+        }
+        dishName = item.dishName;
+      }
+      const slotPhotos = w.mealPhotos.filter(
+        (photo) => photo.mealDate === mealDate && photo.mealType === mealType,
+      );
+      if (slotPhotos.length >= MEAL_SLOT_LIMITS.mealPhotosPerSlot) {
+        fail('E4022', ERROR_MESSAGES.E4022);
+      }
+      const photo: MealPhoto = {
+        id: makeMealPhotoId(),
+        familyId: familyIdOf(route),
+        mealDate,
+        mealType,
+        dishId,
+        dishName,
+        uploaderId: user.id,
+        uploaderNickname: user.nickname,
+        caption,
+        // Mock 不做 sharp：本地 URI 直接当三档地址，三端 `<Image>` 都能加载
+        coverUrl: fileUri,
+        thumbUrl: fileUri,
+        originalUrl: fileUri,
+        createdAt: stamp(),
+      };
+      w.mealPhotos = [photo, ...w.mealPhotos];
+      return ok({ photo });
     }
 
     // ------------------------------------------------------------ 就餐确认（v1.8 O18 / v2.0 O19 + O20）

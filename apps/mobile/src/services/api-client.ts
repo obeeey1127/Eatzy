@@ -6,9 +6,12 @@
  *  2) EXPO_PUBLIC_USE_MOCK !== 'false' 时默认 Mock：Wave 3 写页面时不需要后端起来；
  *  3) 401 静默刷新（并发去重）+ Bearer 注入，Wave 4 切真接口只改 EXPO_PUBLIC_API_URL。
  */
+import { Platform } from 'react-native';
 import {
   API_ROUTES,
   ApiErrorResponseSchema,
+  CreateMealPhotoResponseSchema,
+  DeleteMealPhotoResponseSchema,
   ERROR_CODES,
   ERROR_HTTP_STATUS,
   ERROR_MESSAGES,
@@ -28,8 +31,10 @@ import {
   JoinFamilyResponseSchema,
   LeaveFamilyResponseSchema,
   MealOrderSchema,
+  MealPhotoListResponseSchema,
   MealSlotSettingSchema,
   MealSlotSettingsResponseSchema,
+  SetMealPhotoAsDishCoverResponseSchema,
   UpdateMealSlotSettingResponseSchema,
   BulkDineOutResponseSchema,
   UpdateDineOutNoteResponseSchema,
@@ -352,6 +357,132 @@ export async function request<T>(
   return performRequest(route, requestConfig, schema, true);
 }
 
+/** 上传图片的本地句柄（`image-picker.ts` 的产物，只需这三个字段） */
+export interface UploadableImageInput {
+  uri: string;
+  mimeType?: string | null;
+  fileName?: string | null;
+}
+
+/**
+ * 把本地图片安全地塞进 FormData（菜品封面 / 头像 / 餐桌实拍共用）。
+ *
+ * 为什么要分支：Web 的 `FormData.append` 只认 `Blob` / `File`，把 `{ uri, name, type }`
+ * 这个对象直接 append 会被 String 成 `"[object Object]"`，服务端收到一个坏文件却回 2xx——
+ * 表现就是「提示上传成功、图片是裂的」。所以 Web 先用 fetch 把 `blob:` / `data:` 读成真 Blob；
+ * 原生端（iOS/Android）仍然必须走 `{ uri, name, type }` 三元组，fetch 不认识 file:// 的局部路径。
+ */
+export async function appendImageField(
+  form: FormData,
+  field: string,
+  image: UploadableImageInput,
+  fallbackName: string,
+): Promise<void> {
+  const name = image.fileName ?? fallbackName;
+  if (Platform.OS === 'web') {
+    const response = await fetch(image.uri);
+    /**
+     * P3-8：`blob:` / `data:` 读取失败时（大图被浏览器回收、跨域被拦）必须显式报错。
+     * 不判 `ok` 的话会拿到一个 0 字节的 Blob 照常 append，服务端回 2xx，
+     * 用户看到「上传成功」但菜品封面永远是裂图。
+     */
+    if (!response.ok) {
+      throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '这张图读不出来，换一张试试');
+    }
+    const blob = await response.blob();
+    // RN 的 FormData 类型只声了两个参数（没有 filename），但 Web 运行时支持第三个；
+    // 不传 filename 服务端会拿到一个没有扩展名的文件。
+    (
+      form as unknown as {
+        append: (field: string, value: Blob, fileName?: string) => void;
+      }
+    ).append(field, blob, name);
+    return;
+  }
+  form.append(field, {
+    uri: image.uri,
+    name,
+    type: image.mimeType ?? 'image/jpeg',
+  } as unknown as Blob);
+}
+
+/**
+ * multipart 上传（不能走 `request()`：它会把 body JSON.stringify，FormData 会被拍成 `{}`）。
+ * 与 `performRequest` 保持同一套失败语义：非 2xx 用服务端 error body 还原 ApiError，
+ * 这样 E4022 / E4025 这类业务错误码能原样冒到页面上。
+ *
+ * P2-1：401 也要能静默续期。上传走独立通道（不走 `performRequest`），
+ * 早期实现漏了刷新，token 刚好过期的瞬间「拍照补传」直接回「登录已失效」，
+ * 用户被迫重登才能传一张图。这里复用同一份 `refreshTokens()`（并发会合并成一次请求）。
+ * P3-7：加 30s `AbortController` 超时——弱网下 fetch 会挂到系统默认超时（iOS 60s+），
+ * 浮层一直转圈比报错更让人困惑。
+ */
+const MULTIPART_TIMEOUT_MS = 30_000;
+
+export async function postMultipart<T>(
+  route: string,
+  form: FormData,
+  schema: AnySchema<T>,
+  isRetry = false,
+): Promise<T> {
+  const token = config.getAccessToken();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), MULTIPART_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(route), {
+      method: 'POST',
+      // 不要手写 Content-Type：boundary 必须由运行时自己生成
+      headers: {
+        Accept: 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: form,
+      signal: controller.signal,
+    });
+  } catch {
+    throw new ApiError(
+      ERROR_CODES.INTERNAL_ERROR,
+      controller.signal.aborted
+        ? '图片上传超时了，换个网络再试一次'
+        : '网络不太好，图片没传上去',
+      0,
+    );
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  // 401 静默刷新：与 `performRequest` 同一口径，只重试一次
+  if (response.status === 401 && !isRetry) {
+    config.onUnauthorized?.();
+    const refreshed = await refreshTokens();
+    if (refreshed) {
+      return postMultipart(route, form, schema, true);
+    }
+  }
+
+  const raw = await response.text();
+  if (!response.ok) {
+    throw parseError(response.status, raw);
+  }
+  if (raw.trim().length === 0) {
+    throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '服务端没有返回内容');
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '服务端返回格式异常');
+  }
+  const parsed = schema.safeParse(payload);
+  if (!parsed.success) {
+    throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '服务端返回数据与约定不一致', response.status, {
+      issues: parsed.error.issues,
+    });
+  }
+  return parsed.data;
+}
+
 export const api = {
   get: <T>(route: string, schema: AnySchema<T>, requestConfig?: Omit<ApiRequestConfig, 'method'>) =>
     request(route, schema, { ...requestConfig, method: 'GET' }),
@@ -619,6 +750,78 @@ export const mealSlotApi = {
       API_ROUTES.mealSlots.dineOutNote(familyId),
       UpdateDineOutNoteResponseSchema,
       body,
+    ),
+};
+
+/** O26 上传实拍所需的本地图片 + 槽位信息 */
+export interface UploadMealPhotoInput extends UploadableImageInput {
+  mealDate: string;
+  mealType: MealType;
+  dishId?: string | null;
+  caption?: string | null;
+}
+
+/**
+ * v2.4 Wave B 餐桌实拍（O26–O29）。
+ *
+ * O26 的两套组装方式刻意放在这里而不是页面：
+ *  - 真机：`FormData` 走 multipart（字段名与 docs/07 §3.3 一致：file + mealDate + mealType +
+ *    可选 dishId / caption），Web 上的本地图先转 Blob（见 `appendImageField`）；
+ *  - Mock：没有 sharp / 没有存储服务，把本地 URI 随 JSON 交给 mock-transport，
+ *    由它按同一套规则（6 张上限 / 菜品归属 / 外出不关联菜品）返回契约形状的照片。
+ */
+export const mealPhotoApi = {
+  upload: (familyId: string, input: UploadMealPhotoInput) => {
+    const mealDate = input.mealDate;
+    const mealType = input.mealType;
+    const dishId = input.dishId ?? null;
+    const caption = input.caption?.trim() ? input.caption.trim() : null;
+
+    if (isMockMode()) {
+      return api.post(API_ROUTES.mealSlots.photos(familyId), CreateMealPhotoResponseSchema, {
+        mealDate,
+        mealType,
+        dishId,
+        caption,
+        fileUri: input.uri,
+        fileMimeType: input.mimeType ?? 'image/jpeg',
+        fileName: input.fileName ?? null,
+      });
+    }
+
+    return (async () => {
+      const form = new FormData();
+      await appendImageField(form, 'file', input, `meal-photo-${Date.now()}.jpg`);
+      // multipart 的每个文本字段都必须是 string：null 会被 append 成 "null" 存进库里
+      form.append('mealDate', mealDate);
+      form.append('mealType', mealType);
+      if (dishId) {
+        form.append('dishId', dishId);
+      }
+      if (caption) {
+        form.append('caption', caption);
+      }
+      return postMultipart(
+        API_ROUTES.mealSlots.photos(familyId),
+        form,
+        CreateMealPhotoResponseSchema,
+      );
+    })();
+  },
+  /** O27 按餐次（mealDate + 可选 mealType）或日期区间读取 */
+  list: (
+    familyId: string,
+    query: { mealDate?: string; mealType?: MealType; fromDate?: string; toDate?: string },
+  ) =>
+    api.get(API_ROUTES.mealSlots.photos(familyId), MealPhotoListResponseSchema, { query }),
+  /** O28 删除（仅上传者或大厨） */
+  remove: (familyId: string, photoId: string) =>
+    api.delete(API_ROUTES.mealSlots.photo(familyId, photoId), DeleteMealPhotoResponseSchema),
+  /** O29 设为关联菜品封面（仅上传者或大厨） */
+  setDishCover: (familyId: string, photoId: string) =>
+    api.post(
+      API_ROUTES.mealSlots.photoDishCover(familyId, photoId),
+      SetMealPhotoAsDishCoverResponseSchema,
     ),
 };
 

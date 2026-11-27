@@ -70,6 +70,16 @@ export {
   MealSlotSettingsSheet,
   type MealSlotSettingsSheetProps,
 } from './MealSlotSettingsSheet';
+export {
+  MealPhotoSheet,
+  MealPhotoUploadBody,
+  type MealPhotoCandidateDish,
+  type MealPhotoSheetMode,
+  type MealPhotoSheetProps,
+  type MealPhotoSheetTarget,
+  type MealPhotoUploadBodyProps,
+} from './MealPhotoSheet';
+export { MealPhotoImage, MealPhotoStrip, type MealPhotoStripProps } from './MealPhotoStrip';
 export { ReorderSheet, type ReorderSheetProps } from './ReorderSheet';
 export { StackScaffold, type StackScaffoldProps } from './StackScaffold';
 export { BlindboxModal, type BlindboxModalProps } from './BlindboxModal';

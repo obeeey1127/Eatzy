@@ -41,6 +41,10 @@ export const REALTIME_EVENTS: WsEventName[] = [
   WS_EVENTS.NOTIFICATION_CREATED,
   // v2.4：本餐外出 / 有客 / 补记备注。家人端要实时看到「这顿不在家吃了」
   WS_EVENTS.MEAL_SLOT_SETTINGS_UPDATED,
+  // v2.4 Wave B：餐桌实拍。有人往某一餐传了张照片 / 删了一张，
+  // 记录页与厨房看板的餐桌相册要实时跟着变（不用等下拉刷新）
+  WS_EVENTS.MEAL_PHOTO_ADDED,
+  WS_EVENTS.MEAL_PHOTO_DELETED,
 ];
 
 export interface RealtimeClientOptions {

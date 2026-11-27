@@ -53,6 +53,7 @@ import {
   type MarkAllNotificationsReadResponse,
   type MarkNotificationReadResponse,
   type MealOrder,
+  type MealPhoto,
   type MealSlotAttendance,
   type MealSlotSetting,
   type MealType,
@@ -70,15 +71,19 @@ import { z } from 'zod';
 import {
   ApiError,
   api,
+  appendImageField,
   authApi,
   buildUrl,
   dishApi,
   familyApi,
   getApiClientConfig,
   handoverApi,
+  mealPhotoApi,
   mealSlotApi,
   orderApi,
   request,
+  type UploadableImageInput,
+  type UploadMealPhotoInput,
 } from './api-client';
 import { todayCalendarDate, addDaysToCalendarDate } from './mock-data';
 
@@ -377,11 +382,9 @@ async function uploadMultipartImage(
   const { getAccessToken } = getApiClientConfig();
   const token = getAccessToken();
   const form = new FormData();
-  form.append('file', {
-    uri: image.uri,
-    name: image.fileName ?? fallbackName,
-    type: image.mimeType ?? 'image/jpeg',
-  } as unknown as Blob);
+  // FormData 的组装（Web 上的 Blob 转换）统一在 api-client 里：
+  // 之前这里直接 append `{ uri }` 对象，Web 端上传的封面全是裂图。
+  await appendImageField(form, 'file', image as UploadableImageInput, fallbackName);
 
   const response = await fetch(buildUrl(route), {
     method: 'POST',
@@ -785,6 +788,63 @@ export async function updateDineOutNoteRemote(
 ): Promise<MealSlotSetting> {
   const result = await mealSlotApi.updateDineOutNote(familyId, body);
   return result.setting;
+}
+
+// ------------------------------------------------------------------ 餐桌实拍（v2.4 Wave B O26–O29）
+
+/**
+ * 把三档图片地址归一成可直接加载的绝对地址。
+ * 开发环境服务端会回 `/uploads/...` 相对路径，直接丢给 `<Image>` 会全屏空白。
+ */
+/**
+ * 照片地址归一（导出：WS 下发与本地缓存同样会拿到相对路径）。
+ *
+ * WS 的 `MEAL_PHOTO_ADDED` 走的是推送通道，**不经过** `remote.*` 的任何请求函数，
+ * 所以只在这里归一是不够的：store 收到推送后必须自己再调一次 `resolveMealPhotoUrls`，
+ * 否则开发态缩略图是 `/uploads/...` 相对路径，`<Image>` 直接裂图。
+ */
+export function resolveMealPhotoUrls(photo: MealPhoto): MealPhoto {
+  return {
+    ...photo,
+    coverUrl: resolveImageUrl(photo.coverUrl) ?? photo.coverUrl,
+    thumbUrl: resolveImageUrl(photo.thumbUrl) ?? photo.thumbUrl,
+    originalUrl: resolveImageUrl(photo.originalUrl) ?? photo.originalUrl,
+  };
+}
+
+/** O26：上传一张出锅实拍（multipart；Mock 下由 transport 按同一套规则落本地记录） */
+export async function uploadMealPhotoRemote(
+  familyId: string,
+  input: UploadMealPhotoInput,
+): Promise<MealPhoto> {
+  const result = await mealPhotoApi.upload(familyId, input);
+  return resolveMealPhotoUrls(result.photo);
+}
+
+/** O27：按餐次或日期区间读餐桌相册 */
+export async function listMealPhotosRemote(
+  familyId: string,
+  query: { mealDate?: string; mealType?: MealType; fromDate?: string; toDate?: string },
+): Promise<MealPhoto[]> {
+  const result = await mealPhotoApi.list(familyId, query);
+  return result.photos.map(resolveMealPhotoUrls);
+}
+
+/** O28：删除照片（仅上传者或大厨） */
+export async function deleteMealPhotoRemote(
+  familyId: string,
+  photoId: string,
+): Promise<void> {
+  await mealPhotoApi.remove(familyId, photoId);
+}
+
+/** O29：把照片设为关联菜品的新封面 */
+export async function setMealPhotoAsDishCoverRemote(
+  familyId: string,
+  photoId: string,
+): Promise<{ dishId: string; coverUrl: string }> {
+  const result = await mealPhotoApi.setDishCover(familyId, photoId);
+  return { dishId: result.dishId, coverUrl: resolveImageUrl(result.coverUrl) ?? result.coverUrl };
 }
 
 /** 一次性把「家庭 → 菜库 → 订单 → 清单 → 交接」全量拉回来（登录成功 / 冷启动 / WS 断线重连后校正） */

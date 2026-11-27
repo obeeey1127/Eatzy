@@ -37,6 +37,8 @@ import {
   EmptyState,
   ItemStatusTag,
   MealAttendancePanel,
+  MealPhotoSheet,
+  MealPhotoStrip,
   MealSlotSettingsSheet,
   OrderStatusTag,
   OrderWishes,
@@ -44,6 +46,7 @@ import {
   SegmentedSwipePager,
   ServeTimePlanBar,
   TabScaffold,
+  type MealPhotoSheetTarget,
   type SegmentedSwipePagerHandle,
 } from '../../src/components';
 import {
@@ -132,6 +135,12 @@ export default function KitchenScreen() {
   const [cancelReason, setCancelReason] = useState('');
   const [cancelBusy, setCancelBusy] = useState(false);
   const [wishPromptNames, setWishPromptNames] = useState<string[]>([]);
+  /**
+   * v2.4 Wave B 餐桌实拍浮层（UPLOAD / VIEW）。
+   * 全页唯一的「照片」浮层，打开时会把选菜 / 餐次计划 / 更多这些浮层一起关掉，
+   * 保证「同一时刻只有一个 BottomSheet」。
+   */
+  const [photoTarget, setPhotoTarget] = useState<MealPhotoSheetTarget | null>(null);
 
   // 需求 5：实时「今天」——跨过 0 点会自动翻日，昨天保留的卡片才会真的消失
   const today = useTodayCalendarDate();
@@ -167,6 +176,8 @@ export default function KitchenScreen() {
   /** P1-2 兜底层：O22 还没拉到时用出勤 slot 上同名下发字段顶上 */
   const attendanceByFamily = useAppStore((state) => state.attendanceByFamily);
   const updateMealSlotSetting = useAppStore((state) => state.updateMealSlotSetting);
+  /** v2.4 Wave B：餐桌实拍（真机按天拉，Mock 直接读本地） */
+  const loadMealPhotos = useAppStore((state) => state.loadMealPhotos);
 
   /**
    * 离当前时间点最近的一餐：首次进入厨房时自动落在对应日期与餐次。
@@ -262,6 +273,11 @@ export default function KitchenScreen() {
   const selectedSetting = settingFor(selectedDate, selectedMeal);
   const selectedDineOut = selectedSetting?.dineOut === true;
   const selectedGuestCount = selectedSetting?.guestCount ?? 0;
+
+  // v2.4 Wave B：切日期顺手拉这一天的餐桌实拍（真机才有网络请求，Mock 是纯本地）
+  useEffect(() => {
+    void loadMealPhotos({ mealDate: selectedDate });
+  }, [loadMealPhotos, selectedDate]);
 
   /**
    * v1.7：当前选中的这一餐是否已结束（已过当天截单时刻，或这一餐已经收尾）。
@@ -376,6 +392,18 @@ export default function KitchenScreen() {
     }
   };
 
+  /**
+   * 打开餐桌实拍浮层：先把同页其他浮层关掉。
+   * 反过来，`setSlotPlanOpen(true)` / `openAddDishFor` / `setMoreOpen(true)` 也会把它关掉，
+   * 双向互斥才不会出现两个 Modal 叠在一起。
+   */
+  const openPhotoSheet = (target: MealPhotoSheetTarget) => {
+    setSlotPlanOpen(false);
+    setMoreOpen(false);
+    setAddDishOpen(false);
+    setPhotoTarget(target);
+  };
+
   const renderOrder = (order: MealOrder) => (
     <KitchenOrderCard
       key={order.id}
@@ -388,6 +416,7 @@ export default function KitchenScreen() {
       onCancelOrder={() => confirmCancelOrder(order)}
       onOrderCompleted={() => handleOrderCompleted(order)}
       onRequestAddDish={() => openAddDishFor(order.mealDate, order.mealType)}
+      onOpenPhotoSheet={openPhotoSheet}
       canRequestAddDish={
         order.status === 'OPEN' &&
         !isMealSlotEnded(order.mealDate, order.mealType, sortedOrders).ended
@@ -403,6 +432,7 @@ export default function KitchenScreen() {
     setAddDishQuery('');
     // 每次重开都回到「只看本餐」：上次切过的「全部菜库」不该静默粘到下一餐
     setAddDishScope('SLOT');
+    setPhotoTarget(null);
     setAddDishOpen(true);
   };
 
@@ -533,7 +563,10 @@ export default function KitchenScreen() {
           variant="ghost"
           size="sm"
           compact
-          onPress={() => setMoreOpen(true)}
+          onPress={() => {
+            setPhotoTarget(null);
+            setMoreOpen(true);
+          }}
         />
       }
       stickyHeader={
@@ -586,7 +619,10 @@ export default function KitchenScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`${mealSlotLabel(selectedDate, selectedMeal)}的餐次计划`}
-          onPress={() => setSlotPlanOpen(true)}
+          onPress={() => {
+            setPhotoTarget(null);
+            setSlotPlanOpen(true);
+          }}
           style={({ pressed }) => [styles.planPill, pressed ? styles.planPillPressed : null]}
         >
           <Text style={styles.planPillText}>⚙️ 餐次计划</Text>
@@ -646,7 +682,30 @@ export default function KitchenScreen() {
                       }
                 }
                 revokeBusy={revokingDineOut}
-              />
+              >
+                {/* 外出这一餐也能打卡：照片按餐次归档、不关联菜品 */}
+                <MealPhotoStrip
+                  mealDate={selectedDate}
+                  mealType={option.key}
+                  canUpload
+                  withTopDivider
+                  onOpenPhoto={(photoId) =>
+                    openPhotoSheet({
+                      mode: 'VIEW',
+                      mealDate: selectedDate,
+                      mealType: option.key,
+                      photoId,
+                    })
+                  }
+                  onRequestUpload={() =>
+                    openPhotoSheet({
+                      mode: 'UPLOAD',
+                      mealDate: selectedDate,
+                      mealType: option.key,
+                    })
+                  }
+                />
+              </DineOutCard>
             );
           }
           const mealOrder = orderByMeal.get(option.key) ?? null;
@@ -805,6 +864,22 @@ export default function KitchenScreen() {
             )?.status ?? null,
           ]),
         )}
+      />
+
+      {/*
+        v2.4 Wave B 餐桌实拍浮层（UPLOAD / VIEW）——**页面唯一实例**。
+        以前这里漏了挂载：厨房看板上的「📷 拍一张」和缩略图都能点，但点了什么也不发生。
+        缩略图 / 拍一张都走 `photoTarget`，与餐次计划、选菜、更多三者双向互斥（见 `openPhotoSheet`）。
+      */}
+      <MealPhotoSheet
+        visible={photoTarget !== null}
+        mode={photoTarget?.mode ?? 'UPLOAD'}
+        onClose={() => setPhotoTarget(null)}
+        onUploaded={() => setPhotoTarget(null)}
+        mealDate={photoTarget?.mealDate ?? selectedDate}
+        mealType={photoTarget?.mealType ?? selectedMeal}
+        dishes={photoTarget?.dishes}
+        initialPhotoId={photoTarget?.photoId ?? null}
       />
 
       {/* 更多 ⋯：厨师交接这类次级管理入口收进浮层（餐次记录已是底部 Tab） */}
@@ -1008,6 +1083,8 @@ interface KitchenOrderCardProps {
   onOrderCompleted: () => void;
   /** v1.8：卡片内部的「＋ 加一道菜」，打开选菜浮层 */
   onRequestAddDish: () => void;
+  /** v2.4 Wave B：打开餐桌实拍浮层（由页面统一管，保证单 Modal） */
+  onOpenPhotoSheet: (target: MealPhotoSheetTarget) => void;
   /** 这一餐还能加菜吗（拼单中且未截单） */
   canRequestAddDish: boolean;
 }
@@ -1023,6 +1100,7 @@ function KitchenOrderCard({
   onOrderCompleted,
   onRequestAddDish,
   canRequestAddDish,
+  onOpenPhotoSheet,
 }: KitchenOrderCardProps) {
   const router = useRouter();
   const decideItem = useAppStore((state) => state.decideItem);
@@ -1617,9 +1695,35 @@ function KitchenOrderCard({
       ) : null}
 
       {order.status === 'COMPLETED' ? (
-        <Text style={[typography.caption, styles.completedHint]}>
-          ✨ 已通知开饭 · 今日保留查看
-        </Text>
+        <>
+          <Text style={[typography.caption, styles.completedHint]}>
+            ✨ 已通知开饭 · 今日保留查看
+          </Text>
+          {/* v2.4 Wave B：出完餐回厨房就能看到家人补传的餐桌照，也能自己怼一张 */}
+          <MealPhotoStrip
+            mealDate={order.mealDate}
+            mealType={order.mealType}
+            canUpload
+            onOpenPhoto={(photoId) =>
+              onOpenPhotoSheet({
+                mode: 'VIEW',
+                mealDate: order.mealDate,
+                mealType: order.mealType,
+                photoId,
+              })
+            }
+            onRequestUpload={() =>
+              onOpenPhotoSheet({
+                mode: 'UPLOAD',
+                mealDate: order.mealDate,
+                mealType: order.mealType,
+                dishes: order.items
+                  .filter((item) => item.status !== 'REJECTED')
+                  .map((item) => ({ id: item.dishId, name: item.dishName })),
+              })
+            }
+          />
+        </>
       ) : null}
 
       {/* 次级操作行：取消这单收在卡片里，不再挂在卡片外面当裸按钮 */}
