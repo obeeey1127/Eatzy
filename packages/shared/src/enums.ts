@@ -31,6 +31,32 @@ export const MEAL_TYPES = ['BREAKFAST', 'LUNCH', 'DINNER'] as const;
 export const MealTypeSchema = z.enum(MEAL_TYPES);
 export type MealType = z.infer<typeof MealTypeSchema>;
 
+/**
+ * v2.2 菜品默认适用餐次：午餐与晚餐共用正餐菜单，早餐另配菜单。
+ * 历史存量菜品与未指定适用餐次的新菜均默认归入午/晚餐。
+ */
+export const DEFAULT_DISH_MEAL_TYPES: readonly MealType[] = ['LUNCH', 'DINNER'] as const;
+
+/** 归一化菜品适用餐次（去重 + 按早/午/晚固定顺序，空值回落默认午/晚餐） */
+export function normalizeDishMealTypes(
+  mealTypes?: readonly MealType[] | null,
+): MealType[] {
+  if (!mealTypes || mealTypes.length === 0) {
+    return [...DEFAULT_DISH_MEAL_TYPES];
+  }
+  const set = new Set<MealType>(mealTypes);
+  const ordered = MEAL_TYPES.filter((mealType) => set.has(mealType));
+  return ordered.length > 0 ? ordered : [...DEFAULT_DISH_MEAL_TYPES];
+}
+
+/** 判断一道菜是否适用于指定餐次（前后端与 Mock 单源口径） */
+export function dishMatchesMealType(
+  mealTypes: readonly MealType[] | null | undefined,
+  mealType: MealType,
+): boolean {
+  return normalizeDishMealTypes(mealTypes).includes(mealType);
+}
+
 export const ORDER_STATUSES = [
   'OPEN',
   'LOCKED',

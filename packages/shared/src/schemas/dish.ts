@@ -1,16 +1,26 @@
 import { z } from 'zod';
 import {
+  DEFAULT_DISH_MEAL_TYPES,
   DishCategorySchema,
   DishScopeSchema,
   DishSourceTypeSchema,
   DishStatusSchema,
   ExternalLinkPlatformSchema,
   IngredientCategorySchema,
+  MEAL_TYPES,
+  MealTypeSchema,
   MemberRoleSchema,
   ReviewRatingSchema,
   ReviewReactionSchema,
   UnitGroupSchema,
 } from '../enums';
+
+/** v2.2 菜品适用餐次校验：至少选 1 个餐次，自动去重并按早/午/晚排序 */
+export const DishMealTypesSchema = z
+  .array(MealTypeSchema)
+  .min(1, '至少选择一个适用餐次')
+  .max(3)
+  .transform((list) => MEAL_TYPES.filter((mealType) => list.includes(mealType)));
 import { IsoDateTimeSchema, UuidSchema } from './auth';
 
 export const ExternalLinkSchema = z.object({
@@ -74,6 +84,8 @@ export const DishSummarySchema = z.object({
   coverUrl: z.string().nullable(),
   thumbUrl: z.string().nullable().optional(),
   category: DishCategorySchema,
+  /** v2.2 适用餐次（默认 ['LUNCH', 'DINNER']，早餐菜为 ['BREAKFAST']，通用菜含三餐） */
+  mealTypes: z.array(MealTypeSchema).min(1).default([...DEFAULT_DISH_MEAL_TYPES]),
   status: DishStatusSchema,
   prepTimeMinutes: z.number().int().min(1).max(600).nullable(),
   myNotes: z.string().nullable(),
@@ -99,6 +111,8 @@ export type DishDetail = z.infer<typeof DishDetailSchema>;
 export const DishListQuerySchema = z.object({
   scope: DishScopeSchema.default('CHEF_MENU'),
   category: DishCategorySchema.optional(),
+  /** v2.2 按餐次筛选菜单（BREAKFAST 仅看早餐菜，LUNCH/DINNER 看午晚餐正餐菜） */
+  mealType: MealTypeSchema.optional(),
   status: DishStatusSchema.optional(),
   q: z.string().trim().max(50).optional(),
   page: z.coerce.number().int().min(1).default(1),
@@ -119,6 +133,7 @@ export const CreateDishRequestSchema = z.object({
   name: z.string().trim().min(1, '菜名不能为空').max(50, '菜名最多 50 字'),
   coverUrl: z.string().trim().min(1).nullable().optional(),
   category: DishCategorySchema.default('OTHER'),
+  mealTypes: DishMealTypesSchema.optional().default([...DEFAULT_DISH_MEAL_TYPES]),
   status: DishStatusSchema.default('CAN_COOK'),
   prepTimeMinutes: z.number().int().min(1).max(600).nullable().optional(),
   myNotes: z.string().trim().max(5000).nullable().optional(),

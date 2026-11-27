@@ -10,7 +10,11 @@ import {
   CreateCookingReviewRequestSchema,
   CreateDishRequestSchema,
   CreateOrAppendOrderRequestSchema,
+  DEFAULT_DISH_MEAL_TYPES,
   DishListQuerySchema,
+  DishMealTypesSchema,
+  dishMatchesMealType,
+  normalizeDishMealTypes,
   ERROR_CODES,
   ERROR_HTTP_STATUS,
   ERROR_MESSAGES,
@@ -436,5 +440,33 @@ describe('@eatzy/shared contracts', () => {
       diningCount: 2,
     });
     expect(wsAtt.diningCount).toBe(2);
+  });
+
+  it('validates v2.2 dish mealTypes defaults, dedupe, ordering, and query filter', () => {
+    expect(DEFAULT_DISH_MEAL_TYPES).toEqual(['LUNCH', 'DINNER']);
+
+    const defaultDish = CreateDishRequestSchema.parse({ name: '番茄炒蛋' });
+    expect(defaultDish.mealTypes).toEqual(['LUNCH', 'DINNER']);
+
+    const breakfastDish = CreateDishRequestSchema.parse({
+      name: '皮蛋瘦肉粥',
+      mealTypes: ['BREAKFAST'],
+    });
+    expect(breakfastDish.mealTypes).toEqual(['BREAKFAST']);
+
+    const deduped = DishMealTypesSchema.parse(['DINNER', 'BREAKFAST', 'DINNER']);
+    expect(deduped).toEqual(['BREAKFAST', 'DINNER']);
+
+    expect(() => DishMealTypesSchema.parse([])).toThrow(/至少选择一个适用餐次/);
+
+    expect(normalizeDishMealTypes(undefined)).toEqual(['LUNCH', 'DINNER']);
+    expect(dishMatchesMealType(undefined, 'BREAKFAST')).toBe(false);
+    expect(dishMatchesMealType(undefined, 'LUNCH')).toBe(true);
+    expect(dishMatchesMealType(undefined, 'DINNER')).toBe(true);
+    expect(dishMatchesMealType(['BREAKFAST'], 'BREAKFAST')).toBe(true);
+    expect(dishMatchesMealType(['BREAKFAST'], 'DINNER')).toBe(false);
+
+    const query = DishListQuerySchema.parse({ scope: 'CHEF_MENU', mealType: 'BREAKFAST' });
+    expect(query.mealType).toBe('BREAKFAST');
   });
 });
