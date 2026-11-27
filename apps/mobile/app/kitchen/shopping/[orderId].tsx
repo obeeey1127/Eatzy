@@ -291,22 +291,21 @@ export default function ShoppingListScreen() {
       }
       footer={
         <>
-          {allBought ? (
-            <Button
-              label="进入厨房开始做菜 🔥"
-              size="lg"
-              fullWidth
-              onPress={() => router.replace({ pathname: '/kitchen/cook/[orderId]', params: { orderId } })}
-            />
-          ) : (
-            <Button
-              label={`还剩 ${remainingCount} 项没买`}
-              size="lg"
-              fullWidth
-              disabled
-              onPress={() => undefined}
-            />
-          )}
+          {/*
+            T-042 提效：主按钮永远可点。菜市场里经常有几项买不到、或家里本来就有，
+            卡在「还剩 N 项没买」永远进不了厨房是最廉价的阻塞。
+            剩下几项直接写在按钮上，要一次性勾完右上角还有「全部已买」。
+          */}
+          <Button
+            label={
+              allBought
+                ? '进入厨房开始做菜 🔥'
+                : `直接去厨房做菜 🔥（未勾 ${remainingCount} 项）`
+            }
+            size="lg"
+            fullWidth
+            onPress={() => router.replace({ pathname: '/kitchen/cook/[orderId]', params: { orderId } })}
+          />
           {/* v1.5 需求 #2 + #3：全页只保留唯一「发给家人买」入口，次级动作收进「更多 ⋯」保证按钮文字完整 */}
           <View style={styles.footerRow}>
             <Button
@@ -621,17 +620,6 @@ function ShoppingRow({
 }
 
 const styles = StyleSheet.create({
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.sm,
-  },
-  shareAction: {
-    fontFamily: fonts.body,
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.cinnabar,
-  },
   markAll: {
     fontFamily: fonts.body,
     fontSize: 13,

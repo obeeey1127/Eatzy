@@ -449,7 +449,7 @@ export default function OrdersScreen() {
     <View style={styles.screenWrap}>
       <TabScaffold
         title="三餐"
-        subtitle={scheduledCount > 0 ? `今天已安排 ${scheduledCount} 餐` : '挑一餐点几道想吃的'}
+        subtitle={scheduledCount > 0 ? `今天已安排 ${scheduledCount} 餐` : undefined}
         scrollResetKey={`${selectedDate}#${selectedMeal}`}
         headerRight={
           <View style={styles.dateCapsule}>
@@ -533,7 +533,6 @@ export default function OrdersScreen() {
           }}
           tone="ink"
           size="md"
-          hint="左右滑动卡片或点上方胶囊切换早 / 午 / 晚餐"
           renderPage={(option) => {
             const slotState = isMealSlotEnded(selectedDate, option.key, familyOrders);
             return (
@@ -570,7 +569,6 @@ export default function OrdersScreen() {
                   }
                   showToast('今明两天的餐次都结束了，等新的一天再点吧', 'info');
                 }}
-                onOpenMenu={() => openSheet('MENU')}
               />
             );
           }}
@@ -625,7 +623,6 @@ interface MealBoardProps {
   onSetAttendance: (status: AttendanceStatus) => Promise<unknown> | void;
   onOpenDetail: (orderId: string) => void;
   onGoNextMeal: () => void;
-  onOpenMenu: () => void;
 }
 
 function MealBoard({
@@ -640,7 +637,6 @@ function MealBoard({
   onSetAttendance,
   onOpenDetail,
   onGoNextMeal,
-  onOpenMenu,
 }: MealBoardProps) {
   const mealLabel = mealSlotLabel(mealDate, mealType);
   const slot = useAppStore((state) => selectSlotAttendance(state, mealDate, mealType));
@@ -705,6 +701,8 @@ function MealBoard({
           dishes={dishes}
           chefName={chefName}
           slotEnded={slotEnded}
+          // 上方 MealAttendancePanel 已经展示「🏠 回家吃 · N人」
+          hideDinersCount
           onOpenDetail={onOpenDetail}
         />
       ) : slotEnded ? (
@@ -719,27 +717,16 @@ function MealBoard({
         </Card>
       ) : null}
 
-      {/* 需求 2 + T-041 P2-2：只有「还没表态」才提醒确认回家吃饭；
-          已锁单/已开火时准确说明确认仅更新人数，避免许诺「即可点菜」却点不了 */}
-      {!slotEnded && myStatus === 'UNCONFIRMED' ? (
-        <Card tone="wash" padding={space.sm} style={styles.hintCard}>
-          <Text style={[typography.caption, styles.hintText]}>
-            {order === null || order.status === 'OPEN'
-              ? '确认回家吃饭即可点菜 · 现在只显示本餐已点的菜与进度'
-              : order.status === 'APPROVED'
-                ? '大厨已开火，现在确认回家吃饭仅更新本餐人数'
-                : '大厨已锁单备菜，现在确认回家吃饭仅更新本餐人数'}
-          </Text>
-        </Card>
-      ) : null}
-
+      {/*
+        T-042：未表态时不再叠一张解释卡。
+        正上方 `MealAttendancePanel` 已经直接问「本餐回家吃饭吗？」并给出两颗按钮，
+        再挂一段「确认回家吃即可点菜」的固定提示只是重复信息。
+      */}
       {!slotEnded && myStatus === 'DINING' && order === null ? (
+        /* 吸底已经固定展示「🍽️ 为这一餐点菜」主按钮，这里只留插画 + 标题，避免双主按钮 */
         <EmptyState
           illustration="empty-orders"
           title={`${mealLabel}还没开单`}
-          description="点一道想吃的，大厨就会收到这顿饭的拼单。"
-          actionLabel={`🍽️ 为${mealLabel}点菜`}
-          onAction={onOpenMenu}
           illustrationWidth={140}
         />
       ) : null}
@@ -770,12 +757,6 @@ const styles = StyleSheet.create({
   },
   muted: {
     color: colors.inkMuted,
-  },
-  hintCard: {
-    gap: 2,
-  },
-  hintText: {
-    color: colors.inkSoft,
   },
   // 吸底「不能点菜」的状态行：替代按钮，避免误以为还能加菜
   footerStatus: {

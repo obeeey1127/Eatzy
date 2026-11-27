@@ -357,6 +357,7 @@ export function OrderCheckoutSteps({
               ) : (
                 cart.map((line) => {
                   const lineTags = line.remarkTags ?? [];
+                  const trimmedRemark = line.remark.trim();
                   const expanded = expandedRemarkId === line.dishId;
                   return (
                     <View key={line.dishId} style={styles.cartLine}>
@@ -373,13 +374,18 @@ export function OrderCheckoutSteps({
                           <Text style={styles.cartLineName} numberOfLines={1}>
                             {line.dishName}
                           </Text>
-                          {/* 口味是「点菜当下」就选好的，这里只回显 + 微调 */}
-                          <Text style={[typography.caption, styles.cartLineHint]}>
-                            {lineTags.length > 0
-                              ? `已选口味：${lineTags.join('、')}`
-                              : '点菜时没选口味，可以在这里补'}
-                            {line.remark ? ` · ${line.remark}` : ''}
-                          </Text>
+                          {/* 口味是「点菜当下」就选好的，这里只回显 + 微调；
+                              T-042 + T-043 P3-3：统一用 trimmedRemark 避免空白备注拼出尾随「·」 */}
+                          {lineTags.length > 0 || trimmedRemark.length > 0 ? (
+                            <Text style={[typography.caption, styles.cartLineHint]}>
+                              {lineTags.length > 0 ? `已选口味：${lineTags.join('、')}` : ''}
+                              {trimmedRemark.length > 0
+                                ? lineTags.length > 0
+                                  ? ` · ${trimmedRemark}`
+                                  : `口味：${trimmedRemark}`
+                                : ''}
+                            </Text>
+                          ) : null}
                         </View>
                         <Pressable
                           accessibilityRole="button"
@@ -461,27 +467,21 @@ export function OrderCheckoutSteps({
                     />
                     <Button label="＋ 加" size="sm" onPress={addWish} />
                   </View>
-                  {cartWishes.length === 0 ? (
-                    <Text style={[typography.caption, styles.blockHint]}>
-                      菜库里没有的菜也能点，大厨看到会回「记下了」或「下次吧」。
-                    </Text>
-                  ) : (
-                    cartWishes.map((wish, index) => (
-                      <View key={`${wish.dishName}-${index}`} style={styles.wishRow}>
-                        <Text style={styles.wishName} numberOfLines={1}>
-                          {wish.dishName}
-                        </Text>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`删除心愿菜 ${wish.dishName}`}
-                          onPress={() => removeCartWish(index)}
-                          hitSlop={8}
-                        >
-                          <Text style={styles.wishRemove}>删掉</Text>
-                        </Pressable>
-                      </View>
-                    ))
-                  )}
+                  {cartWishes.map((wish, index) => (
+                    <View key={`${wish.dishName}-${index}`} style={styles.wishRow}>
+                      <Text style={styles.wishName} numberOfLines={1}>
+                        {wish.dishName}
+                      </Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`删除心愿菜 ${wish.dishName}`}
+                        onPress={() => removeCartWish(index)}
+                        hitSlop={8}
+                      >
+                        <Text style={styles.wishRemove}>删掉</Text>
+                      </Pressable>
+                    </View>
+                  ))}
                 </View>
               )}
             </>
@@ -509,23 +509,14 @@ export function OrderCheckoutSteps({
                     );
                   })}
                 </View>
-                <Text style={[typography.caption, styles.blockHint]}>
-                  {cartExpectedServeTime
-                    ? `已记下你希望 ${cartExpectedServeTime} 开饭`
-                    : '不选也行，大厨会按大家的期望综合一个时间'}
-                </Text>
-                <Text style={[typography.caption, styles.serveTimeHint]}>
-                  大厨会综合大家的期望，给出建议开饭时间。
-                </Text>
-                {/* P1-1：这里显示的是「我自己已经定过的时间」，不是大厨的综合建议；
-                    不动它就不会被重新提交，避免一次无意的点单覆盖掉自己定好的时间 */}
-                <Text style={[typography.caption, styles.blockHint]}>
-                  {cartServeTimeTouched
-                    ? '提交时会按你现在选的这个时间更新你的期望。'
-                    : cartExpectedServeTime
-                      ? '不动这一项，就保留你之前定的时间。'
-                      : '还没定过时间，选一个大厨好安排。'}
-                </Text>
+                {/* T-042 + T-043 P3-5：最多一行，未触碰预填值时用极短 5 字保住「不动则保留」语义 */}
+                {cartExpectedServeTime ? (
+                  <Text style={[typography.caption, styles.blockHint]}>
+                    {cartServeTimeTouched
+                      ? `已选 ${cartExpectedServeTime}`
+                      : `当前 ${cartExpectedServeTime} · 不动则保留`}
+                  </Text>
+                ) : null}
               </View>
 
               <View style={styles.stepCard}>
@@ -548,9 +539,6 @@ export function OrderCheckoutSteps({
                     );
                   })}
                 </View>
-                <Text style={[typography.caption, styles.blockHint]}>
-                  单道菜的口味在第 1 步已经选好了，这里只补「整桌」的忌口。
-                </Text>
               </View>
             </>
           ) : null}
@@ -931,9 +919,6 @@ const styles = StyleSheet.create({
   },
   blockHint: {
     color: colors.inkMuted,
-  },
-  serveTimeHint: {
-    color: colors.cinnabar,
   },
   chipRow: {
     flexDirection: 'row',

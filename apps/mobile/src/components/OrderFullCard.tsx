@@ -14,7 +14,7 @@
  *  ③ 自己的 PENDING 菜才有行内「改口味 / 撤回」，其余行只读。
  */
 import { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
 import {
   AUTO_REVIEW_DAYS,
   type DishSummary,
@@ -38,13 +38,13 @@ import { DishThumb } from './DishThumb';
 import { ItemStatusTag, OrderStatusTag, TagBadge } from './TagBadge';
 import { ServeTimePlanBar } from './ServeTimePlanBar';
 
-/** 食客视角的白话进度语：只说「我现在该干什么」，不暴露内部状态机 */
+/** 食客视角的白话进度语：只说「我现在到哪一步了」，不暴露内部状态机 */
 export const ORDER_PROGRESS_COPY: Record<OrderStatus, string> = {
-  OPEN: '正在拼单中 · 还能继续加菜',
-  LOCKED: '大厨已锁单备菜 · 准备买菜',
-  APPROVED: '🔥 大厨已开火 · 做好会发通知叫你吃饭',
-  COMPLETED: '✨ 已上桌开饭 · 别忘了给菜品打分',
-  CANCELLED: '这一餐已经取消了',
+  OPEN: '拼单中 · 可继续加菜',
+  LOCKED: '已锁单备菜',
+  APPROVED: '做菜中',
+  COMPLETED: '已上桌开饭',
+  CANCELLED: '已取消',
 };
 
 /** 折叠时默认展示几道菜：3 道刚好一屏内，多了就占满首屏 */
@@ -78,6 +78,11 @@ export interface OrderFullCardProps {
   onOpenDetail?: (orderId: string) => void;
   /** 大厨快捷跳厨房 */
   onGoKitchen?: (orderId: string) => void;
+  /**
+   * 隐藏「👥 N人」：三餐页上方已有 `MealAttendancePanel` 展示回家吃饭人数与名单，
+   * 同一屏连着说两遍是纯重复信息（T-042）。详情页默认仍会展示。
+   */
+  hideDinersCount?: boolean;
   style?: StyleProp<ViewStyle>;
 }
 
@@ -89,6 +94,7 @@ export function OrderFullCard({
   slotEnded = false,
   onOpenDetail,
   onGoKitchen,
+  hideDinersCount = false,
   style,
 }: OrderFullCardProps) {
   const myRole = useAppStore(selectMyRole);
@@ -314,7 +320,7 @@ export function OrderFullCard({
 
       {/* ② 人数 / 口味 + 综合建议时间（多人明细可展开） */}
       <DiningMetaBar
-        dinersCount={order.dinersCount}
+        dinersCount={hideDinersCount ? null : order.dinersCount}
         tasteTags={order.tasteTags}
         compact
       />

@@ -265,8 +265,6 @@ export interface SegmentedSwipePagerProps<T extends string = string> {
   size?: 'sm' | 'md';
   capsuleStyle?: StyleProp<ViewStyle>;
   pagerStyle?: StyleProp<ViewStyle>;
-  /** 可选提示文案（如「左右滑动切换早中晚餐」） */
-  hint?: string;
   /**
    * 为 true 时不内部渲染胶囊。
    * v1.9 吸顶：胶囊被页面提到 `TabScaffold` 的 stickyHeader 里固定住了，
@@ -300,7 +298,6 @@ export function SegmentedSwipePager<T extends string = string>({
   size = 'md',
   capsuleStyle,
   pagerStyle,
-  hint,
   hideCapsule = false,
   externalProgress,
   pagerRef,
@@ -339,7 +336,7 @@ export function SegmentedSwipePager<T extends string = string>({
   /**
    * 横向 ScrollView 相对「TabScaffold 内容区顶部」的真实纵向偏移 = pagerWrap.y + viewport.y。
    *  - pagerWrap.y 包含页面上方的所有兄弟节点（如菜库的搜索框、分类胶囊、家人筛选）；
-   *  - viewport.y 包含分页器自身的内置胶囊与 swipeHint；
+   *  - viewport.y 包含分页器自身的内置胶囊；
    *  - 未完成首次测量前保持 null（T-039B P3-1 哨兵），避免首帧以 0 过冲再回落。
    */
   const [pagerWrapY, setPagerWrapY] = useState<number | null>(null);
@@ -581,8 +578,6 @@ export function SegmentedSwipePager<T extends string = string>({
         />
       )}
 
-      {hint ? <Text style={styles.swipeHint}>{hint}</Text> : null}
-
       <View
         style={[
           styles.viewport,
@@ -722,12 +717,6 @@ const styles = StyleSheet.create({
   },
   dotOnInk: {
     backgroundColor: colors.amber,
-  },
-  swipeHint: {
-    fontFamily: fonts.body,
-    fontSize: 11,
-    color: colors.inkMuted,
-    textAlign: 'center',
   },
   viewport: {
     width: '100%',

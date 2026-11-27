@@ -1,11 +1,11 @@
 # Eatzy（易吃）项目状态总览
 
 > **维护人**：Antigravity（🎖️ 指挥官）
-> **最后更新**：2026-11-26
+> **最后更新**：2026-11-27
 
 ## 1. 当前阶段
 
-- **当前状态**：`✅ v2.0.2 移动端 5 项实测体验精修（加菜极简确认页仅保留本次加菜信息 / 去「不回家吃只看看拼单」提示语 / 点击直接开火后提示直达买菜清单 / 厨师看板日期胶囊显示「今天 · 明天」/ 通知家人开饭后当日卡片保留至次日 0 点自动清除 + Claude T-041 终审 1 P1 + 6 P2 全量闭环）验收放行`
+- **当前状态**：`✅ v2.1 全 App 界面减噪与操作提效打磨（清理各页多余常驻教程与三重重复信息 / 点「＋」一键加菜+按需调口味 / 买菜清单免全勾直进厨房 / 厨房看板一键「全部同意」+ 并发互斥与取消二次确认防连点 + Claude T-043 终审 3 P1 + 8 P2 + 6 P3 全量闭环）验收放行`
 - **交付成果总览**：
   - **架构与设计文档**：`docs/requirements.md`、`docs/01-architecture.md` ~ `docs/05-single-chef-handover-spec.md`、`docs/phase3-review.md`、`docs/retrospective-mvp.md` ✅
   - **共享契约（`@eatzy/shared`）**：20+ 组枚举、39 错误码（新增 `E4011` 食客未确认回家吃饭禁点餐）、餐次出勤 RSVP（`ATTENDANCE_STATUSES` / `MealSlotAttendance` / `WS_EVENTS.MEAL_ATTENDANCE_UPDATED`）、`OrderItem.dishCoverUrl`（**11/11 单测通过**）✅
@@ -38,7 +38,8 @@
 | v1.9.2-采纳T-029 7项P2收口 | `BottomSheet` 去手工 `chromeReserve` + `useSafeAreaInsets` 顶部安全区 + iOS `automaticallyAdjustKeyboardInsets` + 修正注释 + 迁移 `orders.tsx` 心愿菜与 `kitchen.tsx` 驳回/微调至 `BottomSheet`；`SegmentedSwipePager` 跨页拖拽 `dragHeight` 防裁切 + 首帧测量与不变量注释；`dishes.tsx` 补 `scrollResetKey` | Antigravity + Pi + Claude | ✅ **已验收放行** | `@eatzy/mobile`（`7b10f9b`，Claude T-031 复核 **0 P0 / 0 P1**，`expo-doctor` 20/20 + 三端打包全绿） |
 | v2.0-多人就餐协同与站内通知中心 | 多人期望开饭时间综合算法（最晚+90分离群剔除+15分上取整+晚到留份）+ 三餐页内嵌完整拼单（`OrderFullCard`）+ 改「不回家」自动退菜事务/退空自动取消/餐次锁/`LOCKED·APPROVED` 留菜/已开火 `E4014` 禁加菜 + 单 Modal 菜单视图机（`MealOrderSheet`，零 iOS 嵌套 Modal）+ 按接收人落库站内通知中心（`0007` 迁移/用户私有 WS 房间/跨家庭列表与自动切家庭） | Antigravity + Claude + Pi | ✅ **已验收放行** | [06-v20-dining-coordination-and-inbox.md](./06-v20-dining-coordination-and-inbox.md) + `@eatzy/shared`（`c17425f`，19/19）+ `@eatzy/server`（`205ae83`，0007 迁移 + 20 文件 350 单测全绿）+ `@eatzy/mobile`（`513813f` + `b79831d` ExpoApplication 热修，Claude T-035/T-036 双轮复核 + 全部 P0/P1/P2 收口，`expo-doctor` 20/20 + 三端打包全绿） |
 | v2.0.1-5项实测交互精修与O21改留言 | 空页整屏左右滑且绝不多出纵向空白（`TabScaffoldViewportContext` 传视口高度与真实底边距 + `pagerWrap.y + viewport.y` 双层偏移哨兵）+ `lucide-react-native` 图标统一替代「收起」文字 + 再次加菜跳过时间/留言单步一键提交并支持在卡片内通过 `O21` 直接改/清留言 + 明确当前餐次的点菜/加菜主按钮 + 提交成功直接回三餐页弹准确 Toast | Antigravity + Claude + Pi | ✅ **已验收放行** | `@eatzy/shared` + `lucide-react-native`（`f8fee1f`，19/19）+ `@eatzy/server` O21（`7acf3b7`，20 文件 356 单测全绿）+ `@eatzy/mobile`（`00e5188`，Claude T-039B 终审 1 P1 + 6 P2 + 4 P3 全量收口，`expo-doctor` 20/20 + 三端打包全绿） |
-| v2.0.2-5项实测体验精修 | 加菜确认页极简化仅展示本次加菜信息（移空给回菜单入口）+ 移除「这顿不回家吃，只看看拼单」提示语并细化未表态提示 + 点击直接开火/一键开火后弹窗询问直达买菜清单（三端 `confirmAction` + 同步防重入）+ 厨师看板日期胶囊显示「今天 / 明天」+ `useTodayCalendarDate` 实时跨午夜 0 点刷新并保留当天已完成卡片至次日 0 点自动清除（厨房/三餐/记录全联动） | Antigravity + Pi + Claude | ✅ **已验收放行** | `@eatzy/mobile`（Claude T-041 终审 1 P1 + 6 P2 全量收口，`expo-doctor` 20/20 + Android / iOS / Web 三端打包全绿） |
+| v2.0.2-5项实测体验精修 | 加菜确认页极简化仅展示本次加菜信息（移空给回菜单入口）+ 移除「这顿不回家吃，只看看拼单」提示语并细化未表态提示 + 点击直接开火/一键开火后弹窗询问直达买菜清单（三端 `confirmAction` + 同步防重入）+ 厨师看板日期胶囊显示「今天 / 明天」+ `useTodayCalendarDate` 实时跨午夜 0 点刷新并保留当天已完成卡片至次日 0 点自动清除（厨房/三餐/记录全联动） | Antigravity + Pi + Claude | ✅ **已验收放行** | `@eatzy/mobile`（`12bdcac`，Claude T-041 终审 1 P1 + 6 P2 全量收口，`expo-doctor` 20/20 + Android / iOS / Web 三端打包全绿） |
+| v2.1-全App界面减噪与操作提效 | 清理三餐/厨房/菜库/记录/我的/详情/浮层多余常驻提示与重复展示（去横滑教字、未表态解释卡、空餐次双主按钮、三重重复人数时间、`ServeTimePlanBar` 无人定时隐藏 + lucide 箭头、向导与浮层副标题精简、详情取消补二次确认防连点）+ 高频操作提效（点「＋」直接一键加菜并防快速双击误删、买菜清单免全勾直进厨房、厨房看板一键「全部同意」配并发互斥与漂移跳过） | Antigravity + Pi + Claude | ✅ **已验收放行** | `@eatzy/mobile`（Claude T-043 终审 3 P1 + 8 P2 + 6 P3 全量收口，`tsc` 0 错 + Web / iOS / Android 三端打包全绿） |
 | Phase 5 | 腾讯云 4G 实机部署、真机联调与 APK 分发 | 用户 + Antigravity | ⏳ 待启动 | 尚未部署至服务器，待本轮体验优化完成后部署 |
 
 ---
@@ -102,3 +103,5 @@
 | T-039B | Claude（架构师 · 终审把关） | v2.0.1 移动端 5 项交互精修只读终审 Code Review（接续 T-039） | ✅ 已闭环 | 精准揪出 1 P1（`dishes` 漏扣 `pagerWrap.y` 导致短页多出 90-130pt 纵向空白）、6 P2 与 4 P3；指挥官已一次性全量修补并重跑 `pnpm verify:mobile` 三端打包 `EXIT=0` 放行；见 [T-039B Claude: v2.0.1 移动端 5 项交互精修终审 Code Review 把关](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A747d872a-f00b-4a57-a074-bb5cc0dc54d5%3Adelegate-task%3Aeatzy-v201-claude-review-mobile-five-refinements-retry1) |
 | T-040 | Pi（移动端主力 · DeepSeek V4.1 Flash） | v2.0.2 移动端 5 项实测体验精修（加菜极简确认 / 去不回家底条 / 开火提示进买菜清单 / 明天日期标签 / 开饭后当日保留至 0 点） | ✅ 已验收 | 新增 `useTodayCalendarDate.ts` + 改 7 文件，首轮 `pnpm verify:mobile` `EXIT=0`；见 [T-040 Pi: v2.0.2 移动端 5 项实测体验精修 (加菜极简确认/去不回家底条/开火提示进买菜清单/明天日期标签/开饭后当日保...](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A4ac9c73f-18c5-40a3-a50f-dd4bc6c33f2f%3Adelegate-task%3Aeatzy-v202-pi-mobile-five-ux-fixes) |
 | T-041 | Claude（架构师 · 终审把关） | v2.0.2 移动端 5 项实测体验精修只读终审 Code Review | ✅ 已闭环 | 精准揪出 1 P1（加菜移空后错误引导+无回菜单入口）及 6 P2（跨午夜购物车对账、UNCONFIRMED+锁单/开火文案、同步 `firingRef` 防双发、确认框文案与 busy 释放时机、`history.tsx` 跨午夜滚动、StrictMode `mountedRef`）；指挥官一次性全量修复并重跑 `pnpm verify:mobile` 三端打包 `EXIT=0` 放行；见 [T-041 Claude: v2.0.2 移动端 5 项实测体验精修终审 Code Review 把关](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A4ac9c73f-18c5-40a3-a50f-dd4bc6c33f2f%3Adelegate-task%3Aeatzy-v202-claude-review-mobile-five-ux-fixes) |
+| T-042 | Pi（移动端主力 · DeepSeek V4.1 Flash） | v2.1 全 App 界面减噪与操作提效打磨（去冗余常驻提示 / 一键加菜 / 免全勾进厨房 / 一键全部同意） | ✅ 已验收 | 改动 `apps/mobile/` 11 个文件，`tsc` 0 错；见 [T-042 Pi: v2.1 全 App 界面减噪与操作提效打磨 (去冗余常驻提示/一键加菜/免全勾进厨房/一键全部同意)](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A4ac9c73f-18c5-40a3-a50f-dd4bc6c33f2f%3Adelegate-task%3Aeatzy-v21-pi-mobile-declutter-and-convenience) |
+| T-043 | Claude（架构师 · 终审把关） | v2.1 全 App 界面减噪与操作提效只读终审 Code Review | ✅ 已闭环 | 0 P0，精准揪出 3 P1（全部同意与逐道/开火/锁单互斥与延迟求值、详情页取消防连点与去双 Toast、行内口味胶囊 ≥44pt 热区）、8 P2 与 6 P3；指挥官已一次性全量修补并完成 Web / iOS / Android 三端导出放行；见 [T-043 Claude: v2.1 全 App 界面减噪与操作提效终审 Code Review 把关](t3-thread://v2/02a5e0b5-8d49-4e4d-a832-ad24a804ca3b/thread:delegated-task:command%3Amcp%3A4ac9c73f-18c5-40a3-a50f-dd4bc6c33f2f%3Adelegate-task%3Aeatzy-v21-claude-review-mobile-declutter-and-convenience) |

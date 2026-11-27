@@ -12,7 +12,6 @@ import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { HANDOVER_DIRECTION_LABELS } from '@eatzy/shared';
 
 import { Button, Card, TabScaffold, TagBadge } from '../../src/components';
-import { BRAND } from '../../src/content/onboarding';
 import { isMockMode } from '../../src/services/api-client';
 import { resolveImageUrl } from '../../src/services/remote';
 import {
@@ -103,20 +102,17 @@ export default function ProfileScreen() {
               />
             </View>
             <Text style={[typography.caption, styles.email]}>{user?.email ?? '—'}</Text>
-            <Text style={[typography.caption, styles.editHint]}>点这里改昵称和头像 ›</Text>
           </View>
         </View>
 
         {/* 只读身份卡：不再有视角开关，说清「为什么不能自己改」并给出入口 */}
-        <View style={styles.identityRow}>
-          <View style={styles.identityText}>
-            <Text style={[typography.caption, styles.identityTitle]}>
-              {isChef ? '你现在是家里唯一的大厨' : `现在是食客，由 ${currentChef?.nickname ?? '家人'} 掌勺`}
-            </Text>
-            <Text style={[typography.caption, styles.identityHint]}>
-              更换厨师需双方同意
-            </Text>
-          </View>
+        <View
+          style={styles.identityRow}
+          accessibilityHint="更换厨师需双方同意"
+        >
+          <Text style={[typography.caption, styles.identityTitle]}>
+            {isChef ? '你现在是家里唯一的大厨' : `现在是食客，由 ${currentChef?.nickname ?? '家人'} 掌勺`}
+          </Text>
           <Button
             label="厨师交接 →"
             variant="secondary"
@@ -149,25 +145,15 @@ export default function ProfileScreen() {
           onPress={() => router.push('/family/members')}
         />
         <Divider />
-        <Row label="邀请家人" hint="8 位邀请码" onPress={() => router.push('/family/invite')} />
+        <Row label="邀请家人" onPress={() => router.push('/family/invite')} />
         <Divider />
-        <Row
-          label="家庭做菜记录"
-          hint="按日期回看餐次"
-          onPress={() => router.navigate('/(tabs)/history')}
-        />
-        <Divider />
-        <Row label="再建一个家庭" hint="当大厨" onPress={() => router.push('/family/setup')} />
+        <Row label="再建一个家庭" onPress={() => router.push('/family/setup')} />
       </Card>
 
       <Card padding={0} style={styles.listCard}>
-        <Row label="个人资料" hint="昵称 / 头像" onPress={() => router.push('/settings/profile')} />
+        <Row label="个人资料" onPress={() => router.push('/settings/profile')} />
         <Divider />
-        <Row
-          label="推送与保活"
-          hint="安卓自启动指引"
-          onPress={() => router.push('/settings/notifications')}
-        />
+        <Row label="推送与保活" onPress={() => router.push('/settings/notifications')} />
         <Divider />
         <Row
           label="关于易吃"
@@ -175,15 +161,11 @@ export default function ProfileScreen() {
           onPress={() => router.push('/settings/about')}
         />
         <Divider />
-        <Row
-          label="隐私政策与用户协议"
-          hint="上架合规"
-          onPress={() => router.push('/settings/about')}
-        />
+        <Row label="隐私政策与用户协议" onPress={() => router.push('/settings/about')} />
         <Divider />
         <Row
           label="账号管理"
-          hint={inCooldown ? '冷静期中' : '退出家庭 / 注销账号'}
+          hint={inCooldown ? '冷静期中' : undefined}
           onPress={() => router.push('/settings/account')}
           tone={inCooldown ? 'warn' : 'plain'}
         />
@@ -236,10 +218,6 @@ export default function ProfileScreen() {
           void logout().then(() => router.replace('/auth/login'));
         }}
       />
-
-      <Text style={[typography.caption, styles.footerNote]}>
-        {BRAND.nameZh}（{BRAND.nameEn}）· 家庭私有外卖点单，不做配送与支付
-      </Text>
     </TabScaffold>
   );
 }
@@ -325,18 +303,6 @@ const styles = StyleSheet.create({
   email: {
     color: colors.inkMuted,
   },
-  editHint: {
-    color: colors.cinnabar,
-  },
-  viewModeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: space.sm,
-    borderTopWidth: hairline,
-    borderTopColor: colors.line,
-    paddingTop: space.sm,
-  },
   identityRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -346,16 +312,10 @@ const styles = StyleSheet.create({
     borderTopColor: colors.line,
     paddingTop: space.sm,
   },
-  identityText: {
-    flex: 1,
-    gap: 1,
-  },
   identityTitle: {
+    flex: 1,
     color: colors.inkSoft,
     fontWeight: '600',
-  },
-  identityHint: {
-    color: colors.inkMuted,
   },
   pendingRow: {
     borderTopWidth: hairline,
@@ -453,10 +413,5 @@ const styles = StyleSheet.create({
     height: hairline,
     backgroundColor: colors.line,
     marginLeft: space.md,
-  },
-  footerNote: {
-    textAlign: 'center',
-    color: colors.inkMuted,
-    marginTop: space.xs,
   },
 });

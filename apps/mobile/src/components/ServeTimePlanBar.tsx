@@ -7,10 +7,14 @@
  * 折叠态就是一行：`⏰ 建议 19:00 开饭 · 3 人已定`；
  * 展开后横向小胶囊：`我 19:00 · 小明 18:30 · 老婆 18:00`。
  * 晚到留份名单始终可见（这是最容易被忽略、也最容易引发矛盾的一条信息）。
+ *
+ * T-042 减噪：没人定过时间时**整条不渲染**——「⏰ 还没人定开饭时间」只是占位噪声，
+ * 用户实测不想让这种固定提示一直挂在每张卡片上。
  */
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import type { ServeTimePlan } from '@eatzy/shared';
+import { ChevronDown, ChevronUp } from 'lucide-react-native';
 
 import { colors, fonts, hairline, radius, space } from '../theme/tokens';
 
@@ -41,15 +45,10 @@ export function ServeTimePlanBar({
   const hasDetail = participants.length > 0;
   const split = plan?.alignment === 'SPLIT' && !lateArrivals.length;
 
-  // 一条信息都没有就别占位：空白行会让卡片看起来「少了一块」
-  if (!suggested && !hasDetail) {
-    return (
-      <View style={[styles.bar, style]}>
-        <Text style={styles.main} numberOfLines={1}>
-          ⏰ 还没人定开饭时间
-        </Text>
-      </View>
-    );
+  // 一条信息都没有就整条不渲染：常驻的「还没人定开饭时间」只是噪声；
+  // 晚到留份单独豁免，确保异常数据下也不会吞掉晚到提醒（T-043 P3-6）
+  if (!suggested && !hasDetail && lateArrivals.length === 0) {
+    return null;
   }
 
   const summary = suggested
@@ -72,7 +71,16 @@ export function ServeTimePlanBar({
           {summary}
         </Text>
         {hasDetail ? (
-          <Text style={styles.caret}>{expanded ? '收起 ▴' : '明细 ▾'}</Text>
+          <View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          >
+            {expanded ? (
+              <ChevronUp size={14} strokeWidth={2.6} color={colors.cinnabar} />
+            ) : (
+              <ChevronDown size={14} strokeWidth={2.6} color={colors.cinnabar} />
+            )}
+          </View>
         ) : null}
       </Pressable>
 
@@ -143,11 +151,6 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     fontWeight: '700',
     color: colors.ink,
-  },
-  caret: {
-    fontFamily: fonts.body,
-    fontSize: 11,
-    color: colors.cinnabar,
   },
   chipRow: {
     gap: 6,

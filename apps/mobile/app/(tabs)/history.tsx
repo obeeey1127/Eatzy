@@ -137,11 +137,7 @@ export default function HistoryScreen() {
   return (
     <TabScaffold
       title="记录"
-      subtitle={
-        completedCount > 0
-          ? `这个时间段一共做完 ${completedCount} 顿饭`
-          : '点中间日期可查单日或任意起止区间'
-      }
+      subtitle={completedCount > 0 ? `共 ${completedCount} 顿` : undefined}
     >
       <DateRangeFilterBar
         preset={preset}

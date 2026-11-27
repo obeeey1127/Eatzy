@@ -221,7 +221,6 @@ export default function DishesScreen() {
                     </View>
                     <View style={styles.metaRow}>
                       <TagBadge label={DISH_CATEGORY_LABELS[dish.category]} tone="muted" />
-                      {!minePage ? <TagBadge label="只读" tone="muted" /> : null}
                       <Text style={[typography.caption, styles.meta]}>
                         {dish.prepTimeMinutes ? `${dish.prepTimeMinutes} 分钟` : '用时不定'}
                       </Text>
@@ -256,14 +255,12 @@ export default function DishesScreen() {
       title={isMine ? '我的菜库' : '家人的菜库'}
       scrollResetKey={`${scope}#${categoryFilter}#${selectedMemberId}`}
       subtitle={
-        // 口径必须和胶囊徽标一致：搜索词、分类、家人成员任一生效都算「筛选态」
+        // 口径与当前激活页卡片数严格一致（T-043 P2-4）
         keyword.trim().length > 0 ||
         categoryFilter !== 'ALL' ||
-        selectedMemberId !== 'ALL'
-          ? `匹配 ${filteredMine.length + filteredFamily.length} 道（我的 ${filteredMine.length} · 家人 ${filteredFamily.length}）`
-          : isMine
-            ? `共 ${myDishes.length} 道我的拿手菜`
-            : `共 ${otherDishes.length} 道家人的菜（只读浏览）`
+        (!isMine && selectedMemberId !== 'ALL')
+          ? `匹配 ${isMine ? filteredMine.length : filteredFamily.length} 道`
+          : `共 ${isMine ? myDishes.length : otherDishes.length} 道`
       }
       headerRight={
         isMine ? (

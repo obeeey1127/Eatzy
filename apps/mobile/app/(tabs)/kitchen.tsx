@@ -39,7 +39,6 @@ import {
   SegmentedSwipePager,
   ServeTimePlanBar,
   TabScaffold,
-  TagBadge,
   type SegmentedSwipePagerHandle,
 } from '../../src/components';
 import {
@@ -449,7 +448,7 @@ export default function KitchenScreen() {
   return (
     <TabScaffold
       title="厨房看板"
-      subtitle={`今天 · ${today} · ${activeOrders.length} 个餐次待处理`}
+      subtitle={activeOrders.length > 0 ? `${activeOrders.length} 餐待处理` : undefined}
       // 切日期 / 切餐次后视角归顶，避免短页面底部被上一页的纵向偏移拖出空白（v1.9.1）
       scrollResetKey={`${selectedDate}#${selectedMeal}`}
       headerRight={
@@ -516,7 +515,6 @@ export default function KitchenScreen() {
         }}
         tone="ink"
         size="md"
-        hint="左右滑动卡片或上方胶囊切换早 / 午 / 晚餐"
         renderPage={(option) => {
           const mealOrder = orderByMeal.get(option.key) ?? null;
           if (mealOrder) {
@@ -528,7 +526,6 @@ export default function KitchenScreen() {
             <EmptyMealSlotCard
               mealLabel={mealSlotLabel(selectedDate, option.key)}
               ended={optionSlot.ended}
-              endedReason={optionSlot.reason}
               hasDishes={myDishes.length > 0}
               onPickFromLibrary={() => openAddDishFor(selectedDate, option.key)}
               onGoCreateDish={() => router.push('/dish/edit')}
@@ -545,15 +542,6 @@ export default function KitchenScreen() {
         subtitle={`加进${mealSlotLabel(selectedDate, selectedMeal)}${
           focusedOrder ? '这一单' : '（这一餐还没人点，会自动新建）'
         }`}
-        footer={
-          <Button
-            label="收起"
-            variant="ghost"
-            size="md"
-            fullWidth
-            onPress={() => setAddDishOpen(false)}
-          />
-        }
       >
         {/* 顶部：新建菜品入口 + 快捷搜索 */}
         <Button
@@ -618,15 +606,6 @@ export default function KitchenScreen() {
         title="更多"
         subtitle="把锅铲交给家人"
         scrollable={false}
-        footer={
-          <Button
-            label="收起"
-            variant="ghost"
-            size="md"
-            fullWidth
-            onPress={() => setMoreOpen(false)}
-          />
-        }
       >
         <Pressable
           accessibilityRole="button"
@@ -873,8 +852,12 @@ function KitchenOrderCard({
    * 跳转也只能在还挂着的时候发。
    */
   const mountedRef = useRef(true);
-  /** 同步防重入闸（T-041 P2-3）：React state 更新滞后一帧，连点保护必须用 ref */
+  /** 同步防重入与并发互斥闸（T-041 P2-3 + T-043 P1-1）：同一订单的逐道审批/全部同意/锁单/开火严格互斥 */
+  const busyRef = useRef(false);
   const firingRef = useRef(false);
+  const approveAllRef = useRef(false);
+  /** T-042：一键「全部同意」状态（UI 禁用反馈，互斥以 approveAllRef 为准） */
+  const [approveAllBusy, setApproveAllBusy] = useState(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -941,15 +924,100 @@ function KitchenOrderCard({
     return Array.from(buckets.entries());
   }, [order.items]);
 
-  const run = async (action: Promise<{ ok: boolean; message: string }>) => {
-    if (busy) {
+  const run = async (action: () => Promise<{ ok: boolean; message: string }>) => {
+    if (busyRef.current || approveAllRef.current || firingRef.current || busy) {
       return;
     }
+    busyRef.current = true;
     setBusy(true);
-    const result = await action;
-    setBusy(false);
-    if (!result.ok) {
-      showToast(result.message, 'warn');
+    try {
+      const result = await action();
+      if (!mountedRef.current) {
+        return;
+      }
+      if (!result.ok) {
+        showToast(result.message, 'warn');
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) {
+        setBusy(false);
+      }
+    }
+  };
+
+  /**
+   * T-042 + T-043 P1-1/P2-1/P2-2/P2-3：「全部同意」
+   *  - 与逐道决策 / 锁单 / 开火通过同步 ref 严格互斥；
+   *  - 批量模式走 decideItem(..., { silent: true })，只出最终汇总 toast；
+   *  - 遇到「这道菜不见了 / 已处理过」这类家人并发撤回或幂等飘移时跳过继续，避免半途而废；
+   *  - 结束后重读最新订单核对剩余 PENDING 数，文案如实汇报。
+   */
+  const approveAllPending = async () => {
+    if (approveAllRef.current || firingRef.current || busyRef.current || busy) {
+      return;
+    }
+    const pendingItems = order.items.filter((item) => item.status === 'PENDING');
+    if (pendingItems.length === 0) {
+      return;
+    }
+    approveAllRef.current = true;
+    setApproveAllBusy(true);
+    let approvedCount = 0;
+    let skippedCount = 0;
+    try {
+      for (const item of pendingItems) {
+        const result = await decideItem(order.id, item.id, { action: 'CONFIRM' }, { silent: true });
+        if (!mountedRef.current) {
+          return;
+        }
+        if (!result.ok) {
+          const isDrift =
+            result.message.includes('不见了') || result.message.includes('处理过');
+          if (isDrift) {
+            skippedCount += 1;
+            continue;
+          }
+          showToast(
+            approvedCount > 0
+              ? `已同意 ${approvedCount} 道，后续中断：${result.message}`
+              : result.message,
+            'warn',
+          );
+          return;
+        }
+        approvedCount += 1;
+      }
+      const latestState = useAppStore.getState();
+      const latestOrder = latestState.activeFamilyId
+        ? (latestState.ordersByFamily[latestState.activeFamilyId] ?? []).find(
+            (candidate) => candidate.id === order.id,
+          )
+        : undefined;
+      const remainingPending = (latestOrder?.items ?? []).filter(
+        (candidate) => candidate.status === 'PENDING',
+      ).length;
+
+      if (skippedCount > 0) {
+        showToast(
+          approvedCount > 0
+            ? `已同意 ${approvedCount} 道（${skippedCount} 道家人刚撤回或已处理）`
+            : `${skippedCount} 道菜已被撤回或处理`,
+          'info',
+        );
+      } else if (remainingPending > 0) {
+        showToast(
+          `已同意 ${approvedCount} 道，还有 ${remainingPending} 道新加菜待确认`,
+          'success',
+        );
+      } else if (approvedCount > 0) {
+        showToast(`已全部同意 ${approvedCount} 道菜`, 'success');
+      }
+    } finally {
+      approveAllRef.current = false;
+      if (mountedRef.current) {
+        setApproveAllBusy(false);
+      }
     }
   };
 
@@ -960,7 +1028,7 @@ function KitchenOrderCard({
    * 正是实测里最多余的一步跳转。
    */
   const handleFireOrder = async () => {
-    if (firingRef.current || busy) {
+    if (firingRef.current || approveAllRef.current || busyRef.current || busy) {
       return;
     }
     firingRef.current = true;
@@ -1030,21 +1098,34 @@ function KitchenOrderCard({
           <Button
             label="同意"
             size="sm"
+            disabled={busy || approveAllBusy}
             onPress={() => {
-              void run(decideItem(order.id, item.id, { action: 'CONFIRM' }));
+              void run(() => decideItem(order.id, item.id, { action: 'CONFIRM' }));
             }}
           />
           <Button
             label="微调"
             variant="secondary"
             size="sm"
-            onPress={() => onDecide(item, 'ADJUST')}
+            disabled={busy || approveAllBusy}
+            onPress={() => {
+              if (busyRef.current || approveAllRef.current || firingRef.current) {
+                return;
+              }
+              onDecide(item, 'ADJUST');
+            }}
           />
           <Button
             label="驳回"
             variant="ghost"
             size="sm"
-            onPress={() => onDecide(item, 'REJECT')}
+            disabled={busy || approveAllBusy}
+            onPress={() => {
+              if (busyRef.current || approveAllRef.current || firingRef.current) {
+                return;
+              }
+              onDecide(item, 'REJECT');
+            }}
           />
         </View>
       ) : null}
@@ -1096,22 +1177,41 @@ function KitchenOrderCard({
         v2.0 §8-2：把「还有 N 道菜等你点头」做成厨房内提示胶囊。
         以前它是顶栏铃铛的徽标数，结果「红点 5 个，点进去只有 2 条消息」——
         待审批数和未读通知是两件事，必须各归各位。
+        T-042：右侧「下面逐道处理」只是教字，换成真正能省事的「全部同意」按钮。
       */}
       {pendingCount > 0 ? (
         <View style={styles.pendingCapsule}>
           <Text style={styles.pendingCapsuleText}>
             🍳 还有 {pendingCount} 道菜等你点头
           </Text>
-          <Text style={styles.pendingCapsuleArrow}>下面逐道处理</Text>
+          {order.status === 'OPEN' ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`全部同意本单待审批的 ${pendingCount} 道菜`}
+              disabled={approveAllBusy || busy}
+              onPress={() => {
+                void approveAllPending();
+              }}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.approveAllButton,
+                pressed || approveAllBusy || busy ? styles.approveAllButtonPressed : null,
+              ]}
+            >
+              <Text style={styles.approveAllText}>
+                {approveAllBusy ? '处理中…' : '全部同意'}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
-      {/* v1.2 用餐信息：人数 / 口味忌口 */}
-      <DiningMetaBar
-        dinersCount={order.dinersCount}
-        expectedServeTime={order.expectedServeTime}
-        tasteTags={order.tasteTags}
-      />
+      {/*
+        v1.2 用餐信息：口味忌口。
+        T-042：人数已在 MealAttendancePanel、建议开饭时间已在 ServeTimePlanBar，
+        这里再传一遍就是同一屏三处重复。
+      */}
+      <DiningMetaBar tasteTags={order.tasteTags} />
 
       {/*
         v2.0：大厨是「综合建议时间」的主要消费者。
@@ -1165,9 +1265,6 @@ function KitchenOrderCard({
               variant={byPerson ? 'secondary' : 'ghost'}
               onPress={() => setByPerson(true)}
             />
-            <Text style={[typography.caption, styles.toggleHint]}>
-              {byPerson ? '同一个人点的菜并在一起' : '按点单先后排列'}
-            </Text>
           </View>
 
           <View style={styles.items}>
@@ -1213,22 +1310,19 @@ function KitchenOrderCard({
             size="lg"
             fullWidth
             loading={busy}
-            disabled={!canFastApprove}
+            disabled={!canFastApprove || approveAllBusy || busy}
             onPress={() => {
               void handleFireOrder();
             }}
           />
-          <Text style={[typography.caption, styles.actionHint]}>
-            开火后自动生成买菜清单，可以直接去买菜。
-          </Text>
           {pendingCount === 0 && (confirmedCount > 0 || acceptedWishCount > 0) ? (
             <Button
               label="先仅锁单（暂不开火）"
               variant="ghost"
               size="sm"
-              disabled={busy}
+              disabled={busy || approveAllBusy}
               onPress={() => {
-                void run(lockOrder(order.id));
+                void run(() => lockOrder(order.id));
               }}
             />
           ) : null}
@@ -1248,14 +1342,11 @@ function KitchenOrderCard({
             size="lg"
             fullWidth
             loading={busy}
-            disabled={!canFastApprove}
+            disabled={!canFastApprove || approveAllBusy || busy}
             onPress={() => {
               void handleFireOrder();
             }}
           />
-          <Text style={[typography.caption, styles.actionHint]}>
-            开火后自动生成买菜清单，可以直接去买菜。
-          </Text>
         </View>
       ) : null}
 
@@ -1313,7 +1404,7 @@ function KitchenOrderCard({
 
       {order.status === 'COMPLETED' ? (
         <Text style={[typography.caption, styles.completedHint]}>
-          🎉 已通知家人开饭，本餐卡片今日保留查看，明天 0 点后自动清除。
+          ✨ 已通知开饭 · 今日保留查看
         </Text>
       ) : null}
 
@@ -1357,13 +1448,10 @@ function KitchenOrderCard({
         </>
       }
     >
-      <Text style={[typography.caption, styles.sheetHint]}>
-        补一句原因更好懂，比如「今天没买到排骨」「明天给你做」。
-      </Text>
       <TextInput
         value={declineNote}
         onChangeText={setDeclineNote}
-        placeholder="回复一句（可留空）"
+        placeholder="回复一句，如今天没买到排骨（可留空）"
         placeholderTextColor={colors.inkMuted}
         maxLength={120}
         style={styles.textArea}
@@ -1378,7 +1466,6 @@ interface EmptyMealSlotCardProps {
   /** 「今天午餐」这类人类可读标签 */
   mealLabel: string;
   ended: boolean;
-  endedReason: 'COMPLETED' | 'PAST_TIME' | null;
   /** 大厨菜库里是否已经有菜 */
   hasDishes: boolean;
   /** 大厨自己定这一餐：打开本页选菜浮层（从菜库选） */
@@ -1390,14 +1477,13 @@ interface EmptyMealSlotCardProps {
 /**
  * 空餐次卡片（v1.7）：大厨想主动安排这一顿饭时的入口。
  *
- * 三种状态分开写，是因为「已结束」「菜库为空」「还没人点」对应三种完全不同的下一步：
- * 前两种都不该给一个点了没用的「添菜」按钮（v1.6 的「去菜库添菜」正是这个坑：
- * 菜库页只管菜谱，加不进任何订单）。
+ * 三种状态分开写，是因为「已结束」「菜库为空」「还没人点」对应三种完全不同的下一步。
+ * T-042：每种状态只留一句短标题 + 直接可点的下一步，删掉那些「左右滑看看其他餐次吧」
+ * 一类的长篇说明（滑动手势本身就在屏幕上）。
  */
 function EmptyMealSlotCard({
   mealLabel,
   ended,
-  endedReason,
   hasDishes,
   onPickFromLibrary,
   onGoCreateDish,
@@ -1406,11 +1492,6 @@ function EmptyMealSlotCard({
     return (
       <Card padding={space.md} style={styles.emptyCard}>
         <Text style={styles.emptyTitle}>{mealLabel}已结束</Text>
-        <Text style={[typography.caption, styles.emptyDesc]}>
-          {endedReason === 'COMPLETED'
-            ? '这一餐已经收尾了，左右滑看看其他餐次吧。'
-            : '已过截单时间或已完成，左右滑看看其他餐次吧。'}
-        </Text>
       </Card>
     );
   }
@@ -1419,9 +1500,6 @@ function EmptyMealSlotCard({
     return (
       <Card padding={space.md} style={styles.emptyCard}>
         <Text style={styles.emptyTitle}>你的菜库还是空的</Text>
-        <Text style={[typography.caption, styles.emptyDesc]}>
-          先录一道拿手菜，之后就能直接给{mealLabel}定菜，家人也才能点到它。
-        </Text>
         <Button label="＋ 新建第一道菜品" size="md" onPress={onGoCreateDish} />
       </Card>
     );
@@ -1430,9 +1508,6 @@ function EmptyMealSlotCard({
   return (
     <Card padding={space.md} style={styles.emptyCard}>
       <Text style={styles.emptyTitle}>{mealLabel}暂时没人点单</Text>
-      <Text style={[typography.caption, styles.emptyDesc]}>
-        大厨也可以先定好这顿做什么，家人点餐页会实时看到。
-      </Text>
       <View style={styles.emptyActions}>
         <Button
           label="＋ 从菜库选菜"
@@ -1484,53 +1559,6 @@ const styles = StyleSheet.create({
   stickyStack: {
     gap: space.xs,
   },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.xs,
-  },
-  // 多个未完结餐次时的切换胶囊（只在 >= 2 时渲染）
-  focusChips: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    flexWrap: 'wrap',
-  },
-  focusChip: {
-    paddingHorizontal: space.sm,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    backgroundColor: colors.bgSunken,
-    maxWidth: '100%',
-  },
-  focusChipActive: {
-    backgroundColor: colors.ink,
-    borderColor: colors.ink,
-  },
-  focusChipText: {
-    fontFamily: fonts.body,
-    fontSize: 12,
-    lineHeight: 16,
-    color: colors.inkSoft,
-  },
-  focusChipTextActive: {
-    color: colors.bgCard,
-    fontWeight: '600',
-  },
-  sectionLabel: {
-    fontFamily: fonts.brand,
-    fontSize: 15,
-    lineHeight: 22,
-    fontWeight: '700',
-    color: colors.inkMuted,
-    letterSpacing: 2,
-    marginTop: space.xs,
-  },
-  orderWrap: {
-    gap: space.xxs,
-  },
   // 更多 ⋯ 浮层里的二级入口行
   moreRow: {
     flexDirection: 'row',
@@ -1571,9 +1599,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.ink,
   },
-  emptyDesc: {
-    color: colors.inkMuted,
-  },
   emptyActions: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1583,11 +1608,6 @@ const styles = StyleSheet.create({
   },
   emptyPrimary: {
     flexGrow: 1,
-  },
-  // 主操作下方的灰字说明：把「生成买菜清单」这种括注从按钮文案里拿出去
-  actionHint: {
-    textAlign: 'center',
-    color: colors.inkMuted,
   },
   // 卡片内部的次级操作行：取消这单
   cardDangerRow: {
@@ -1640,9 +1660,24 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.cinnabar,
   },
-  pendingCapsuleArrow: {
+  /** T-042：「全部同意」紧凑按钮——比「下面逐道处理」这类教字真实省事 */
+  approveAllButton: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.cinnabar,
+    backgroundColor: colors.bgCard,
+    minHeight: 28,
+    justifyContent: 'center',
+  },
+  approveAllButtonPressed: {
+    opacity: 0.6,
+  },
+  approveAllText: {
     fontFamily: fonts.body,
-    fontSize: 11,
+    fontSize: 12,
+    fontWeight: '700',
     color: colors.cinnabar,
   },
   orderHeader: {
@@ -1677,11 +1712,6 @@ const styles = StyleSheet.create({
     borderTopWidth: hairline,
     borderTopColor: colors.line,
     paddingTop: space.xs,
-  },
-  toggleHint: {
-    color: colors.inkMuted,
-    marginLeft: 'auto',
-    flexShrink: 1,
   },
   items: {
     gap: space.sm,
@@ -1751,10 +1781,6 @@ const styles = StyleSheet.create({
   },
   openActions: {
     gap: space.xxs,
-  },
-  fastApproveHint: {
-    textAlign: 'center',
-    color: colors.inkMuted,
   },
   approvedBlock: {
     gap: space.sm,

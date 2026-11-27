@@ -14,7 +14,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
-import { AUTO_REVIEW_DAYS, MEAL_TYPE_LABELS, type OrderStatus } from '@eatzy/shared';
+import { MEAL_TYPE_LABELS, type OrderStatus } from '@eatzy/shared';
 
 import {
   Button,
@@ -25,7 +25,7 @@ import {
   StackScaffold,
 } from '../../src/components';
 import { isMealSlotEnded, mealSlotLabel } from '../../src/services/mock-data';
-import { confirmAction } from '../../src/services/confirm';
+import { confirmAction, confirmDestructive } from '../../src/services/confirm';
 import {
   selectChefMenu,
   selectCurrentChef,
@@ -67,7 +67,9 @@ export default function OrderDetailScreen() {
    * 用户在确认框上停留时这一页可能已退到后台 / 被卸载，卸载后再 setState 会报 warning。
    */
   const [fireBusy, setFireBusy] = useState(false);
+  const [cancelBusy, setCancelBusy] = useState(false);
   const firingRef = useRef(false);
+  const cancelRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -153,13 +155,38 @@ export default function OrderDetailScreen() {
   };
 
   const handleCancelOrder = () => {
-    void cancelOrder(order.id).then((result) => {
-      if (!result.ok) {
-        showToast(result.message, 'warn');
-        return;
+    // T-042 + T-043 P1-2：二次确认期间同步防连点，避免叠出两个确认框或双发 cancelOrder
+    if (cancelRef.current || firingRef.current || cancelBusy || fireBusy) {
+      return;
+    }
+    cancelRef.current = true;
+    setCancelBusy(true);
+    void (async () => {
+      try {
+        const confirmed = await confirmDestructive({
+          title: '取消这一单？',
+          message: '取消后家人都不能再在这餐点菜，想吃得重新开一单。',
+          confirmLabel: '取消这单',
+          cancelLabel: '先不取消',
+        });
+        if (!mountedRef.current || !confirmed) {
+          return;
+        }
+        const result = await cancelOrder(order.id);
+        if (!mountedRef.current) {
+          return;
+        }
+        // cancelOrder 成功时 store 内部已弹 toast，这里只处理失败态，避免双 toast
+        if (!result.ok) {
+          showToast(result.message, 'warn');
+        }
+      } finally {
+        cancelRef.current = false;
+        if (mountedRef.current) {
+          setCancelBusy(false);
+        }
       }
-      showToast('这一单已经取消了', 'info');
-    });
+    })();
   };
 
   return (
@@ -190,13 +217,6 @@ export default function OrderDetailScreen() {
                 void handleFastApprove();
               }}
             />
-            <Text style={[typography.caption, styles.footerHint]}>
-              {pendingItemCount > 0 || pendingWishCount > 0
-                ? `一键把 ${pendingItemCount} 道待审批菜全部点头${
-                    pendingWishCount > 0 ? `、顺手答应 ${pendingWishCount} 道心愿菜` : ''
-                  }，并生成买菜清单`
-                : '菜品都已点头，直接开火出买菜清单'}
-            </Text>
           </View>
         ) : order.status === 'APPROVED' ? (
           <Button
@@ -255,17 +275,8 @@ export default function OrderDetailScreen() {
         ) : null}
       </Card>
 
-      {/* 已完结餐次的评价说明（三档打分在卡片里逐道菜出现） */}
-      {myRole !== 'CHEF' && order.status === 'COMPLETED' ? (
-        <Card tone="wash" padding={space.sm} style={styles.metaCard}>
-          <Text style={styles.metaTitle}>🌟 本餐餐品评价</Text>
-          <Text style={[typography.caption, styles.metaHint]}>
-            请为下面你点过的菜选择「优 / 良 / 中」打分；超过 {AUTO_REVIEW_DAYS} 天未评价将自动默认好评。
-          </Text>
-        </Card>
-      ) : null}
-
-      {/* 完整拼单：与三餐卡片同一份渲染（菜品 / 心愿回复 / 驳回理由 / 行内改口味与撤回） */}
+      {/* 完整拼单：与三餐卡片同一份渲染（菜品 / 心愿回复 / 驳回理由 / 行内改口味与撤回）
+          T-042：完结后的评价教程卡已删除——每道菜下已经有「优 / 良 / 中」按钮与剩余天数。 */}
       <OrderFullCard
         order={order}
         userId={userId}
@@ -283,14 +294,13 @@ export default function OrderDetailScreen() {
       {/* 大厨的取消入口：卡片内完结，不用再退回厨房看板找按钮 */}
       {myRole === 'CHEF' && isActive ? (
         <Card tone="wash" padding={space.md} style={styles.dangerCard}>
-          <Text style={[typography.caption, styles.dangerHint]}>
-            这餐不做了？取消后家人都不能再在这餐点菜，想吃得重新开一单。
-          </Text>
           <Button
             label="取消这单"
             variant="danger"
             size="md"
             fullWidth
+            loading={cancelBusy}
+            disabled={cancelBusy || fireBusy}
             onPress={handleCancelOrder}
           />
         </Card>
@@ -303,25 +313,8 @@ const styles = StyleSheet.create({
   footerStack: {
     gap: space.xs,
   },
-  footerHint: {
-    textAlign: 'center',
-    color: colors.inkMuted,
-  },
   progressCard: {
     gap: space.xs,
-  },
-  metaCard: {
-    gap: 6,
-  },
-  metaTitle: {
-    fontFamily: fonts.brand,
-    fontSize: 15,
-    lineHeight: 21,
-    fontWeight: '700',
-    color: colors.ink,
-  },
-  metaHint: {
-    color: colors.inkMuted,
   },
   progressTrack: {
     flexDirection: 'row',
@@ -388,8 +381,5 @@ const styles = StyleSheet.create({
     gap: space.xs,
     borderWidth: hairline,
     borderColor: colors.cinnabar,
-  },
-  dangerHint: {
-    color: colors.cinnabar,
   },
 });

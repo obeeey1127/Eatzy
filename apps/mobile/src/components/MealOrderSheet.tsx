@@ -15,7 +15,7 @@
  *
  * 硬规则（Review Checklist）：**任何 `BottomSheet` / `Modal` 不得出现在本组件的 children 里。**
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   DISH_CATEGORIES,
@@ -36,7 +36,7 @@ import {
   selectChefMenu,
   useAppStore,
 } from '../store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../theme/tokens';
+import { colors, fonts, hairline, radius, space } from '../theme/tokens';
 import { BlindboxContent } from './BlindboxContent';
 import { BottomSheet } from './BottomSheet';
 import { Button } from './Button';
@@ -107,6 +107,8 @@ export function MealOrderSheet({
   const [wishName, setWishName] = useState('');
   const [wishRemark, setWishRemark] = useState('');
   const [wishSending, setWishSending] = useState(false);
+  /** 防快速双击把刚一键加入的菜立刻移出（T-043 P2-8） */
+  const lastQuickAddRef = useRef<{ dishId: string; at: number } | null>(null);
 
   const onThisSlot = cartMealDate === mealDate && cartMealType === mealType;
   /**
@@ -413,8 +415,20 @@ export function MealOrderSheet({
               <View key={dish.id} style={styles.dishCard}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`${dish.name}，${DISH_CATEGORY_LABELS[dish.category]}`}
-                  onPress={() => openTaste(dish, inCart ? 'EDIT' : 'ADD')}
+                  accessibilityLabel={
+                    takenBy
+                      ? `${dish.name} 已被${takenBy}点过`
+                      : inCart
+                        ? `调整 ${dish.name} 的口味`
+                        : `先给 ${dish.name} 选口味再加入`
+                  }
+                  disabled={Boolean(takenBy)}
+                  onPress={() => {
+                    if (takenBy) {
+                      return;
+                    }
+                    openTaste(dish, inCart ? 'EDIT' : 'ADD');
+                  }}
                 >
                   <DishThumb
                     name={dish.name}
@@ -434,9 +448,23 @@ export function MealOrderSheet({
                     label={takenBy ? `${takenBy}已选` : DISH_STATUS_LABELS[dish.status]}
                     tone={takenBy ? 'muted' : dish.status === 'CAN_COOK' ? 'moss' : 'amber'}
                   />
-                  <Text style={styles.dishTime} numberOfLines={1}>
-                    {dish.prepTimeMinutes ? `${dish.prepTimeMinutes} 分钟` : '用时不定'}
-                  </Text>
+                  {/* 已进待选的菜：行内给一个 ≥44pt 有效触控热区的「口味」入口（T-043 P1-3）；
+                      读屏避免与上方菜图按钮重复播报，交由菜图入口统一发声（T-043 P2-5）。 */}
+                  {inCart ? (
+                    <Pressable
+                      accessibilityElementsHidden
+                      importantForAccessibility="no-hide-descendants"
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      onPress={() => openTaste(dish, 'EDIT')}
+                      style={styles.tastePill}
+                    >
+                      <Text style={styles.tastePillText}>口味</Text>
+                    </Pressable>
+                  ) : (
+                    <Text style={styles.dishTime} numberOfLines={1}>
+                      {dish.prepTimeMinutes ? `${dish.prepTimeMinutes} 分钟` : '用时不定'}
+                    </Text>
+                  )}
                 </View>
                 <Pressable
                   accessibilityRole="button"
@@ -454,10 +482,19 @@ export function MealOrderSheet({
                       return;
                     }
                     if (inCart) {
+                      // 300ms 内快速连点同一道刚加进去的菜视为手抖，不立刻移出（T-043 P2-8）
+                      const last = lastQuickAddRef.current;
+                      if (last && last.dishId === dish.id && Date.now() - last.at < 300) {
+                        return;
+                      }
                       removeFromCart(dish.id);
                       return;
                     }
-                    openTaste(dish, 'ADD');
+                    // T-042 提效：直接一键加入待选，不再跳 TASTE 打断连着点菜；
+                    // 需要口味时再点一下菜图 / 行内「口味」进去调。
+                    ensureSlot();
+                    addToCart(dish);
+                    lastQuickAddRef.current = { dishId: dish.id, at: Date.now() };
                   }}
                   style={[
                     styles.addButton,
@@ -494,19 +531,6 @@ export function MealOrderSheet({
     CHECKOUT: `${isAppend ? '给' : '提交'}${mealSlotLabel(mealDate, mealType)}${
       isAppend ? '加菜' : ''
     }`,
-  };
-
-  const subtitleByView: Record<MealOrderSheetView, string | undefined> = {
-    MENU: `${mealSlotLabel(mealDate, mealType)} · 挑好后一起提交给大厨`,
-    TASTE:
-      tasteTarget?.mode === 'EDIT'
-        ? '改完保存即可，这一餐的待选不会变'
-        : '选好口味再放进待选',
-    WISH: '想吃但菜库里没有？写下来，大厨会回「记下了」或「下次吧」。',
-    BLINDBOX: '按人数和口味摇一桌菜，不满意就换一批',
-    // 加菜不回退到三步向导：这一屏就是「看一眼新加的菜 → 一键加菜」
-    // v2.0.2 需求 1：加菜时顶部标题已经是「给今天晚餐加菜」，不再多挂一行说明文案
-    CHECKOUT: isAppend ? undefined : '三步确认，随时可以跳过细节直接提交',
   };
 
   const body = (() => {
@@ -587,11 +611,6 @@ export function MealOrderSheet({
             <Text style={styles.footerCount} numberOfLines={1}>
               {slotCartTotal > 0 ? `已选 ${slotCartTotal} 道` : '还没挑菜'}
               {slotWishCount > 0 ? ` · ${slotWishCount} 个心愿` : ''}
-            </Text>
-            <Text style={styles.footerHint} numberOfLines={1}>
-              {slotCartTotal > 0 || slotWishCount > 0
-                ? '提交后大厨会收到并逐项确认'
-                : '点「＋」挑一道，或摇个盲盒'}
             </Text>
           </View>
           <Button
@@ -677,7 +696,6 @@ export function MealOrderSheet({
       visible={visible}
       onClose={onClose}
       title={titleByView[view]}
-      subtitle={subtitleByView[view]}
       maxHeightRatio={0.92}
       // CHECKOUT 自带内部滚动区：再套一层 ScrollView 会变成嵌套滚动（手势打架、
       // Web 上滚不动），所以这一屏把外层滚动关掉，高度交给内层 flexShrink 分配
@@ -852,6 +870,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 4,
+    minHeight: 34,
+    flexWrap: 'wrap',
+  },
+  /** 已进待选的菜：≥44pt 有效触控热区（minHeight 32 + 纵向 hitSlop 8，T-043 P1-3） */
+  tastePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    minHeight: 32,
+    justifyContent: 'center',
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.cinnabar,
+    backgroundColor: colors.cinnabarWash,
+  },
+  tastePillText: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    lineHeight: 15,
+    fontWeight: '600',
+    color: colors.cinnabar,
   },
   dishTime: {
     fontFamily: fonts.num,
@@ -918,12 +956,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: colors.ink,
-  },
-  footerHint: {
-    fontFamily: fonts.body,
-    fontSize: 11,
-    lineHeight: 15,
-    color: colors.inkMuted,
   },
 });
 

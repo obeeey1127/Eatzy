@@ -566,7 +566,12 @@ export interface AppActions {
    * 只有拼单中（OPEN）能改；锁单回 E4003、已开火回 E4014、已收尾回 E4001。
    */
   updateOrderNote: (orderId: string, note: string | null) => Promise<AuthResult>;
-  decideItem: (orderId: string, itemId: string, input: ItemDecisionInput) => Promise<AuthResult>;
+  decideItem: (
+    orderId: string,
+    itemId: string,
+    input: ItemDecisionInput,
+    options?: { silent?: boolean },
+  ) => Promise<AuthResult>;
   lockOrder: (orderId: string) => Promise<AuthResult>;
   approveOrder: (orderId: string) => Promise<AuthResult>;
   /** O17：大厨一键同意待审批菜品与心愿菜并直接开火出清单 */
@@ -3539,7 +3544,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     return { ok: true, message: nextNote ? '留言已更新' : '留言已清除' };
   },
 
-  async decideItem(orderId, itemId, input) {
+  async decideItem(orderId, itemId, input, options) {
+    const silent = options?.silent === true;
     const state = get();
     const familyId = state.activeFamilyId;
     if (!familyId) {
@@ -3586,14 +3592,16 @@ export const useAppStore = create<AppStore>()((set, get) => ({
             ),
           },
         }));
-        const verb =
-          input.action === 'CONFIRM' ? '同意了' : input.action === 'REJECT' ? '驳回了' : '微调了';
-        get().showToast(
-          updated.status === 'LOCKED'
-            ? `「${item.dishName}」${verb}，这一餐都处理完了，可以锁单开火`
-            : `「${item.dishName}」${verb}`,
-          input.action === 'REJECT' ? 'warn' : input.action === 'ADJUST' ? 'info' : 'success',
-        );
+        if (!silent) {
+          const verb =
+            input.action === 'CONFIRM' ? '同意了' : input.action === 'REJECT' ? '驳回了' : '微调了';
+          get().showToast(
+            updated.status === 'LOCKED'
+              ? `「${item.dishName}」${verb}，这一餐都处理完了，可以锁单开火`
+              : `「${item.dishName}」${verb}`,
+            input.action === 'REJECT' ? 'warn' : input.action === 'ADJUST' ? 'info' : 'success',
+          );
+        }
         return { ok: true, message: '已处理' };
       } catch (error) {
         return { ok: false, message: errorMessage(error, '这道菜没处理成功，刷新看看') };
@@ -3660,16 +3668,18 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       },
     }));
 
-    const tone: ToastTone =
-      input.action === 'REJECT' ? 'warn' : input.action === 'ADJUST' ? 'info' : 'success';
-    const verb =
-      input.action === 'CONFIRM' ? '同意了' : input.action === 'REJECT' ? '驳回了' : '微调了';
-    get().showToast(
-      locked
-        ? `「${item.dishName}」${verb}，这一餐都处理完了，可以锁单开火`
-        : `「${item.dishName}」${verb}`,
-      tone,
-    );
+    if (!silent) {
+      const tone: ToastTone =
+        input.action === 'REJECT' ? 'warn' : input.action === 'ADJUST' ? 'info' : 'success';
+      const verb =
+        input.action === 'CONFIRM' ? '同意了' : input.action === 'REJECT' ? '驳回了' : '微调了';
+      get().showToast(
+        locked
+          ? `「${item.dishName}」${verb}，这一餐都处理完了，可以锁单开火`
+          : `「${item.dishName}」${verb}`,
+        tone,
+      );
+    }
     return { ok: true, message: locked ? '已全部处理' : '已处理一道' };
   },
 
