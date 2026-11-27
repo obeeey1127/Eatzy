@@ -10,6 +10,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   DISH_CATEGORIES,
   DISH_CATEGORY_LABELS,
+  dishMatchesMealType,
   type DishCategory,
   type DishSummary,
 } from '@eatzy/shared';
@@ -32,6 +33,17 @@ import { colors, fonts, hairline, radius, space, typography } from '../../src/th
 
 type LibraryScope = 'MINE' | 'FAMILY';
 
+/**
+ * v2.2 餐次筛选：午餐与晚餐共用同一份正餐菜单，所以只给“全部 / 早餐 / 午晚餐”三颗，
+ * 不搞五颗胶囊把行撑满——家里也就这两类菜单。
+ */
+const MEAL_FILTERS = [
+  { key: 'ALL', label: '全部' },
+  { key: 'BREAKFAST', label: '早餐' },
+  { key: 'MAIN_MEAL', label: '午/晚餐' },
+] as const;
+type MealFilterKey = (typeof MEAL_FILTERS)[number]['key'];
+
 export default function DishesScreen() {
   const router = useRouter();
   const userId = useAppStore((state) => state.user?.id ?? null);
@@ -43,6 +55,7 @@ export default function DishesScreen() {
   const [scope, setScope] = useState<LibraryScope>('MINE');
   const [selectedMemberId, setSelectedMemberId] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<DishCategory | 'ALL'>('ALL');
+  const [mealTypeFilter, setMealTypeFilter] = useState<MealFilterKey>('ALL');
   const [keyword, setKeyword] = useState('');
 
   const otherMembers = useMemo(
@@ -83,6 +96,17 @@ export default function DishesScreen() {
       if (categoryFilter !== 'ALL' && dish.category !== categoryFilter) {
         return false;
       }
+      // v2.2 + T-046 P2-4：早餐菜单与正餐菜单是两套，正餐同时兼容仅 LUNCH / 仅 DINNER 历史菜
+      if (mealTypeFilter === 'BREAKFAST' && !dishMatchesMealType(dish.mealTypes, 'BREAKFAST')) {
+        return false;
+      }
+      if (
+        mealTypeFilter === 'MAIN_MEAL' &&
+        !dishMatchesMealType(dish.mealTypes, 'LUNCH') &&
+        !dishMatchesMealType(dish.mealTypes, 'DINNER')
+      ) {
+        return false;
+      }
       if (query.length === 0) {
         return true;
       }
@@ -97,12 +121,12 @@ export default function DishesScreen() {
   const filteredMine = useMemo(
     () => filterList(myDishes, 'MINE'),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [myDishes, categoryFilter, ingredientIndex, keyword],
+    [myDishes, categoryFilter, mealTypeFilter, ingredientIndex, keyword],
   );
   const filteredFamily = useMemo(
     () => filterList(otherDishes, 'FAMILY'),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [otherDishes, categoryFilter, ingredientIndex, keyword, selectedMemberId],
+    [otherDishes, categoryFilter, mealTypeFilter, ingredientIndex, keyword, selectedMemberId],
   );
 
   const isMine = scope === 'MINE';
@@ -186,6 +210,7 @@ export default function DishesScreen() {
             onAction={() => {
               setSelectedMemberId('ALL');
               setCategoryFilter('ALL');
+              setMealTypeFilter('ALL');
               setKeyword('');
             }}
             illustrationWidth={140}
@@ -217,6 +242,18 @@ export default function DishesScreen() {
                       <Text style={styles.dishName} numberOfLines={1}>
                         {dish.name}
                       </Text>
+                      {/* v2.2 + T-046 P2-4：含早餐且含任一正餐标「早午晚」，纯早餐标「早餐」 */}
+                      {dishMatchesMealType(dish.mealTypes, 'BREAKFAST') ? (
+                        <TagBadge
+                          label={
+                            dishMatchesMealType(dish.mealTypes, 'LUNCH') ||
+                            dishMatchesMealType(dish.mealTypes, 'DINNER')
+                              ? '早午晚'
+                              : '早餐'
+                          }
+                          tone="amber"
+                        />
+                      ) : null}
                       {!minePage ? <TagBadge label={`${ownerName} 的菜`} tone="ink" /> : null}
                     </View>
                     <View style={styles.metaRow}>
@@ -253,11 +290,12 @@ export default function DishesScreen() {
   return (
     <TabScaffold
       title={isMine ? '我的菜库' : '家人的菜库'}
-      scrollResetKey={`${scope}#${categoryFilter}#${selectedMemberId}`}
+      scrollResetKey={`${scope}#${categoryFilter}#${mealTypeFilter}#${selectedMemberId}`}
       subtitle={
         // 口径与当前激活页卡片数严格一致（T-043 P2-4）
         keyword.trim().length > 0 ||
         categoryFilter !== 'ALL' ||
+        mealTypeFilter !== 'ALL' ||
         (!isMine && selectedMemberId !== 'ALL')
           ? `匹配 ${isMine ? filteredMine.length : filteredFamily.length} 道`
           : `共 ${isMine ? myDishes.length : otherDishes.length} 道`
@@ -290,6 +328,26 @@ export default function DishesScreen() {
             ✕
           </Text>
         ) : null}
+      </View>
+
+      {/* v2.2 餐次筛选：刻意用紧凑胶囊而不是按钮，和下一行的分类按钮拉开视觉区别 */}
+      <View style={styles.mealChipRow}>
+        {MEAL_FILTERS.map((item) => {
+          const active = mealTypeFilter === item.key;
+          return (
+            <Pressable
+              key={item.key}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              onPress={() => setMealTypeFilter(item.key)}
+              style={[styles.memberChip, active ? styles.memberChipActive : null]}
+            >
+              <Text style={[styles.memberChipText, active ? styles.memberChipTextActive : null]}>
+                {item.label}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
 
       <View style={styles.chipRow}>
@@ -340,6 +398,12 @@ export default function DishesScreen() {
 const styles = StyleSheet.create({
   pageContent: {
     gap: space.sm,
+  },
+  /** v2.2 餐次筛选行（胶囊样式复用 memberChip 那套三件套，与家人筛选视觉一致） */
+  mealChipRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
   },
   memberChip: {
     paddingHorizontal: space.sm,

@@ -16,6 +16,7 @@ import {
   MEAL_TYPES,
   MEAL_TYPE_LABELS,
   QUICK_SERVE_TIMES_BY_MEAL,
+  dishMatchesMealType,
   type DishSummary,
   type MealOrder,
   type MealType,
@@ -110,6 +111,12 @@ export default function KitchenScreen() {
   const [addDishOpen, setAddDishOpen] = useState(false);
   /** 选菜浮层里的快捷搜索（v1.8：菜库大了之后逐条扫很痛苦） */
   const [addDishQuery, setAddDishQuery] = useState('');
+  /**
+   * v2.2 需求 2：选菜浮层默认只看「当前餐次适用的菜」。
+   * 早餐只能加早餐菜，午/晚餐只能加正餐菜——大厨手一滑把红烧排骨加进早餐单里，
+   * 整张早餐菜单就废了。临时想跨界加菜时切到「全部菜库」。
+   */
+  const [addDishScope, setAddDishScope] = useState<'SLOT' | 'ALL'>('SLOT');
   /** 「更多 ⋯」：把餐次记录 / 厨师交接这类次级管理入口收进浮层，首屏让给今日餐次 */
   const [moreOpen, setMoreOpen] = useState(false);
   const [addBusy, setAddBusy] = useState(false);
@@ -243,18 +250,22 @@ export default function KitchenScreen() {
   const canChefAddToSlot =
     !slotEnded && (focusedOrder === null || focusedOrder.status === 'OPEN');
 
-  /** 选菜浮层里的搜索结果：按菜名 / 分类名模糊匹配 */
+  /** 选菜浮层里的搜索结果：先按餐次限菜池，再按菜名 / 分类名模糊匹配 */
   const filteredMyDishes = useMemo(() => {
+    const pool =
+      addDishScope === 'ALL'
+        ? myDishes
+        : myDishes.filter((dish) => dishMatchesMealType(dish.mealTypes, selectedMeal));
     const keyword = addDishQuery.trim().toLowerCase();
     if (keyword.length === 0) {
-      return myDishes;
+      return pool;
     }
-    return myDishes.filter(
+    return pool.filter(
       (dish) =>
         dish.name.toLowerCase().includes(keyword) ||
         DISH_CATEGORY_LABELS[dish.category].toLowerCase().includes(keyword),
     );
-  }, [addDishQuery, myDishes]);
+  }, [addDishQuery, addDishScope, myDishes, selectedMeal]);
 
   const mealOptions = useMemo(
     () =>
@@ -359,6 +370,8 @@ export default function KitchenScreen() {
     setSelectedMeal(mealType);
     hasAutoAlignedRef.done = true;
     setAddDishQuery('');
+    // 每次重开都回到「只看本餐」：上次切过的「全部菜库」不该静默粘到下一餐
+    setAddDishScope('SLOT');
     setAddDishOpen(true);
   };
 
@@ -526,9 +539,16 @@ export default function KitchenScreen() {
             <EmptyMealSlotCard
               mealLabel={mealSlotLabel(selectedDate, option.key)}
               ended={optionSlot.ended}
-              hasDishes={myDishes.length > 0}
+              // T-046 P2-7：按当前餐次过滤判断有没有菜，避免早餐没菜却引导去「从菜库选菜」看到空列表
+              hasDishes={myDishes.some((dish) => dishMatchesMealType(dish.mealTypes, option.key))}
               onPickFromLibrary={() => openAddDishFor(selectedDate, option.key)}
-              onGoCreateDish={() => router.push('/dish/edit')}
+              onGoCreateDish={() =>
+                router.push({
+                  pathname: '/dish/edit',
+                  // v2.2：空餐次去新建时把这一餐带过去，适用餐次自动预选
+                  params: { prefillMealType: option.key },
+                })
+              }
             />
           );
         }}
@@ -551,7 +571,11 @@ export default function KitchenScreen() {
           fullWidth
           onPress={() => {
             setAddDishOpen(false);
-            router.push('/dish/edit');
+            // v2.2：把当前餐次带进新建页，适用餐次直接预选好（早餐拦住误录成正餐）
+            router.push({
+              pathname: '/dish/edit',
+              params: { prefillMealType: selectedMeal },
+            });
           }}
         />
         <TextInput
@@ -562,6 +586,40 @@ export default function KitchenScreen() {
           maxLength={20}
           style={styles.searchInput}
         />
+
+        {/* 餐次菜池切换：默认只看本餐，临时跨界加菜才切到全部菜库 */}
+        <View style={styles.scopeRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: addDishScope === 'SLOT' }}
+            onPress={() => setAddDishScope('SLOT')}
+            style={[styles.scopeChip, addDishScope === 'SLOT' ? styles.scopeChipActive : null]}
+          >
+            <Text
+              style={[
+                styles.scopeChipText,
+                addDishScope === 'SLOT' ? styles.scopeChipTextActive : null,
+              ]}
+            >
+              只看{MEAL_TYPE_LABELS[selectedMeal]}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: addDishScope === 'ALL' }}
+            onPress={() => setAddDishScope('ALL')}
+            style={[styles.scopeChip, addDishScope === 'ALL' ? styles.scopeChipActive : null]}
+          >
+            <Text
+              style={[
+                styles.scopeChipText,
+                addDishScope === 'ALL' ? styles.scopeChipTextActive : null,
+              ]}
+            >
+              全部菜库
+            </Text>
+          </Pressable>
+        </View>
 
         {myDishes.length === 0 ? (
           <EmptyState
@@ -577,7 +635,9 @@ export default function KitchenScreen() {
           />
         ) : filteredMyDishes.length === 0 ? (
           <Text style={[typography.caption, styles.sheetHint]}>
-            没搜到「{addDishQuery}」，换个词或直接新建一道。
+            {addDishQuery.trim().length > 0
+              ? `没搜到「${addDishQuery}」，换个词或切到「全部菜库」。`
+              : `菜库里还没有适用于${MEAL_TYPE_LABELS[selectedMeal]}的菜，点上面「＋ 新建一道菜品」录一道。`}
           </Text>
         ) : (
           filteredMyDishes.map((dish) => (
@@ -1828,6 +1888,35 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.sm,
     paddingVertical: space.xs,
     minHeight: 40,
+  },
+  /** v2.2 选菜浮层的「本餐 / 全部菜库」紧凑切换 */
+  scopeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
+  scopeChip: {
+    paddingHorizontal: space.sm,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgSunken,
+    minHeight: 30,
+    justifyContent: 'center',
+  },
+  scopeChipActive: {
+    backgroundColor: colors.ink,
+    borderColor: colors.ink,
+  },
+  scopeChipText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.inkSoft,
+  },
+  scopeChipTextActive: {
+    color: colors.bgCard,
   },
   textArea: {
     fontFamily: fonts.body,

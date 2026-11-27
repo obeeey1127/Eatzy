@@ -17,9 +17,12 @@ import {
   BLINDBOX_PRESETS,
   BLINDBOX_PRESET_LABELS,
   DISH_CATEGORY_LABELS,
+  MEAL_TYPE_LABELS,
+  dishMatchesMealType,
   type BlindboxPreference,
   type BlindboxPreset,
   type DishSummary,
+  type MealType,
 } from '@eatzy/shared';
 
 import { resolveBlindboxPreset, rollBlindbox, type BlindboxPlan } from '../services/mock-data';
@@ -45,6 +48,12 @@ export interface BlindboxContentProps {
   initialHeadcount?: number;
   /** 家人已点的菜 ID，摇盲盒时优先避开，防撞菜 */
   excludeDishIds?: string[];
+  /**
+   * v2.2 需求 2：按餐次限菜池。
+   * 早餐只从早餐菜里摇，午餐/晚餐只从正餐菜里摇——
+   * 否则早餐会摇出“可乐鸡翅 + 蒜薹西兰花”这种根本没人早上想吃的套餐。
+   */
+  mealType?: MealType;
 }
 
 export function BlindboxContent({
@@ -53,9 +62,14 @@ export function BlindboxContent({
   onClose,
   initialHeadcount,
   excludeDishIds,
+  mealType,
 }: BlindboxContentProps) {
   // 盲盒只能从「当前厨师的菜单」里摇：摇出别人的菜下单会被后端 E3004 拦（v1.1 单厨师制）
-  const dishes = useAppStore(selectChefMenu);
+  const menu = useAppStore(selectChefMenu);
+  const dishes = useMemo(
+    () => (mealType ? menu.filter((dish) => dishMatchesMealType(dish.mealTypes, mealType)) : menu),
+    [menu, mealType],
+  );
   const [headcount, setHeadcount] = useState(() =>
     Math.max(1, Math.min(8, initialHeadcount ?? 3)),
   );
@@ -69,6 +83,8 @@ export function BlindboxContent({
 
   const cookableCount = dishes.filter((dish) => dish.status === 'CAN_COOK').length;
   const notEnough = cookableCount < 2;
+  /** 空态文案带上餐次：“早餐的拿手菜不够”比笼统一句“拿手菜太少”管用得多 */
+  const slotLabel = mealType ? MEAL_TYPE_LABELS[mealType] : '';
 
   const dishById = useMemo(() => new Map(dishes.map((dish) => [dish.id, dish])), [dishes]);
   const pickedDishes: DishSummary[] = (plan?.dishIds ?? [])
@@ -137,9 +153,11 @@ export function BlindboxContent({
     return (
       <View style={styles.emptyWrap}>
         <View style={styles.emptyBox}>
-          <Text style={styles.emptyTitle}>拿手菜太少了，盲盒不够摇 🎲</Text>
+          <Text style={styles.emptyTitle}>
+            {slotLabel ? `${slotLabel}拿手菜太少了，盲盒不够摇 🎲` : '拿手菜太少了，盲盒不够摇 🎲'}
+          </Text>
           <Text style={[typography.body, styles.emptyBody]}>
-            现在只有 {cookableCount} 道拿手菜。先去菜库添两道，摇出来的搭配才像一桌饭。
+            现在只有 {cookableCount} 道{slotLabel}拿手菜。先给这一餐添两道，摇出来的搭配才像一桌饭。
           </Text>
         </View>
         <Button

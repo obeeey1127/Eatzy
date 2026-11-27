@@ -21,6 +21,8 @@ import {
   DISH_CATEGORIES,
   DISH_CATEGORY_LABELS,
   DISH_STATUS_LABELS,
+  MEAL_TYPE_LABELS,
+  dishMatchesMealType,
   type DishCategory,
   type DishSummary,
   type MealOrder,
@@ -63,6 +65,17 @@ export interface MealOrderSheetProps {
   onGoToDishes: () => void;
   /** 打开时落在哪个视图（「去提交」直接落 CHECKOUT） */
   initialView?: MealOrderSheetView;
+  /**
+   * v2.2 需求 1：提交前的“前置落库”门。
+   * 未开单时点「我回家吃」只是暂行态（未落库），真正提交点单前才把
+   * `setMealAttendance('DINING')` 走掉；返回 false 就中断提交（不落单）。
+   */
+  onBeforeSubmit?: () => Promise<boolean>;
+  /**
+   * v2.2 需求 1：当前是「点了回家吃但还没提交」的暂行态。
+   * 仅用于把第 1 步的人数徐章预览成「含我」的真实人数，不涉及任何写入。
+   */
+  pendingSelfDining?: boolean;
 }
 
 /** 「＋」当前操作的菜：ADD = 还没进待选，EDIT = 已在待选改口味 */
@@ -81,8 +94,19 @@ export function MealOrderSheet({
   onSubmitted,
   onGoToDishes,
   initialView = 'MENU',
+  onBeforeSubmit,
+  pendingSelfDining = false,
 }: MealOrderSheetProps) {
-  const dishes = useAppStore(selectChefMenu);
+  const chefMenu = useAppStore(selectChefMenu);
+  /**
+   * v2.2 需求 2：菜单按餐次切。
+   * 早餐只给早餐菜，午餐与晚餐共用同一份正餐菜单——同一份 `dishes` 全局只算一次，
+   * 分类筛选、搜索、盲盒、空态全部跟着这份“本餐菜单”走，不会出现“列表说 0 道、盲盒却摇出晚餐菜”。
+   */
+  const dishes = useMemo(
+    () => chefMenu.filter((dish) => dishMatchesMealType(dish.mealTypes, mealType)),
+    [chefMenu, mealType],
+  );
   const cart = useAppStore((state) => state.cart);
   const cartWishes = useAppStore((state) => state.cartWishes);
   const cartMealDate = useAppStore((state) => state.cartMealDate);
@@ -221,17 +245,28 @@ export function MealOrderSheet({
     const submittedDate = submittedState.cartMealDate;
     const submittedMeal = submittedState.cartMealType;
     setWishSending(true);
-    const result = await submitOrder({ silent: true, omitNote: isAppend });
-    setWishSending(false);
-    if (!result.ok) {
-      showToast(result.message, 'warn');
-      return;
+    try {
+      // v2.2 需求 1：「直接发给大厨」也是一次真实提交，同样要先把暂行的「回家吃」落库
+      if (onBeforeSubmit) {
+        const ready = await onBeforeSubmit();
+        if (!ready) {
+          return;
+        }
+      }
+      const result = await submitOrder({ silent: true, omitNote: isAppend });
+      if (!result.ok) {
+        showToast(result.message, 'warn');
+        return;
+      }
+      onSubmitted(result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '', {
+        appendedToExisting: result.appendedToExisting ?? isAppend,
+        mealDate: submittedDate,
+        mealType: submittedMeal,
+      });
+    } finally {
+      // 无论成败都要复位：失败后按钮不能永远卡在 loading 上
+      setWishSending(false);
     }
-    onSubmitted(result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '', {
-      appendedToExisting: result.appendedToExisting ?? isAppend,
-      mealDate: submittedDate,
-      mealType: submittedMeal,
-    });
   };
 
   // ---------------------------------------------------------------- MENU
@@ -382,7 +417,7 @@ export function MealOrderSheet({
         </View>
       ) : null}
 
-      {dishes.length === 0 ? (
+      {chefMenu.length === 0 ? (
         <EmptyState
           illustration="empty-menu"
           title="大厨还没添加拿手菜"
@@ -392,6 +427,16 @@ export function MealOrderSheet({
             onClose();
             onGoToDishes();
           }}
+          illustrationWidth={140}
+        />
+      ) : dishes.length === 0 ? (
+        // v2.2：本餐菜单为空 ≠ 菜库为空。早餐菜单还没录时也要说清楚「是这一餐没菜」
+        <EmptyState
+          illustration="empty-menu"
+          title={`大厨还没录${MEAL_TYPE_LABELS[mealType]}菜`}
+          description={`这一餐的菜单还是空的，换一餐看看，或者直接许个愿。`}
+          actionLabel="✨ 许愿"
+          onAction={() => setView('WISH')}
           illustrationWidth={140}
         />
       ) : filtered.length === 0 ? (
@@ -576,6 +621,8 @@ export function MealOrderSheet({
       case 'BLINDBOX':
         return (
           <BlindboxContent
+            // v2.2：早餐只从早餐菜里摇，午/晚餐从正餐菜里摇（菜池与阈值同源）
+            mealType={mealType}
             onApply={(plan) => {
               ensureSlot();
               applyBlindbox(plan);
@@ -594,6 +641,8 @@ export function MealOrderSheet({
             slotEnded={slotEnded}
             existingOrder={existingOrder}
             onSubmitted={onSubmitted}
+            onBeforeSubmit={onBeforeSubmit}
+            pendingSelfDining={pendingSelfDining}
             hideHeader
           />
         );

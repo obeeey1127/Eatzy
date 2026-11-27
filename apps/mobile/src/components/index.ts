@@ -80,6 +80,5 @@ export {
 } from './SegmentedCapsule';
 export {
   DateRangeFilterBar,
-  type DateFilterPreset,
   type DateRangeFilterBarProps,
 } from './DateRangeFilterBar';

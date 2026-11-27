@@ -6,7 +6,8 @@
  *   - 大厨：菜品清单 + 家人三档评价统计（优 / 良 / 中 各几条）；
  *   - 食客：本人点过的菜 + 直接内嵌 `DishFeedbackBar` 三档评价 + 「剩 N 天默认好评」。
  *
- * 默认区间是「近 7 天」，点中间日期条可切单日或任意起止区间。
+ * v2.2 需求 3：默认落在**今天**单日，日期条只保留「‹ 上一天 / 📅 今天 / 下一天 ›」。
+ * 原来一进来就查近 7 天会让「今天这顿做完没有」这个最常用的问题要多扫几行才能找到答案。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'expo-router';
@@ -28,7 +29,6 @@ import {
   OrderStatusTag,
   TabScaffold,
   TagBadge,
-  type DateFilterPreset,
 } from '../../src/components';
 import { useTodayCalendarDate } from '../../src/hooks/useTodayCalendarDate';
 import { resolveDishImageUrl } from '../../src/services/dish-image';
@@ -79,29 +79,19 @@ export default function HistoryScreen() {
   const today = useTodayCalendarDate();
   const prevTodayRef = useRef(today);
 
-  const [preset, setPreset] = useState<DateFilterPreset>('WEEK');
-  const [range, setRange] = useState<OrderDateRange>(() => ({
-    fromDate: addDaysToCalendarDate(today, -6),
-    toDate: today,
-  }));
+  /** 查询的单日：默认今天（v2.2 起不再默认近 7 天） */
+  const [date, setDate] = useState<string>(today);
+  const range = useMemo<OrderDateRange>(() => ({ date }), [date]);
 
-  // T-041 P2-5：常驻「记录」Tab 跨过 0 点后自动滚动默认近 7 天 / 当日窗口，不卡在昨天
+  // T-041 P2-5：常驻「记录」Tab 跨过 0 点后，停在旧「今天」的页面自动滚到新今天，不卡在昨天
   useEffect(() => {
     const prevToday = prevTodayRef.current;
     if (prevToday === today) {
       return;
     }
     prevTodayRef.current = today;
-    setRange((current) => {
-      if (preset === 'WEEK' && current.toDate === prevToday) {
-        return { fromDate: addDaysToCalendarDate(today, -6), toDate: today };
-      }
-      if (current.fromDate === prevToday && current.toDate === prevToday) {
-        return { fromDate: today, toDate: today };
-      }
-      return current;
-    });
-  }, [preset, today]);
+    setDate((current) => (current === prevToday ? today : current));
+  }, [today]);
 
   useEffect(() => {
     void loadOrdersByDateRange(range);
@@ -139,29 +129,17 @@ export default function HistoryScreen() {
       title="记录"
       subtitle={completedCount > 0 ? `共 ${completedCount} 顿` : undefined}
     >
-      <DateRangeFilterBar
-        preset={preset}
-        range={range}
-        onChange={(nextPreset, nextRange) => {
-          setPreset(nextPreset);
-          setRange(nextRange);
-        }}
-      />
+      <DateRangeFilterBar date={date} onChange={setDate} />
 
       {historyOrders.length === 0 ? (
+        // v2.2：空态只留一句「哪天没有」，出口是往前翻一天，不再挂「查近 30 天」与长教程
         <EmptyState
           illustration="empty-orders"
-          title="这段时间还没有做完的餐次"
-          description={
-            isChef
-              ? '换个日期区间看看，或者回厨房看看今天要做什么。'
-              : '换个日期区间看看，或者去三餐页点一顿。'
+          title={
+            date === today ? '今天还没有做完的餐次' : `${date} 没有做完的餐次`
           }
-          actionLabel="查近 30 天"
-          onAction={() => {
-            setPreset('CUSTOM');
-            setRange({ fromDate: addDaysToCalendarDate(today, -29), toDate: today });
-          }}
+          actionLabel="‹ 看前一天"
+          onAction={() => setDate(addDaysToCalendarDate(date, -1))}
           illustrationWidth={140}
         />
       ) : (

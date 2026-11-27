@@ -36,6 +36,7 @@ import {
   ShoppingListItemSchema,
   TokenPairSchema,
   UploadImageResponseSchema,
+  normalizeDishMealTypes,
   type AuthSessionResponse,
   type ChefHandoverListResponse,
   type ChefHandoverRequest,
@@ -280,18 +281,31 @@ export async function listDishesRemote(
   // scope 默认 ALL：一次把全家菜品拉到本地缓存，前端用 selectChefMenu / selectMyDishes
   // 精准切分——既省请求，也保证点餐页与我的菜库都能秒开（v1.1 单厨师制）。
   const result = await dishApi.list(familyId, { scope, pageSize: 100 });
-  return result.items;
+  return result.items.map(withDishMealTypes);
+}
+
+/**
+ * v2.2：老接口 / 老数据可能不带 `mealTypes`（或返回空数组）。
+ * 在读入的唯一收口处统一补成默认午/晚餐，保证下游 `dishMatchesMealType` 永远拿到非空数组。
+ */
+function withDishMealTypes(dish: DishSummary): DishSummary {
+  return { ...dish, mealTypes: normalizeDishMealTypes(dish.mealTypes) };
+}
+
+/** 详情与列表同口径：一份菜品只允许一套「适用餐次」，不靠页面各自兜底 */
+function detailWithMealTypes(detail: DishDetail): DishDetail {
+  return { ...detail, mealTypes: normalizeDishMealTypes(detail.mealTypes) };
 }
 
 export async function dishDetailRemote(familyId: string, dishId: string): Promise<DishDetail> {
-  return dishApi.detail(familyId, dishId);
+  return detailWithMealTypes(await dishApi.detail(familyId, dishId));
 }
 
 export async function createDishRemote(
   familyId: string,
   body: unknown,
 ): Promise<DishDetail> {
-  return dishApi.create(familyId, body);
+  return detailWithMealTypes(await dishApi.create(familyId, body));
 }
 
 export async function updateDishRemote(
@@ -299,7 +313,7 @@ export async function updateDishRemote(
   dishId: string,
   body: unknown,
 ): Promise<DishDetail> {
-  return dishApi.update(familyId, dishId, body);
+  return detailWithMealTypes(await dishApi.update(familyId, dishId, body));
 }
 
 export async function deleteDishRemote(familyId: string, dishId: string): Promise<void> {

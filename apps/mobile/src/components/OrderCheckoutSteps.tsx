@@ -65,6 +65,14 @@ export interface OrderCheckoutStepsProps {
   onSubmitted: (orderId: string, meta?: OrderSubmittedMeta) => void;
   /** 隐藏标题行（外层 Sheet 已有标题时可关掉，避免两行标题） */
   hideHeader?: boolean;
+  /**
+   * v2.2 需求 1：提交前的前置落库门。
+   * 未开单时点「我回家吃」只是暂行态（不落库），真正点提交时先 `setMealAttendance('DINING')`，
+   * 成功了再下单；返回 false 则中止提交并保持待选不变。
+   */
+  onBeforeSubmit?: () => Promise<boolean>;
+  /** v2.2 需求 1：暂行回家态 → 人数徐章预览把「我」算进去 */
+  pendingSelfDining?: boolean;
 }
 
 export function OrderCheckoutSteps({
@@ -74,6 +82,8 @@ export function OrderCheckoutSteps({
   existingOrder,
   onSubmitted,
   hideHeader = false,
+  onBeforeSubmit,
+  pendingSelfDining = false,
 }: OrderCheckoutStepsProps) {
   const cart = useAppStore((state) => state.cart);
   const cartWishes = useAppStore((state) => state.cartWishes);
@@ -88,6 +98,11 @@ export function OrderCheckoutSteps({
   const diningCount = useAppStore((state) =>
     selectDiningCount(state, state.cartMealDate, state.cartMealType),
   );
+  /**
+   * v2.2 需求 1：暂行的「回家吃」还没落库，出勤表里当然还没算上我。
+   * 人数徐章要给用户看到「点头的话本餐就多少人」的真实预览，否则提交前后人数会跳一下。
+   */
+  const previewDiningCount = pendingSelfDining ? diningCount + 1 : diningCount;
 
   const setCartRemark = useAppStore((state) => state.setCartRemark);
   const toggleCartRemarkTag = useAppStore((state) => state.toggleCartRemarkTag);
@@ -170,13 +185,13 @@ export function OrderCheckoutSteps({
   const summaryLines = useMemo(() => {
     const lines: string[] = [
       mealSlotLabel(cartMealDate, cartMealType),
-      `👥 ${diningCount} 人回家吃饭`,
+      `👥 ${previewDiningCount} 人回家吃饭`,
     ];
     if (cartExpectedServeTime) {
       lines.push(`⏰ 我希望 ${cartExpectedServeTime} 开饭`);
     }
     return lines;
-  }, [cartExpectedServeTime, cartMealDate, cartMealType, diningCount]);
+  }, [cartExpectedServeTime, cartMealDate, cartMealType, previewDiningCount]);
 
   const blockedHint = slotEnded
     ? `这一餐已经结束（${
@@ -218,19 +233,30 @@ export function OrderCheckoutSteps({
     const submittedDate = cartMealDate;
     const submittedMeal = cartMealType;
     setSubmitting(true);
-    // 加菜态跳过留言步：传 omitNote 避免把历史残留的 cartNote 悄悄挂到订单上（T-039B P2-4）；
-    // silent: true 让页面统一弹一句准确 Toast，避免 store 先弹一条再被覆盖。
-    const result = await submitOrder({ silent: true, omitNote: isAppend });
-    setSubmitting(false);
-    if (!result.ok) {
-      showToast(result.message, 'warn');
-      return;
+    try {
+      // v2.2 需求 1：先把暂行的「回家吃」真正落库，成功之后才允许下单；
+      // 失败（断网 / 已过截单）时直接中止，待选原封不动，按钮由 finally 复位。
+      if (onBeforeSubmit) {
+        const ready = await onBeforeSubmit();
+        if (!ready) {
+          return;
+        }
+      }
+      // 加菜态跳过留言步：传 omitNote 避免把历史残留的 cartNote 悄悄挂到订单上（T-039B P2-4）；
+      // silent: true 让页面统一弹一句准确 Toast，避免 store 先弹一条再被覆盖。
+      const result = await submitOrder({ silent: true, omitNote: isAppend });
+      if (!result.ok) {
+        showToast(result.message, 'warn');
+        return;
+      }
+      onSubmitted(result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '', {
+        appendedToExisting: result.appendedToExisting ?? isAppend,
+        mealDate: submittedDate,
+        mealType: submittedMeal,
+      });
+    } finally {
+      setSubmitting(false);
     }
-    onSubmitted(result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '', {
-      appendedToExisting: result.appendedToExisting ?? isAppend,
-      mealDate: submittedDate,
-      mealType: submittedMeal,
-    });
   };
 
   const submitLabel = slotEnded
@@ -269,7 +295,7 @@ export function OrderCheckoutSteps({
       {isAppend ? null : (
         <View style={styles.dinerBadge}>
           <Text style={styles.dinerBadgeText}>
-            👥 本餐共 {diningCount} 人回家吃饭（含大厨）
+            👥 本餐共 {previewDiningCount} 人回家吃饭（含大厨）
           </Text>
         </View>
       )}

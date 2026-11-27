@@ -36,6 +36,7 @@ import {
   WsOrderWishRepliedPayloadSchema,
   WsShoppingItemBoughtPayloadSchema,
   isServeTimeWithinMealWindow,
+  normalizeDishMealTypes,
 } from '@eatzy/shared';
 import type {
   AppleLoginRequest,
@@ -290,6 +291,8 @@ export interface DishDraftInput {
   name: string;
   coverUrl: string | null;
   category: DishCategory;
+  /** v2.2 适用餐次：早餐菜 ['BREAKFAST']，正餐菜 ['LUNCH','DINNER']，通用菜三项全给 */
+  mealTypes: MealType[];
   status: DishStatus;
   prepTimeMinutes: number | null;
   myNotes: string | null;
@@ -4480,6 +4483,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       coverUrl: input.coverUrl,
       thumbUrl: null,
       category: input.category,
+      mealTypes: normalizeDishMealTypes(input.mealTypes),
       status: input.status,
       prepTimeMinutes: input.prepTimeMinutes,
       myNotes: input.myNotes,
@@ -4533,6 +4537,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       name,
       coverUrl: input.coverUrl,
       category: input.category,
+      mealTypes: normalizeDishMealTypes(input.mealTypes),
       status: input.status,
       prepTimeMinutes: input.prepTimeMinutes,
       myNotes: input.myNotes,
@@ -5920,8 +5925,14 @@ function toDishSummary(detail: DishDetail): DishSummary {
 /** 新建/编辑后把详情写回两份状态（详情缓存 + 列表卡片），避免页面看到两份不一致的菜名 */
 function mergeDishDetail(
   state: AppState,
-  detail: DishDetail,
+  incoming: DishDetail,
 ): Pick<AppState, 'dishDetails' | 'dishesByFamily'> {
+  // v2.2：老数据 / 局部回包可能不带 mealTypes，写回前统一补默认午/晚餐，
+  // 否则这条菜会在两个点菜浮层里同时消失（两个餐次都匹配不上）
+  const detail: DishDetail =
+    Array.isArray(incoming.mealTypes) && incoming.mealTypes.length > 0
+      ? incoming
+      : { ...incoming, mealTypes: normalizeDishMealTypes(incoming.mealTypes) };
   const summary = toDishSummary(detail);
   const list = state.dishesByFamily[detail.familyId] ?? [];
   const exists = list.some((dish) => dish.id === detail.id);
@@ -5987,6 +5998,8 @@ function dishRequestBody(input: DishDraftInput) {
     name: input.name.trim(),
     coverUrl: input.coverUrl,
     category: input.category,
+    // v2.2：适用餐次全链路透传；归一化保证至少一项且顺序稳定（早/午/晚）
+    mealTypes: normalizeDishMealTypes(input.mealTypes),
     status: input.status,
     prepTimeMinutes: input.prepTimeMinutes,
     myNotes: input.myNotes,

@@ -41,6 +41,7 @@ import {
   type DishScope,
   type ErrorCode,
   type InviteCodeResponse,
+  type MealType,
   type ReviewReaction,
   type TokenPair,
 } from '@eatzy/shared';
@@ -437,7 +438,15 @@ export const handoverApi = {
 export const dishApi = {
   list: (
     familyId: string,
-    query?: { scope?: DishScope; category?: string; status?: string; q?: string; pageSize?: number },
+    query?: {
+      scope?: DishScope;
+      category?: string;
+      /** v2.2：按餐次筛菜单（BREAKFAST / LUNCH / DINNER） */
+      mealType?: MealType;
+      status?: string;
+      q?: string;
+      pageSize?: number;
+    },
   ) => api.get(API_ROUTES.dishes.list(familyId), DishListResponseSchema, { query }),
   create: (familyId: string, body: unknown) =>
     api.post(API_ROUTES.dishes.create(familyId), DishDetailSchema, body),

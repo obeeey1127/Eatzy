@@ -25,6 +25,7 @@ import {
   MEAL_TYPES,
   MEAL_TYPE_LABELS,
   QUICK_SERVE_TIMES_BY_MEAL,
+  type AttendanceDisplayStatus,
   type AttendanceStatus,
   type DishSummary,
   type MealOrder,
@@ -137,11 +138,18 @@ export default function OrdersScreen() {
   );
   const hasAutoAlignedRef = useRef(false);
   /**
-   * 需求 5 + T-041 P2-1：跨过 0 点后 `today` 会往后滚一天。
-   * 同步把过期视角钳回新今天，并对账清空绑定在昨天的旧购物车草稿，避免菜单里误弹「换了餐次」。
+   * 需求 5 + T-041 P2-1 + T-046 P2-1：跨过 0 点后 `today` 会往后滚一天。
+   * 同步把过期视角钳回新今天，清理昨天的暂行回家态与弹窗，并对账清空昨日旧待选草稿。
    */
   useEffect(() => {
     setSelectedDate((prev) => (prev < today ? today : prev));
+    setPendingSelfDining((prev) => {
+      if (prev && prev.mealDate < today) {
+        setSheetView(null);
+        return null;
+      }
+      return prev;
+    });
     const store = useAppStore.getState();
     if (store.cartMealDate < today) {
       if (store.cart.length > 0 || store.cartWishes.length > 0) {
@@ -157,6 +165,19 @@ export default function OrdersScreen() {
   const [sheetView, setSheetView] = useState<MealOrderSheetView | null>(null);
   /** 「确认回家吃」后自动弹菜单：每个餐次每次会话只弹一次，避免反复改状态被骚扰 */
   const autoOpenedSlotsRef = useRef<Set<string>>(new Set());
+  /**
+   * v2.2 需求 1：未开单时点「我回家吃」的**暂行槽位**。
+   *
+   * 为何不直接 `setMealAttendance('DINING')`：
+   *  食客常常只是想去菜单看一眼，点完就关。若看完又关掉但在后端已经落了「回家吃」，
+   *  看板人数、菜量预估与大厨通知全部被一次误触改掉。所以先弹菜单，真正点提交时才落库；
+   *  关掉不提交就回到「回家 / 不回」选择态，零副作用，也不会被 `autoOpenedSlotsRef` 记上
+   *  （否则下次再点「我回家吃」就弹不出菜单了）。
+   */
+  const [pendingSelfDining, setPendingSelfDining] = useState<{
+    mealDate: string;
+    mealType: MealType;
+  } | null>(null);
 
   /**
    * v1.8 review P1-3：持久化草稿不能静默「改嫁」到其他餐次。
@@ -228,6 +249,8 @@ export default function OrdersScreen() {
     setSelectedMeal(nextMeal);
     // 换餐次必须先把 Sheet 收掉：否则它还在给上一餐挑菜，提交却落到新餐次
     setSheetView(null);
+    // 暂行回家态绑定在旧餐次上，换餐次就该作废（否则下次关 Sheet 会误清新餐次的待选）
+    setPendingSelfDining(null);
     const store = useAppStore.getState();
     if (store.cartMealDate === nextDate && store.cartMealType === nextMeal) {
       return;
@@ -358,6 +381,7 @@ export default function OrdersScreen() {
         clearCart();
       }
       setSheetView(null);
+      setPendingSelfDining(null);
       // 文案直接用服务端 impact 拼出来的那一句：撤回几道 / 自动取消 / 锁单保留
       showToast(result.message, result.impact?.dishesKept ? 'info' : 'success');
       return;
@@ -393,11 +417,80 @@ export default function OrdersScreen() {
     }
   };
 
+  // ---------------------------------------------------------------- 需求 1：暂行回家态
+
+  /**
+   * 本餐我本人的出勤态（直接读 store，不依赖当前渲染的快照）。
+   * 暂行态的判定靠它区分「首次表态 UNCONFIRMED」与「本来不回家、现在改主意」。
+   */
+  const slotMyStatus = (mealType: MealType): AttendanceDisplayStatus =>
+    selectMyAttendanceStatus(useAppStore.getState(), selectedDate, mealType);
+
+  /**
+   * 提交前把暂行的「回家吃」落库。放在提交前而不是弹菜单时，
+   * 是为了让「看一眼就关」这件事永远不产生副作用。
+   * 返回 false 时调用方必须中止提交（例如已过截单 / 断网）。
+   */
+  const commitPendingSelfDining = async (): Promise<boolean> => {
+    const pending = pendingSelfDining;
+    if (!pending) {
+      return true;
+    }
+    // T-046 P2-1：槽位一致性守卫，防止跨午夜/切换边界把过期暂行槽位提交到后端
+    if (pending.mealDate !== selectedDate || pending.mealType !== selectedMeal) {
+      setPendingSelfDining(null);
+      return false;
+    }
+    const result = await useAppStore
+      .getState()
+      .setMealAttendance(pending.mealDate, pending.mealType, 'DINING');
+    if (!result.ok) {
+      showToast(result.message, 'warn');
+      return false;
+    }
+    setPendingSelfDining(null);
+    // 真的表态了才记「这一餐已经自动开过菜单」，避免之后每次切回都被弹一次
+    autoOpenedSlotsRef.current.add(`${pending.mealDate}#${pending.mealType}`);
+    return true;
+  };
+
+  /**
+   * 关掉点菜单浮层（右上角 X 或点遮罩）。
+   * 暂行回家态下关闭 = 用户反悔：清掉暂行槽位与本槽位未提交的待选，
+   * 直接回到「🏠 本餐回家吃饭吗？[我回家吃] [这顿不回]」选择态。
+   */
+  const handleSheetClose = () => {
+    setSheetView(null);
+    const pending = pendingSelfDining;
+    if (!pending) {
+      return;
+    }
+    setPendingSelfDining(null);
+    const store = useAppStore.getState();
+    const onPendingSlot =
+      store.cartMealDate === pending.mealDate && store.cartMealType === pending.mealType;
+    // 未提交就关：吸底购物车条不能在 UNCONFIRMED 态下赖着，否则点进去必定撞 E4011
+    if (onPendingSlot && (store.cart.length > 0 || store.cartWishes.length > 0)) {
+      clearCart();
+      // T-046 P2-2：显式告知已清空，避免用户误以为选好的菜无声丢失
+      showToast('已取消，这餐的待选已清空', 'info');
+    }
+  };
+
   const handleSetAttendance = async (mealType: MealType, status: AttendanceStatus) => {
     const { order, myItems } = attendanceContext(mealType);
     const needsWithdrawConfirm =
       myItems.length > 0 || (order !== null && order.status !== 'OPEN');
     if (status !== 'NOT_DINING' || !needsWithdrawConfirm) {
+      // v2.2 需求 1：本餐**还没开单** + 我原来未确认 → 点「我回家吃」先弹菜单（暂行态）
+      if (status === 'DINING' && order === null && slotMyStatus(mealType) === 'UNCONFIRMED') {
+        if (mealType !== selectedMeal) {
+          changeSlot(selectedDate, mealType);
+        }
+        setPendingSelfDining({ mealDate: selectedDate, mealType });
+        openSheet('MENU');
+        return;
+      }
       return applyAttendance(mealType, status);
     }
     // 二次确认：把「会撤哪些菜 / 会保留哪些菜」摆在最前面。
@@ -582,15 +675,22 @@ export default function OrdersScreen() {
       <MealOrderSheet
         visible={sheetView !== null}
         initialView={sheetView ?? 'MENU'}
-        onClose={() => setSheetView(null)}
+        onClose={handleSheetClose}
         mealDate={selectedDate}
         mealType={selectedMeal}
         existingOrder={selectedOrder}
         slotEnded={selectedSlotState.ended}
+        onBeforeSubmit={commitPendingSelfDining}
+        pendingSelfDining={
+          pendingSelfDining !== null &&
+          pendingSelfDining.mealDate === selectedDate &&
+          pendingSelfDining.mealType === selectedMeal
+        }
         onSubmitted={(_orderId, meta) => {
           // 需求 5：关 Sheet 留在三餐页，直接看到刚更新 / 刚创建的当前餐次卡片；
           // 优先取真实提交时的餐次槽位与服务端/store 返回的 appendedToExisting（T-039B P3-2/P3-3）
           setSheetView(null);
+          setPendingSelfDining(null);
           const label = mealSlotLabel(
             meta?.mealDate ?? selectedDate,
             meta?.mealType ?? selectedMeal,

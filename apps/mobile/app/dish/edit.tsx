@@ -25,10 +25,12 @@ import {
   EXTERNAL_LINK_PLATFORMS,
   EXTERNAL_LINK_PLATFORM_LABELS,
   INGREDIENT_CATEGORY_LABELS,
+  normalizeDishMealTypes,
   type DishCategory,
   type DishStatus,
   type ExternalLinkPlatform,
   type IngredientCategory,
+  type MealType,
 } from '@eatzy/shared';
 
 import { Button, Card, EmptyState, StackScaffold, TagBadge } from '../../src/components';
@@ -41,6 +43,33 @@ import { colors, fonts, hairline, radius, space, typography } from '../../src/th
 const UNIT_PRESETS = ['g', '斤', '个', '勺', 'ml', '适量', '少许'];
 const FUZZY_UNITS = ['适量', '少许'];
 const MAX_EDGE = 1600;
+
+/**
+ * v2.2 适用餐次：只给 3 选 1 胶囊。
+ * 家庭场景不需要「星期几吃早餐」这种粒度，“早餐 / 午晚餐 / 通用”已能表达全部真实意图，
+ * 少一个选项就少一次犹豫。
+ */
+const MEAL_TYPE_OPTIONS: { key: string; label: string; mealTypes: MealType[] }[] = [
+  { key: 'LUNCH_DINNER', label: '午/晚餐', mealTypes: ['LUNCH', 'DINNER'] },
+  { key: 'BREAKFAST', label: '早餐', mealTypes: ['BREAKFAST'] },
+  { key: 'ALL', label: '早午晚通用', mealTypes: ['BREAKFAST', 'LUNCH', 'DINNER'] },
+];
+
+/**
+ * 历史菜的餐次 → 当前选中哪颗胶囊（T-046 P2-5 精确匹配）：
+ *  - 仅 ['BREAKFAST'] → 早餐；
+ *  - 仅含午/晚餐（不含早餐）→ 午/晚餐；
+ *  - 同时含早餐与任一正餐（包括早+午 / 早+晚 / 三餐）→ 早午晚通用（不再把混合菜高亮成纯早餐）。
+ */
+function mealTypesToOption(mealTypes: readonly MealType[] | null | undefined): string {
+  const normalized = normalizeDishMealTypes(mealTypes);
+  const hasBreakfast = normalized.includes('BREAKFAST');
+  const hasMainMeal = normalized.includes('LUNCH') || normalized.includes('DINNER');
+  if (hasBreakfast && hasMainMeal) {
+    return 'ALL';
+  }
+  return hasBreakfast ? 'BREAKFAST' : 'LUNCH_DINNER';
+}
 
 interface IngredientRow {
   key: string;
@@ -85,11 +114,17 @@ function isValidUrl(url: string): boolean {
 
 export default function DishEditScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ id?: string; prefillName?: string }>();
+  const params = useLocalSearchParams<{
+    id?: string;
+    prefillName?: string;
+    prefillMealType?: string;
+  }>();
   const dishId = params.id ?? '';
   const isEditing = dishId.length > 0;
   // v1.2：大厨从「家人心愿菜」点「＋ 收入菜库」进来时，菜名已经带在路由上
   const prefillName = typeof params.prefillName === 'string' ? params.prefillName.trim() : '';
+  // v2.2：从厨房「早餐」餐次点「新建一道」时，适用餐次直接顶选早餐，少点一次
+  const prefillMealType = params.prefillMealType === 'BREAKFAST' ? 'BREAKFAST' : null;
 
   const detail = useAppStore((state) => selectDishDetail(state, dishId));
   const dishDetails = useAppStore((state) => state.dishDetails);
@@ -105,6 +140,13 @@ export default function DishEditScreen() {
   // 新建菜品且带 prefillName 时直接预填，省掉大厨再手打一遍心愿菜的名字
   const [name, setName] = useState(isEditing ? '' : prefillName);
   const [category, setCategory] = useState<DishCategory>('MEAT');
+  /**
+   * v2.2：存的是**完整数组**而不是胶囊 key。
+   * 这样历史存量菜如果是 ['LUNCH'] 这种不在胶囊上的组合，不改胶囊直接保存也不会被静默改成午/晚餐。
+   */
+  const [mealTypes, setMealTypes] = useState<MealType[]>(
+    prefillMealType === 'BREAKFAST' ? ['BREAKFAST'] : ['LUNCH', 'DINNER'],
+  );
   const [prepTime, setPrepTime] = useState('');
   const [notes, setNotes] = useState('');
   const [coverUri, setCoverUri] = useState<string | null>(null);
@@ -131,6 +173,7 @@ export default function DishEditScreen() {
     hydratedRef.current = true;
     setName(detail.name);
     setCategory(detail.category);
+    setMealTypes(normalizeDishMealTypes(detail.mealTypes));
     setPrepTime(detail.prepTimeMinutes ? String(detail.prepTimeMinutes) : '');
     setNotes(detail.myNotes ?? '');
     setCoverUri(detail.coverUrl);
@@ -253,6 +296,8 @@ export default function DishEditScreen() {
       name: name.trim(),
       coverUrl,
       category,
+      // v2.2 适用餐次：直接透传当前胶囊选中的那一组（历史单餐次组合不改就保留原值）
+      mealTypes,
       // v1.5 需求 #13：菜库只保存正式菜品，不再在菜库维护「心愿单」状态
       status: 'CAN_COOK' as DishStatus,
       prepTimeMinutes: prepTimeMinutes === null ? null : Math.min(600, Math.round(prepTimeMinutes)),
@@ -447,6 +492,29 @@ export default function DishEditScreen() {
             );
           })}
         </View>
+
+        <Text style={[typography.caption, styles.fieldLabel]}>适用餐次</Text>
+        <View style={styles.chipRow}>
+          {MEAL_TYPE_OPTIONS.map((option) => {
+            const active = mealTypesToOption(mealTypes) === option.key;
+            return (
+              <Pressable
+                key={option.key}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => setMealTypes([...option.mealTypes])}
+                style={[styles.chip, active ? styles.chipActive : null]}
+              >
+                <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
+                  {option.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Text style={[typography.caption, styles.hint]}>
+          早餐菜只出现在早餐菜单里，午/晚餐菜只出现在午/晚餐菜单里。
+        </Text>
 
         <Text style={[typography.caption, styles.fieldLabel]}>预计耗时（分钟）</Text>
         <TextInput

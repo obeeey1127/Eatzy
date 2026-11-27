@@ -14,6 +14,7 @@ import {
   API_ROUTES,
   ERROR_MESSAGES,
   MEAL_TYPES,
+  dishMatchesMealType,
   isServeTimeWithinMealWindow,
   type ApiErrorResponse,
   type AttendanceDisplayStatus,
@@ -625,6 +626,9 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
     if (method === 'GET' && matches(route, API_ROUTES.dishes.list(':fid'))) {
       const category = typeof request.query.category === 'string' ? request.query.category : null;
       const status = typeof request.query.status === 'string' ? request.query.status : null;
+      // v2.2：按餐次筛选菜单（BREAKFAST 只回早餐菜，LUNCH/DINNER 回午晚餐正餐菜）
+      const mealType =
+        MEAL_TYPES.find((item) => item === request.query.mealType) ?? null;
       const keyword = typeof request.query.q === 'string' ? request.query.q.trim() : '';
       const scope = typeof request.query.scope === 'string' ? request.query.scope : 'CHEF_MENU';
       const chefId = activeChefId(w);
@@ -638,6 +642,9 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
           return false;
         }
         if (category && dish.category !== category) {
+          return false;
+        }
+        if (mealType && !dishMatchesMealType(dish.mealTypes, mealType)) {
           return false;
         }
         if (status && dish.status !== status) {
