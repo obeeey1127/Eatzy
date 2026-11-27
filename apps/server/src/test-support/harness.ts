@@ -1,4 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
 import type { ExecutionContext } from '@nestjs/common';
 import { loadAppConfig, type AppConfig } from '../common/config/app-config';
 import type { Clock } from '../common/clock';
@@ -29,6 +31,12 @@ import { OrdersService } from '../orders/orders.service';
 import { MealAttendanceService } from '../orders/meal-attendance.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { MealSlotsService } from '../meal-slots/meal-slots.service';
+import { MealPhotosService } from '../meal-photos/meal-photos.service';
+import {
+  ImageProcessingService,
+  LocalDiskStorageService,
+  type UploadConfig,
+} from '../uploads/storage.service';
 import { RegionService } from '../common/region.service';
 import type { RegionResolver } from '../common/region-resolver';
 
@@ -123,6 +131,13 @@ export interface TestHarness {
   orders: OrdersService;
   attendance: MealAttendanceService;
   mealSlots: MealSlotsService;
+  mealPhotos: MealPhotosService;
+  /** v2.4 Wave B：真实 sharp + 本地磁盘存储（测试可断言物理文件清理）。 */
+  uploads: {
+    storage: LocalDiskStorageService;
+    images: ImageProcessingService;
+    config: UploadConfig;
+  };
   notifications: NotificationsService;
   /** v2.3：真实 RegionService + 可编程假 resolver（单测确定性控制城市）。 */
   regions: RegionService;
@@ -162,6 +177,15 @@ export function createHarness(overrides?: {
     tokens,
   );
   const realtime = new RealtimeService();
+  const uploadsConfig: UploadConfig = {
+    uploadDir: path.join(
+      os.tmpdir(),
+      `eatzy-harness-uploads-${randomUUID()}`,
+    ),
+    publicBaseUrl: '/uploads',
+  };
+  const uploadsStorage = new LocalDiskStorageService(uploadsConfig);
+  const uploadsImages = new ImageProcessingService(uploadsStorage);
   const merge = new IngredientMergeService();
   const push = new PushDispatcherService(new NoopLoggingPushDispatcher());
   const notifications = new NotificationsService(repos, realtime, clock, push);
@@ -174,7 +198,14 @@ export function createHarness(overrides?: {
     notifications,
     regions,
   );
-  const purge = new AccountPurgeService(repos, config, clock, continuity);
+  const purge = new AccountPurgeService(
+    repos,
+    config,
+    clock,
+    continuity,
+    realtime,
+    uploadsStorage,
+  );
   const handovers = new ChefHandoverService(
     repos,
     clock,
@@ -187,6 +218,13 @@ export function createHarness(overrides?: {
   const orders = new OrdersService(repos, clock, merge, realtime, push, notifications);
   const attendance = new MealAttendanceService(repos, clock, realtime, notifications);
   const mealSlots = new MealSlotsService(repos, clock, realtime, notifications, orders);
+  const mealPhotos = new MealPhotosService(
+    repos,
+    clock,
+    uploadsImages,
+    uploadsStorage,
+    realtime,
+  );
 
   return {
     repos,
@@ -207,6 +245,12 @@ export function createHarness(overrides?: {
     orders,
     attendance,
     mealSlots,
+    mealPhotos,
+    uploads: {
+      storage: uploadsStorage,
+      images: uploadsImages,
+      config: uploadsConfig,
+    },
     notifications,
     regions,
     regionResolver,

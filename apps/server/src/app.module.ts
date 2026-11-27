@@ -11,6 +11,7 @@ import { DevicesModule } from './devices/devices.module';
 import { RealtimeModule } from './realtime/realtime.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { MealSlotsModule } from './meal-slots/meal-slots.module';
+import { MealPhotosModule } from './meal-photos/meal-photos.module';
 
 @Module({
   imports: [
@@ -25,6 +26,7 @@ import { MealSlotsModule } from './meal-slots/meal-slots.module';
     RealtimeModule,
     NotificationsModule,
     MealSlotsModule,
+    MealPhotosModule,
   ],
   controllers: [HealthController],
   providers: [],

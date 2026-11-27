@@ -30,6 +30,8 @@ import {
   MealAttendanceRepository,
   MealOrderRecord,
   MealOrderRepository,
+  MealPhotoRecord,
+  MealPhotosRepository,
   MealSlotSettingRecord,
   MealSlotSettingsRepository,
   MemberWithUser,
@@ -74,6 +76,7 @@ interface InMemoryState {
   familyMembers: FamilyMemberRecord[];
   mealAttendances: MealAttendanceRecord[];
   mealSlotSettings: MealSlotSettingRecord[];
+  mealPhotos: MealPhotoRecord[];
   chefHandovers: HandoverRecord[];
   inviteCodes: InviteCodeRecord[];
   deleteAudit: {
@@ -158,6 +161,7 @@ export function createInMemoryRepositories(
     familyMembers: [],
     mealAttendances: [],
     mealSlotSettings: [],
+    mealPhotos: [],
     chefHandovers: [],
     inviteCodes: [],
     deleteAudit: [],
@@ -756,6 +760,112 @@ export function createInMemoryRepositories(
     },
   };
 
+  const mealPhotos: MealPhotosRepository = {
+    async create(input) {
+      // 模拟 `uq_meal_photo_slot_image`：同槽位同图重复上传由服务层先幂等返回；
+      // 若绕过服务层直接 create 撞键，则抛唯一冲突，保持与 PG 一致。
+      const conflict = state.mealPhotos.find(
+        (p) =>
+          p.familyId === input.familyId &&
+          p.mealDate === input.mealDate &&
+          p.mealType === input.mealType &&
+          p.storageKey === input.storageKey,
+      );
+      if (conflict) {
+        throw new UniqueConstraintError('uq_meal_photo_slot_image');
+      }
+      const row: MealPhotoRecord = {
+        id: randomUUID(),
+        familyId: input.familyId,
+        mealDate: input.mealDate,
+        mealType: input.mealType,
+        dishId: input.dishId,
+        uploaderId: input.uploaderId,
+        storageKey: input.storageKey,
+        caption: input.caption,
+        createdAt: now(),
+      };
+      state.mealPhotos.push(row);
+      return clone(row);
+    },
+    async findById(familyId, photoId) {
+      const row = state.mealPhotos.find(
+        (p) => p.familyId === familyId && p.id === photoId,
+      );
+      return row ? clone(row) : null;
+    },
+    async findBySlotAndStorageKey(familyId, mealDate, mealType, storageKey) {
+      const row = state.mealPhotos.find(
+        (p) =>
+          p.familyId === familyId &&
+          p.mealDate === mealDate &&
+          p.mealType === mealType &&
+          p.storageKey === storageKey,
+      );
+      return row ? clone(row) : null;
+    },
+    async countBySlot(familyId, mealDate, mealType) {
+      return state.mealPhotos.filter(
+        (p) =>
+          p.familyId === familyId &&
+          p.mealDate === mealDate &&
+          p.mealType === mealType,
+      ).length;
+    },
+    async listBySlot(familyId, mealDate, mealType) {
+      return state.mealPhotos
+        .filter(
+          (p) =>
+            p.familyId === familyId &&
+            p.mealDate === mealDate &&
+            (mealType === undefined || p.mealType === mealType),
+        )
+        .sort(
+          (a, b) =>
+            b.createdAt.getTime() - a.createdAt.getTime() ||
+            b.id.localeCompare(a.id),
+        )
+        .map(clone);
+    },
+    async listByRange(familyId, fromDate, toDate, mealType) {
+      return state.mealPhotos
+        .filter(
+          (p) =>
+            p.familyId === familyId &&
+            p.mealDate >= fromDate &&
+            p.mealDate <= toDate &&
+            (mealType === undefined || p.mealType === mealType),
+        )
+        .sort(
+          (a, b) =>
+            b.mealDate.localeCompare(a.mealDate) ||
+            b.createdAt.getTime() - a.createdAt.getTime() ||
+            b.id.localeCompare(a.id),
+        )
+        .map(clone);
+    },
+    async deleteById(familyId, photoId) {
+      const index = state.mealPhotos.findIndex(
+        (p) => p.familyId === familyId && p.id === photoId,
+      );
+      if (index < 0) return null;
+      const [removed] = state.mealPhotos.splice(index, 1);
+      return removed ? clone(removed) : null;
+    },
+    async countByStorageKey(storageKey) {
+      return state.mealPhotos.filter((p) => p.storageKey === storageKey).length;
+    },
+    async deleteAllByUploader(uploaderId) {
+      const removed = state.mealPhotos.filter(
+        (p) => p.uploaderId === uploaderId,
+      );
+      state.mealPhotos = state.mealPhotos.filter(
+        (p) => p.uploaderId !== uploaderId,
+      );
+      return removed.map(clone);
+    },
+  };
+
   const chefHandovers: ChefHandoverRepository = {
     async findByIdForUpdate(familyId, id) {
       const row = state.chefHandovers.find(
@@ -1049,6 +1159,16 @@ export function createInMemoryRepositories(
         input.featuredDate === null ? null : input.featuredNote;
       row.updatedAt = now();
       return clone(row);
+    },
+    async clearCoverByUrl(familyId, coverUrl) {
+      let affected = 0;
+      for (const dish of state.dishes) {
+        if (dish.familyId !== familyId || dish.coverUrl !== coverUrl) continue;
+        dish.coverUrl = null;
+        dish.updatedAt = now();
+        affected += 1;
+      }
+      return affected;
     },
     async listAuthorNames(familyId) {
       const map = new Map<string, string>();
@@ -1793,6 +1913,7 @@ export function createInMemoryRepositories(
     familyMembers,
     mealAttendances,
     mealSlotSettings,
+    mealPhotos,
     chefHandovers,
     inviteCodes,
     deleteAudit,

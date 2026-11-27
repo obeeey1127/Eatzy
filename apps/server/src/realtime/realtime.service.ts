@@ -155,6 +155,13 @@ export class RealtimeService implements RealtimeBroadcaster {
   ): void {
     this.emitToFamily(familyId, WS_EVENTS.MEAL_SLOT_SETTINGS_UPDATED, payload);
   }
+  /** v2.4 Wave B：餐桌实拍新增 / 删除。 */
+  mealPhotoAdded(familyId: string, payload: Record<string, unknown>): void {
+    this.emitToFamily(familyId, WS_EVENTS.MEAL_PHOTO_ADDED, payload);
+  }
+  mealPhotoDeleted(familyId: string, payload: Record<string, unknown>): void {
+    this.emitToFamily(familyId, WS_EVENTS.MEAL_PHOTO_DELETED, payload);
+  }
   /** v2.0：站内通知创建（发到用户房间，不泄露给其他家庭成员）。 */
   notificationCreated(
     userId: string,

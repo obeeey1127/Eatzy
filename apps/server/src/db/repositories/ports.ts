@@ -163,6 +163,26 @@ export interface MealSlotSettingRecord {
   updatedAt: Date;
 }
 
+/**
+ * v2.4 Wave B 餐桌实拍照片。
+ *
+ * 按 `(familyId, mealDate, mealType)` 归档，`dishId` 仅做可选关联。
+ * `storageKey` 形如 `familyId/202611/<sha256前16位>`，三档文件名由服务端派生
+ * （`_cover.webp` / `_thumb.webp` / `_original.webp`）。文件内容寻址，可被多个
+ * 餐次照片行共享，因此删除文件前必须检查引用计数。
+ */
+export interface MealPhotoRecord {
+  id: string;
+  familyId: string;
+  mealDate: string;
+  mealType: MealType;
+  dishId: string | null;
+  uploaderId: string;
+  storageKey: string;
+  caption: string | null;
+  createdAt: Date;
+}
+
 /** v2.0 站内通知记录（按接收人落库）。 */
 export interface NotificationRecord {
   id: string;
@@ -708,6 +728,63 @@ export interface MealSlotSettingsRepository {
   }): Promise<MealSlotSettingRecord>;
 }
 
+/**
+ * v2.4 Wave B 餐桌实拍照片仓库（O26–O29）。
+ *
+ * 并发：O26 的「计数 + 插入」由服务层放在 `mealOrders.slotLock` 事务内；
+ * O28/O29 只做行级读写，不需要槽位锁。
+ *
+ * 唯一键：`(family_id, meal_date, meal_type, storage_key)`，用于同槽位同图幂等。
+ */
+export interface MealPhotosRepository {
+  create(input: {
+    familyId: string;
+    mealDate: string;
+    mealType: MealType;
+    dishId: string | null;
+    uploaderId: string;
+    storageKey: string;
+    caption: string | null;
+  }): Promise<MealPhotoRecord>;
+  findById(familyId: string, photoId: string): Promise<MealPhotoRecord | null>;
+  findBySlotAndStorageKey(
+    familyId: string,
+    mealDate: string,
+    mealType: MealType,
+    storageKey: string,
+  ): Promise<MealPhotoRecord | null>;
+  countBySlot(
+    familyId: string,
+    mealDate: string,
+    mealType: MealType,
+  ): Promise<number>;
+  /** `mealType` 缺省时返回该日全部餐次；`createdAt DESC`。 */
+  listBySlot(
+    familyId: string,
+    mealDate: string,
+    mealType?: MealType,
+  ): Promise<MealPhotoRecord[]>;
+  /** 日期区间（含端点）；同样支持可选 `mealType`。 */
+  listByRange(
+    familyId: string,
+    fromDate: string,
+    toDate: string,
+    mealType?: MealType,
+  ): Promise<MealPhotoRecord[]>;
+  /** 删除并返回被删行（未命中返回 null）。 */
+  deleteById(
+    familyId: string,
+    photoId: string,
+  ): Promise<MealPhotoRecord | null>;
+  /**
+   * 全局引用计数（`storageKey` 已含 familyId，跨家庭天然不冲突）。
+   * 仅当归零时才可 best-effort 删除三档物理文件。
+   */
+  countByStorageKey(storageKey: string): Promise<number>;
+  /** 注销清理：删除该用户上传的全部照片并返回被删行。 */
+  deleteAllByUploader(userId: string): Promise<MealPhotoRecord[]>;
+}
+
 export interface ChefHandoverRepository {
   /** 事务内读申请并加行锁（`FOR UPDATE`）。 */
   findByIdForUpdate(
@@ -830,6 +907,11 @@ export interface DishRepository {
     dishId: string,
     input: { featuredDate: string | null; featuredNote: string | null },
   ): Promise<DishRecord | null>;
+  /**
+   * v2.4 Wave B：清空家庭内所有以该 URL 作为封面的菜品（照片删除防裂图）。
+   * 仅匹配 `cover_url = coverUrl` 的菜品，返回受影响行数。
+   */
+  clearCoverByUrl(familyId: string, coverUrl: string): Promise<number>;
   /** 家庭内菜品创建者的昵称映射（key = userId），批量填充 ownerNickname 防 N+1。 */
   listAuthorNames(familyId: string): Promise<Map<string, string>>;
 }
@@ -1121,6 +1203,7 @@ export interface Repositories {
   familyMembers: FamilyMemberRepository;
   mealAttendances: MealAttendanceRepository;
   mealSlotSettings: MealSlotSettingsRepository;
+  mealPhotos: MealPhotosRepository;
   chefHandovers: ChefHandoverRepository;
   inviteCodes: InviteCodeRepository;
   deleteAudit: DeleteAuditRepository;

@@ -564,6 +564,70 @@ export const dishIngredients = pgTable(
   ],
 );
 
+// ============ 餐桌日记域（v2.4 Wave B） ============
+/**
+ * 出锅实拍 / 家庭餐桌日记。
+ *
+ * 按 `(family_id, meal_date, meal_type)` 归档：外出聚餐没有订单，照片也必须能记录；
+ * `dish_id` 仅做可选关联（`ON DELETE SET NULL`），绝不制造空 `order_id`。
+ * `storage_key` 形如 `familyId/202611/<sha256前16位>`，三档文件名由服务端派生。
+ */
+export const mealPhotos = pgTable(
+  'meal_photos',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    familyId: uuid('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    mealDate: varchar('meal_date', { length: 10 }).notNull(),
+    mealType: varchar('meal_type', { length: 16 }).notNull(),
+    dishId: uuid('dish_id').references(() => dishes.id, {
+      onDelete: 'set null',
+    }),
+    uploaderId: uuid('uploader_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    storageKey: text('storage_key').notNull(),
+    caption: text('caption'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check(
+      'chk_meal_photo_type',
+      sql`${t.mealType} IN ('BREAKFAST', 'LUNCH', 'DINNER')`,
+    ),
+    check(
+      'chk_meal_photo_date_fmt',
+      sql`${t.mealDate} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'`,
+    ),
+    check(
+      'chk_meal_photo_caption_len',
+      sql`${t.caption} IS NULL OR char_length(${t.caption}) BETWEEN 1 AND 120`,
+    ),
+    check(
+      'chk_meal_photo_storage_key_len',
+      sql`char_length(${t.storageKey}) BETWEEN 1 AND 300`,
+    ),
+    uniqueIndex('uq_meal_photo_slot_image').on(
+      t.familyId,
+      t.mealDate,
+      t.mealType,
+      t.storageKey,
+    ),
+    index('idx_meal_photos_slot').on(
+      t.familyId,
+      t.mealDate,
+      t.mealType,
+      t.createdAt.desc(),
+    ),
+    index('idx_meal_photos_range').on(t.familyId, t.mealDate),
+    index('idx_meal_photos_uploader').on(t.uploaderId),
+    index('idx_meal_photos_dish')
+      .on(t.dishId)
+      .where(sql`dish_id IS NOT NULL`),
+  ],
+);
+
 // ============ 点单域 ============
 export const mealOrders = pgTable(
   'meal_orders',
@@ -781,6 +845,7 @@ export type MealSlotSettingRow = typeof mealSlotSettings.$inferSelect;
 export type NotificationRow = typeof notifications.$inferSelect;
 export type InviteCodeRow = typeof inviteCodes.$inferSelect;
 export type DishRow = typeof dishes.$inferSelect;
+export type MealPhotoRow = typeof mealPhotos.$inferSelect;
 export type MealOrderRow = typeof mealOrders.$inferSelect;
 export type ChefHandoverRequestRow = typeof chefHandoverRequests.$inferSelect;
 export type DeleteAuditLogRow = typeof deleteAuditLogs.$inferSelect;

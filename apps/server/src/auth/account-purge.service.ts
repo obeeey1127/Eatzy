@@ -18,6 +18,11 @@ import {
   STORAGE_SERVICE,
   type StorageService,
 } from '../uploads/storage.service';
+import {
+  deleteMealPhotoFiles,
+  mealPhotoUrls,
+} from '../meal-photos/meal-photo-storage';
+import type { MealPhotoRecord } from '../db/repositories/ports';
 
 export interface PurgeCandidate {
   userId: string;
@@ -188,20 +193,62 @@ export class AccountPurgeService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    // 3) 清理凭证与关联记录
+    // 3) v2.4 Wave B：删除该用户上传的餐桌照片；清空其照片作为封面的菜品封面；
+    //    仅在 `storage_key` 已无其他照片行引用时才删三档物理文件（内容寻址共享）。
+    let deletedPhotos: MealPhotoRecord[] = [];
+    try {
+      deletedPhotos = await this.repos.transaction(async (tx) => {
+        const rows = await tx.mealPhotos.deleteAllByUploader(userId);
+        if (this.storage) {
+          for (const row of rows) {
+            const { coverUrl } = mealPhotoUrls(this.storage, row.storageKey);
+            await tx.dishes.clearCoverByUrl(row.familyId, coverUrl);
+          }
+        }
+        return rows;
+      });
+    } catch (err) {
+      this.logger.warn(
+        `注销时清理餐桌照片失败（不影响匿名化）: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+    if (this.storage) {
+      for (const storageKey of new Set(
+        deletedPhotos.map((photo) => photo.storageKey),
+      )) {
+        try {
+          const refs = await this.repos.mealPhotos.countByStorageKey(
+            storageKey,
+          );
+          if (refs === 0) {
+            await deleteMealPhotoFiles(this.storage, storageKey);
+          }
+        } catch (err) {
+          this.logger.warn(
+            `清理注销用户餐桌照片文件失败 (${storageKey}): ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      }
+    }
+
+    // 4) 清理凭证与关联记录
     await this.repos.credentials.deleteByUserId(userId);
     await this.repos.externalIdentities.deleteAllForUser(userId);
     await this.repos.refreshTokens.deleteAllForUser(userId);
     await this.repos.devicePushTokens.deleteAllForUser(userId);
 
-    // 4) 匿名化 users 行
+    // 5) 匿名化 users 行
     await this.repos.users.anonymize(userId, {
       email: `deleted+${userId}@invalid`,
       nickname: ANONYMIZED_NICKNAME,
     });
     result.anonymized = true;
 
-    // 5) 审计
+    // 6) 审计
     await this.repos.deleteAudit.append({
       userId,
       action: 'ACCOUNT_PURGED',

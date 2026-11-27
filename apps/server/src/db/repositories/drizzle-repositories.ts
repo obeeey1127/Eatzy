@@ -36,6 +36,7 @@ import {
   inviteCodes,
   mealAttendances,
   mealOrders,
+  mealPhotos,
   mealSlotSettings,
   notifications,
   orderItems,
@@ -68,6 +69,8 @@ import type {
   MealAttendanceRepository,
   MealOrderRecord,
   MealOrderRepository,
+  MealPhotoRecord,
+  MealPhotosRepository,
   MealSlotSettingRecord,
   MealSlotSettingsRepository,
   MemberWithUser,
@@ -215,6 +218,23 @@ function toMealSlotSettingRecord(
     dineOutSetAt: row.dineOutSetAt ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+  };
+}
+
+/** v2.4 Wave B 餐桌照片行（meal_type 由 DB CHECK 约束，这里只做类型收敛）。 */
+function toMealPhotoRecord(
+  row: typeof mealPhotos.$inferSelect,
+): MealPhotoRecord {
+  return {
+    id: row.id,
+    familyId: row.familyId,
+    mealDate: row.mealDate,
+    mealType: row.mealType as MealPhotoRecord['mealType'],
+    dishId: row.dishId ?? null,
+    uploaderId: row.uploaderId,
+    storageKey: row.storageKey,
+    caption: row.caption ?? null,
+    createdAt: row.createdAt,
   };
 }
 
@@ -1457,6 +1477,16 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         .returning();
       return row ? toDishRecord(row) : null;
     },
+    async clearCoverByUrl(familyId, coverUrl) {
+      const rows = await db
+        .update(dishes)
+        .set({ coverUrl: null, updatedAt: now() })
+        .where(
+          and(eq(dishes.familyId, familyId), eq(dishes.coverUrl, coverUrl)),
+        )
+        .returning({ id: dishes.id });
+      return rows.length;
+    },
     async listAuthorNames(familyId) {
       const rows = await db
         .select({
@@ -1846,6 +1876,129 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         .returning();
       if (!row) throw new Error('meal_slot_settings.upsert 未返回行');
       return toMealSlotSettingRecord(row);
+    },
+  };
+
+  const mealPhotosRepo: MealPhotosRepository = {
+    async create(input) {
+      const [row] = await db
+        .insert(mealPhotos)
+        .values({
+          familyId: input.familyId,
+          mealDate: input.mealDate,
+          mealType: input.mealType,
+          dishId: input.dishId,
+          uploaderId: input.uploaderId,
+          storageKey: input.storageKey,
+          caption: input.caption,
+        })
+        .returning();
+      if (!row) throw new Error('meal_photos.create 未返回行');
+      return toMealPhotoRecord(row);
+    },
+    async findById(familyId, photoId) {
+      const [row] = await db
+        .select()
+        .from(mealPhotos)
+        .where(
+          and(
+            eq(mealPhotos.familyId, familyId),
+            eq(mealPhotos.id, photoId),
+          ),
+        )
+        .limit(1);
+      return row ? toMealPhotoRecord(row) : null;
+    },
+    async findBySlotAndStorageKey(familyId, mealDate, mealType, storageKey) {
+      const [row] = await db
+        .select()
+        .from(mealPhotos)
+        .where(
+          and(
+            eq(mealPhotos.familyId, familyId),
+            eq(mealPhotos.mealDate, mealDate),
+            eq(mealPhotos.mealType, mealType),
+            eq(mealPhotos.storageKey, storageKey),
+          ),
+        )
+        .limit(1);
+      return row ? toMealPhotoRecord(row) : null;
+    },
+    async countBySlot(familyId, mealDate, mealType) {
+      const [row] = await db
+        .select({ value: count() })
+        .from(mealPhotos)
+        .where(
+          and(
+            eq(mealPhotos.familyId, familyId),
+            eq(mealPhotos.mealDate, mealDate),
+            eq(mealPhotos.mealType, mealType),
+          ),
+        );
+      return Number(row?.value ?? 0);
+    },
+    async listBySlot(familyId, mealDate, mealType) {
+      const rows = await db
+        .select()
+        .from(mealPhotos)
+        .where(
+          and(
+            eq(mealPhotos.familyId, familyId),
+            eq(mealPhotos.mealDate, mealDate),
+            ...(mealType !== undefined
+              ? [eq(mealPhotos.mealType, mealType)]
+              : []),
+          ),
+        )
+        .orderBy(desc(mealPhotos.createdAt), desc(mealPhotos.id));
+      return rows.map(toMealPhotoRecord);
+    },
+    async listByRange(familyId, fromDate, toDate, mealType) {
+      const rows = await db
+        .select()
+        .from(mealPhotos)
+        .where(
+          and(
+            eq(mealPhotos.familyId, familyId),
+            gte(mealPhotos.mealDate, fromDate),
+            lte(mealPhotos.mealDate, toDate),
+            ...(mealType !== undefined
+              ? [eq(mealPhotos.mealType, mealType)]
+              : []),
+          ),
+        )
+        .orderBy(
+          desc(mealPhotos.mealDate),
+          desc(mealPhotos.createdAt),
+          desc(mealPhotos.id),
+        );
+      return rows.map(toMealPhotoRecord);
+    },
+    async deleteById(familyId, photoId) {
+      const [row] = await db
+        .delete(mealPhotos)
+        .where(
+          and(
+            eq(mealPhotos.familyId, familyId),
+            eq(mealPhotos.id, photoId),
+          ),
+        )
+        .returning();
+      return row ? toMealPhotoRecord(row) : null;
+    },
+    async countByStorageKey(storageKey) {
+      const [row] = await db
+        .select({ value: count() })
+        .from(mealPhotos)
+        .where(eq(mealPhotos.storageKey, storageKey));
+      return Number(row?.value ?? 0);
+    },
+    async deleteAllByUploader(uploaderId) {
+      const rows = await db
+        .delete(mealPhotos)
+        .where(eq(mealPhotos.uploaderId, uploaderId))
+        .returning();
+      return rows.map(toMealPhotoRecord);
     },
   };
 
@@ -2463,6 +2616,7 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
     familyMembers: familyMembersRepo,
     mealAttendances: mealAttendancesRepo,
     mealSlotSettings: mealSlotSettingsRepo,
+    mealPhotos: mealPhotosRepo,
     chefHandovers: chefHandoversRepo,
     inviteCodes: inviteCodesRepo,
     deleteAudit: deleteAuditRepo,
