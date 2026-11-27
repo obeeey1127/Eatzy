@@ -4,21 +4,38 @@ import {
   ATTENDANCE_STATUS_LABELS,
   AUTO_REVIEW_DAYS,
   BLINDBOX_PRESET_LABELS,
+  BulkDineOutRequestSchema,
   CancelOrderRequestSchema,
   ChefHandoverRequestSchema,
   CreateChefHandoverRequestSchema,
   CreateCookingReviewRequestSchema,
   CreateDishRequestSchema,
+  CreateMealPhotoRequestSchema,
   CreateOrAppendOrderRequestSchema,
   DEFAULT_DISH_MEAL_TYPES,
+  DIETARY_AVOID_TAGS,
   DishListQuerySchema,
   DishMealTypesSchema,
   LONG_TERM_AWAY_DAYS,
+  MEAL_SLOT_LIMITS,
+  MealPhotoListQuerySchema,
+  MealSlotSettingsQuerySchema,
+  NOTIFICATION_TYPE_LABELS,
+  SetDishFeaturedRequestSchema,
+  UpdateDietaryProfileRequestSchema,
+  UpdateMealSlotSettingRequestSchema,
+  aggregateDietaryAlerts,
   computeHouseholdDishCap,
   dishMatchesMealType,
+  enqueueShoppingSync,
+  formatErrandCarryText,
   isDifferentRegion,
+  isFeaturedToday,
   isLongTermAwayFromChef,
+  isTerminalShoppingSyncError,
+  mealSlotKey,
   normalizeDishMealTypes,
+  resolveNextOpenMealSlot,
   ERROR_CODES,
   ERROR_HTTP_STATUS,
   ERROR_MESSAGES,
@@ -55,7 +72,7 @@ import {
 describe('@eatzy/shared contracts', () => {
   it('defines matching messages and HTTP statuses for every error code', () => {
     const codes = Object.values(ERROR_CODES);
-    expect(codes.length).toBe(46);
+    expect(codes.length).toBe(56);
     for (const code of codes) {
       expect(ERROR_MESSAGES[code]).toBeTruthy();
       expect(ERROR_HTTP_STATUS[code]).toBeGreaterThanOrEqual(400);
@@ -509,7 +526,12 @@ describe('@eatzy/shared contracts', () => {
       { userId: 'u3', role: 'DINER', status: 'UNCONFIRMED', isLongTermAway: false },
       { userId: 'u4', role: 'DINER', status: 'UNCONFIRMED', isLongTermAway: true },
     ]);
-    expect(baseCap).toEqual({ residentCount: 3, returningAwayCount: 0, dishLimit: 3 });
+    expect(baseCap).toEqual({
+      residentCount: 3,
+      returningAwayCount: 0,
+      guestCount: 0,
+      dishLimit: 3,
+    });
 
     const reunionCap = computeHouseholdDishCap([
       { userId: 'u1', role: 'CHEF', status: 'DINING', isLongTermAway: false },
@@ -517,6 +539,147 @@ describe('@eatzy/shared contracts', () => {
       { userId: 'u3', role: 'DINER', status: 'UNCONFIRMED', isLongTermAway: false },
       { userId: 'u4', role: 'DINER', status: 'DINING', isLongTermAway: true },
     ]);
-    expect(reunionCap).toEqual({ residentCount: 3, returningAwayCount: 1, dishLimit: 4 });
+    expect(reunionCap).toEqual({
+      residentCount: 3,
+      returningAwayCount: 1,
+      guestCount: 0,
+      dishLimit: 4,
+    });
+  });
+
+  it('validates v2.4 dine-out, guests, featured dishes, dietary alerts, errand text, sync queue, and meal photos', () => {
+    // 路由与通知/错误码
+    expect(API_ROUTES.auth.dietary).toBe('/v1/auth/me/dietary');
+    expect(API_ROUTES.dishes.featured('f1', 'd1')).toBe('/v1/families/f1/dishes/d1/featured');
+    expect(API_ROUTES.mealSlots.settings('f1')).toBe('/v1/families/f1/meal-slot-settings');
+    expect(API_ROUTES.mealSlots.bulkDineOut('f1')).toBe(
+      '/v1/families/f1/meal-slot-settings/bulk-dine-out',
+    );
+    expect(API_ROUTES.mealSlots.photos('f1')).toBe('/v1/families/f1/meal-photos');
+    expect(WS_EVENTS.MEAL_SLOT_SETTINGS_UPDATED).toBe('meal.slot.settings.updated');
+    expect(WS_EVENTS.MEAL_PHOTO_ADDED).toBe('meal.photo.added');
+    expect(NOTIFICATION_TYPE_LABELS.ORDER_DINE_OUT_SET).toBe('本餐外出');
+    expect(ERROR_CODES.ORDER_SLOT_DINE_OUT).toBe('E4018');
+    expect(ERROR_CODES.MEAL_PHOTO_DISH_INVALID).toBe('E4027');
+    expect(MEAL_SLOT_LIMITS.mealPhotosPerSlot).toBe(6);
+
+    // 今日有客 +N 上限计算
+    const guestCap = computeHouseholdDishCap(
+      [
+        { userId: 'u1', role: 'CHEF', status: 'DINING', isLongTermAway: false },
+        { userId: 'u2', role: 'DINER', status: 'DINING', isLongTermAway: false },
+      ],
+      { guestCount: 3 },
+    );
+    expect(guestCap).toEqual({
+      residentCount: 2,
+      returningAwayCount: 0,
+      guestCount: 3,
+      dishLimit: 5,
+    });
+
+    // 今日推荐跨 0 点失效与槽位键
+    expect(mealSlotKey('2026-11-27', 'DINNER')).toBe('2026-11-27:DINNER');
+    expect(isFeaturedToday('2026-11-27', '2026-11-27')).toBe(true);
+    expect(isFeaturedToday('2026-11-26', '2026-11-27')).toBe(false);
+    expect(isFeaturedToday(null, '2026-11-27')).toBe(false);
+
+    // 照这顿点：自动跳过已过截单和外出/不可用餐次
+    expect(
+      resolveNextOpenMealSlot({
+        today: '2026-11-27',
+        minutes: 12 * 60, // 12:00（早餐已过，午餐未过）
+        isUnavailable: (d, t) => d === '2026-11-27' && t === 'LUNCH',
+      }),
+    ).toEqual({ mealDate: '2026-11-27', mealType: 'DINNER' });
+    expect(
+      resolveNextOpenMealSlot({
+        today: '2026-11-27',
+        minutes: 22 * 60, // 22:00（今天全部已过截单）
+      }),
+    ).toEqual({ mealDate: '2026-11-28', mealType: 'BREAKFAST' });
+
+    // 家庭忌口自动汇总（仅 DINING 参与，按固定词表顺序去重）
+    expect(DIETARY_AVOID_TAGS).toContain('不吃香菜');
+    const alerts = aggregateDietaryAlerts([
+      { status: 'DINING', dietaryAvoidTags: ['不吃辣', '不吃香菜'], dietaryNote: '少放糖' },
+      { status: 'DINING', dietaryAvoidTags: ['不吃香菜'], dietaryNote: '少放糖' },
+      { status: 'NOT_DINING', dietaryAvoidTags: ['海鲜过敏'], dietaryNote: '不计入' },
+    ]);
+    expect(alerts).toEqual({
+      tags: ['不吃香菜', '不吃辣'],
+      notes: ['少放糖'],
+      hasAlerts: true,
+    });
+    expect(aggregateDietaryAlerts([{ status: 'DINING' }]).hasAlerts).toBe(false);
+
+    // 顺路带菜文案与截断
+    expect(formatErrandCarryText([])).toBe('');
+    expect(
+      formatErrandCarryText([
+        { name: '大葱', displayText: '1 根' },
+        { name: '嫩豆腐', displayText: '1 盒' },
+        { name: '大葱', displayText: '1 根' },
+      ]),
+    ).toBe('回家顺路带一下：大葱 1 根、嫩豆腐 1 盒');
+    expect(
+      formatErrandCarryText(
+        Array.from({ length: 12 }, (_, idx) => ({ name: `菜${idx + 1}` })),
+      ),
+    ).toContain('等 12 样');
+
+    // 离线买菜队列合并去重与终态判定
+    let q = enqueueShoppingSync([], {
+      familyId: 'f1',
+      orderId: 'o1',
+      itemId: 'i1',
+      isBought: true,
+      updatedAt: 100,
+    });
+    q = enqueueShoppingSync(q, {
+      familyId: 'f1',
+      orderId: 'o1',
+      itemId: 'i1',
+      isBought: false,
+      updatedAt: 200,
+    });
+    expect(q).toHaveLength(1);
+    expect(q[0]?.isBought).toBe(false);
+    expect(isTerminalShoppingSyncError(ERROR_CODES.ORDER_SLOT_CLOSED)).toBe(true);
+    expect(isTerminalShoppingSyncError(ERROR_CODES.INTERNAL_ERROR)).toBe(false);
+    expect(isTerminalShoppingSyncError(null, 404)).toBe(true);
+
+    // 请求 Schema 校验
+    expect(() =>
+      UpdateMealSlotSettingRequestSchema.parse({
+        mealDate: '2026-11-27',
+        mealType: 'DINNER',
+      }),
+    ).toThrow(/至少修改一项/);
+    expect(
+      BulkDineOutRequestSchema.parse({
+        mealDate: '2026-11-27',
+        venueName: ' 海底捞 ',
+      }).venueName,
+    ).toBe('海底捞');
+    expect(
+      UpdateDietaryProfileRequestSchema.parse({
+        dietaryAvoidTags: ['不吃香菜'],
+        dietaryNote: ' 少盐 ',
+      }).dietaryNote,
+    ).toBe('少盐');
+    expect(
+      SetDishFeaturedRequestSchema.parse({ featured: true, featuredNote: ' 剩半颗白菜 ' })
+        .featuredNote,
+    ).toBe('剩半颗白菜');
+    expect(() => MealSlotSettingsQuerySchema.parse({})).toThrow(/date 或 fromDate/);
+    expect(() => MealPhotoListQuerySchema.parse({})).toThrow(/mealDate 或 fromDate/);
+    expect(
+      CreateMealPhotoRequestSchema.parse({
+        mealDate: '2026-11-27',
+        mealType: 'DINNER',
+        caption: ' 红烧肉出锅 ',
+      }).caption,
+    ).toBe('红烧肉出锅');
   });
 });

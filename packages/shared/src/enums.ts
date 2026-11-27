@@ -192,6 +192,8 @@ export const NOTIFICATION_TYPES = [
   'ORDER_SERVE_TIME_UPDATED',
   'CHEF_HANDOVER_CHANGED',
   'FAMILY_MEMBER_CHANGED',
+  'ORDER_DINE_OUT_SET',
+  'ORDER_DINE_OUT_REVOKED',
 ] as const;
 export const NotificationTypeSchema = z.enum(NOTIFICATION_TYPES);
 export type NotificationType = z.infer<typeof NotificationTypeSchema>;
@@ -209,7 +211,39 @@ export const NOTIFICATION_TYPE_LABELS: Record<NotificationType, string> = {
   ORDER_SERVE_TIME_UPDATED: '时间调整',
   CHEF_HANDOVER_CHANGED: '厨师交接',
   FAMILY_MEMBER_CHANGED: '家庭动态',
+  ORDER_DINE_OUT_SET: '本餐外出',
+  ORDER_DINE_OUT_REVOKED: '外出已撤销',
 };
+
+/** v2.4 家庭成员常驻忌口标准词表（自定义需求走 dietaryNote） */
+export const DIETARY_AVOID_TAGS = [
+  '不吃香菜',
+  '不吃葱姜蒜',
+  '海鲜过敏',
+  '不吃辣',
+  '少油少盐',
+  '不吃内脏',
+  '素食',
+  '乳糖不耐',
+  '花生过敏',
+  '不吃鸡蛋',
+  '不吃牛肉',
+  '不吃羊肉',
+] as const;
+export const DietaryAvoidTagSchema = z.enum(DIETARY_AVOID_TAGS);
+export type DietaryAvoidTag = z.infer<typeof DietaryAvoidTagSchema>;
+
+/** v2.4 餐次设置 / 忌口 / 推荐 / 餐桌照片统一边界常量 */
+export const MEAL_SLOT_LIMITS = {
+  guestCountMax: 12,
+  venueNameMax: 40,
+  dineOutNoteMax: 80,
+  dietaryTagsMax: 8,
+  dietaryNoteMax: 80,
+  featuredNoteMax: 30,
+  mealPhotosPerSlot: 6,
+  mealPhotoCaptionMax: 120,
+} as const;
 
 export const QUICK_FEEDBACK_TAGS = [
   '超下饭',

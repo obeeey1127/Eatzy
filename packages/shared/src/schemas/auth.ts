@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { MemberRoleSchema, MemberStatusSchema, UserStatusSchema } from '../enums';
+import {
+  DietaryAvoidTagSchema,
+  MEAL_SLOT_LIMITS,
+  MemberRoleSchema,
+  MemberStatusSchema,
+  UserStatusSchema,
+} from '../enums';
 
 export const UuidSchema = z.string().uuid();
 export const IsoDateTimeSchema = z.string().datetime({ offset: true });
@@ -26,6 +32,10 @@ export const UserProfileSchema = z.object({
   avatarUrl: z.string().nullable(),
   status: UserStatusSchema,
   deleteRequestedAt: IsoDateTimeSchema.nullable(),
+  /** v2.4 常驻忌口标签（家庭内可见，注销时清空） */
+  dietaryAvoidTags: z.array(DietaryAvoidTagSchema).optional(),
+  /** v2.4 常驻忌口自由备注 */
+  dietaryNote: z.string().nullable().optional(),
   createdAt: IsoDateTimeSchema,
 });
 export type UserProfile = z.infer<typeof UserProfileSchema>;
@@ -124,3 +134,25 @@ export const PasswordResetRequestSchema = z.object({
   email: z.string().trim().email('请输入有效邮箱'),
 });
 export type PasswordResetRequest = z.infer<typeof PasswordResetRequestSchema>;
+
+// A11: PUT /v1/auth/me/dietary
+export const UpdateDietaryProfileRequestSchema = z.object({
+  dietaryAvoidTags: z
+    .array(DietaryAvoidTagSchema)
+    .max(MEAL_SLOT_LIMITS.dietaryTagsMax)
+    .default([]),
+  dietaryNote: z
+    .string()
+    .trim()
+    .max(MEAL_SLOT_LIMITS.dietaryNoteMax)
+    .nullable()
+    .optional(),
+});
+export type UpdateDietaryProfileRequest = z.infer<
+  typeof UpdateDietaryProfileRequestSchema
+>;
+
+export const DietaryProfileResponseSchema = z.object({
+  user: UserProfileSchema,
+});
+export type DietaryProfileResponse = z.infer<typeof DietaryProfileResponseSchema>;

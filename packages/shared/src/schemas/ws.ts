@@ -4,11 +4,13 @@ import {
   HandoverDirectionSchema,
   HandoverStatusSchema,
   ItemStatusSchema,
+  MEAL_SLOT_LIMITS,
   MealTypeSchema,
   ReviewRatingSchema,
   ReviewReactionSchema,
 } from '../enums';
 import { CalendarDateSchema, UuidSchema } from './auth';
+import { MealPhotoSchema } from './meal-photo';
 import { NotificationSchema } from './notification';
 import { ServeTimeSchema } from './order';
 
@@ -33,6 +35,9 @@ export const WS_EVENTS = {
   MEAL_ATTENDANCE_UPDATED: 'meal.attendance.updated',
   ORDER_ATTENDANCE_WITHDRAWN: 'order.attendance.withdrawn',
   NOTIFICATION_CREATED: 'notification.created',
+  MEAL_SLOT_SETTINGS_UPDATED: 'meal.slot.settings.updated',
+  MEAL_PHOTO_ADDED: 'meal.photo.added',
+  MEAL_PHOTO_DELETED: 'meal.photo.deleted',
 } as const;
 
 export type WsEventName = (typeof WS_EVENTS)[keyof typeof WS_EVENTS];
@@ -174,6 +179,33 @@ export const WsNotificationCreatedPayloadSchema = z.object({
   unreadCount: z.number().int().nonnegative(),
 });
 
+export const WsMealSlotSettingsUpdatedPayloadSchema = z.object({
+  familyId: UuidSchema,
+  mealDate: CalendarDateSchema,
+  mealType: MealTypeSchema,
+  dineOut: z.boolean(),
+  venueName: z.string().nullable(),
+  dineOutNote: z.string().nullable(),
+  guestCount: z.number().int().min(0).max(MEAL_SLOT_LIMITS.guestCountMax),
+  /** O25 补记备注等场景可省略；O23 外出/访客变更时必带 */
+  diningCount: z.number().int().min(1).optional(),
+  dishLimit: z.number().int().min(1).optional(),
+  byName: z.string(),
+  cancelledOrderId: UuidSchema.nullable().optional(),
+});
+
+export const WsMealPhotoAddedPayloadSchema = z.object({
+  familyId: UuidSchema,
+  photo: MealPhotoSchema,
+});
+
+export const WsMealPhotoDeletedPayloadSchema = z.object({
+  familyId: UuidSchema,
+  photoId: UuidSchema,
+  mealDate: CalendarDateSchema,
+  mealType: MealTypeSchema,
+});
+
 export type WsOrderSubmittedPayload = z.infer<typeof WsOrderSubmittedPayloadSchema>;
 export type WsOrderItemDecidedPayload = z.infer<typeof WsOrderItemDecidedPayloadSchema>;
 export type WsOrderLockChangedPayload = z.infer<typeof WsOrderLockChangedPayloadSchema>;
@@ -197,3 +229,8 @@ export type WsOrderAttendanceWithdrawnPayload = z.infer<
 export type WsNotificationCreatedPayload = z.infer<
   typeof WsNotificationCreatedPayloadSchema
 >;
+export type WsMealSlotSettingsUpdatedPayload = z.infer<
+  typeof WsMealSlotSettingsUpdatedPayloadSchema
+>;
+export type WsMealPhotoAddedPayload = z.infer<typeof WsMealPhotoAddedPayloadSchema>;
+export type WsMealPhotoDeletedPayload = z.infer<typeof WsMealPhotoDeletedPayloadSchema>;

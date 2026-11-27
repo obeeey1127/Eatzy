@@ -2,8 +2,10 @@ import { z } from 'zod';
 import {
   AttendanceDisplayStatusSchema,
   AttendanceStatusSchema,
+  DietaryAvoidTagSchema,
   IngredientCategorySchema,
   ItemStatusSchema,
+  MEAL_SLOT_LIMITS,
   MealTypeSchema,
   MemberRoleSchema,
   OrderItemActionSchema,
@@ -14,6 +16,7 @@ import {
   UnitGroupSchema,
   WishStatusSchema,
 } from '../enums';
+import { DietaryAlertSummarySchema } from '../dietary';
 import { CalendarDateSchema, IsoDateTimeSchema, UuidSchema } from './auth';
 
 export const ServeTimeSchema = z
@@ -123,7 +126,7 @@ export const MealOrderSchema = z.object({
   mealType: MealTypeSchema,
   status: OrderStatusSchema,
   note: z.string().nullable(),
-  dinersCount: z.number().int().min(1).max(20).nullable().optional(),
+  dinersCount: z.number().int().min(1).max(32).nullable().optional(),
   expectedServeTime: ServeTimeSchema.nullable().optional(),
   /** v2.0 多人期望时间聚合计划（建议时间 + 每人明细 + 晚到留份名单） */
   serveTimePlan: ServeTimePlanSchema.nullable().optional(),
@@ -178,7 +181,7 @@ export const CreateOrAppendOrderRequestSchema = z
     mealDate: CalendarDateSchema,
     mealType: MealTypeSchema,
     note: z.string().trim().max(300).nullable().optional(),
-    dinersCount: z.number().int().min(1).max(20).nullable().optional(),
+    dinersCount: z.number().int().min(1).max(32).nullable().optional(),
     expectedServeTime: ServeTimeSchema.nullable().optional(),
     tasteTags: z.array(TasteTagSchema).max(8).optional(),
     items: z.array(OrderItemInputSchema).max(30).default([]),
@@ -438,6 +441,10 @@ export const MealAttendanceEntrySchema = z.object({
   isAwayFromChef: z.boolean().optional(),
   /** v2.3 是否连续 ≥7 天异地（长期异地） */
   isLongTermAway: z.boolean().optional(),
+  /** v2.4 常驻忌口标签（家庭内可见） */
+  dietaryAvoidTags: z.array(DietaryAvoidTagSchema).optional(),
+  /** v2.4 常驻忌口备注 */
+  dietaryNote: z.string().nullable().optional(),
   updatedAt: IsoDateTimeSchema.nullable().optional(),
 });
 export type MealAttendanceEntry = z.infer<typeof MealAttendanceEntrySchema>;
@@ -445,15 +452,25 @@ export type MealAttendanceEntry = z.infer<typeof MealAttendanceEntrySchema>;
 export const MealSlotAttendanceSchema = z.object({
   mealDate: CalendarDateSchema,
   mealType: MealTypeSchema,
-  /** 本餐确认回家吃饭的总人数（大厨默认计入，恒 >= 1） */
+  /** 本餐确认回家吃饭的总人数（含大厨与 v2.4 访客数，恒 >= 1） */
   diningCount: z.number().int().min(1),
   myStatus: AttendanceDisplayStatusSchema,
   /** v2.3 当前查看者是否与大厨异地（为 true 时禁选「这顿不回」，仅留「我回家吃」） */
   myIsAwayFromChef: z.boolean().optional(),
   /** v2.3 家庭实际同城长期生活人数（大厨恒计入，恒 >= 1） */
   residentCount: z.number().int().min(1).optional(),
-  /** v2.3 本餐整单可点正式菜品上限（常住人数 + 临时回家异地人数，心愿菜不占名额） */
+  /** v2.3/v2.4 本餐整单可点正式菜品上限（常住 + 团聚 + 访客，心愿菜不占名额） */
   dishLimit: z.number().int().min(1).optional(),
+  /** v2.4 本餐是否外出聚餐 */
+  dineOut: z.boolean().optional(),
+  /** v2.4 外出餐厅 / 地点名称 */
+  venueName: z.string().nullable().optional(),
+  /** v2.4 外出聚餐备注 */
+  dineOutNote: z.string().nullable().optional(),
+  /** v2.4 本餐额外访客人数（0..12） */
+  guestCount: z.number().int().min(0).max(MEAL_SLOT_LIMITS.guestCountMax).optional(),
+  /** v2.4 本餐确认回家成员的忌口汇总 */
+  dietaryAlerts: DietaryAlertSummarySchema.optional(),
   /** v2.0 服务端综合计算的建议开饭时间 */
   suggestedServeTime: ServeTimeSchema.nullable().optional(),
   /** v2.0 综合开饭时间完整明细（含每人期望与晚到名单） */

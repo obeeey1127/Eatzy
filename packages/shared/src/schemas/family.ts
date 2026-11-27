@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { MemberRoleSchema, MemberStatusSchema } from '../enums';
+import {
+  DietaryAvoidTagSchema,
+  MemberRoleSchema,
+  MemberStatusSchema,
+} from '../enums';
 import { IsoDateTimeSchema, UuidSchema } from './auth';
 
 export const FamilySchema = z.object({
@@ -81,6 +85,10 @@ export const FamilyMemberSchema = z.object({
   isLongTermAway: z.boolean().optional(),
   /** v2.3 连续异地起始时间 */
   awaySince: IsoDateTimeSchema.nullable().optional(),
+  /** v2.4 常驻忌口标签（家庭内可见） */
+  dietaryAvoidTags: z.array(DietaryAvoidTagSchema).optional(),
+  /** v2.4 常驻忌口备注（家庭内可见） */
+  dietaryNote: z.string().nullable().optional(),
 });
 export type FamilyMember = z.infer<typeof FamilyMemberSchema>;
 

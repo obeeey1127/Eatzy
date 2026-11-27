@@ -1,7 +1,7 @@
 export const API_PREFIX = '/v1';
 
 export const API_ROUTES = {
-  // 认证与账号 A1-A10
+  // 认证与账号 A1-A11
   auth: {
     register: `${API_PREFIX}/auth/register`,
     login: `${API_PREFIX}/auth/login`,
@@ -13,6 +13,7 @@ export const API_ROUTES = {
     deleteRequest: `${API_PREFIX}/auth/me/delete-request`,
     cancelDelete: `${API_PREFIX}/auth/me/cancel-delete`,
     passwordReset: `${API_PREFIX}/auth/password-reset`,
+    dietary: `${API_PREFIX}/auth/me/dietary`,
   },
 
   // 家庭 F1-F8（F6 保留路由但后端固定返回 E2013）
@@ -41,7 +42,7 @@ export const API_ROUTES = {
       `${API_PREFIX}/families/${fid}/chef-handovers/${hid}/cancel`,
   },
 
-  // 菜品 D1-D7
+  // 菜品 D1-D8
   dishes: {
     list: (fid: string) => `${API_PREFIX}/families/${fid}/dishes`,
     create: (fid: string) => `${API_PREFIX}/families/${fid}/dishes`,
@@ -50,6 +51,8 @@ export const API_ROUTES = {
     reviews: (fid: string, dishId: string) =>
       `${API_PREFIX}/families/${fid}/dishes/${dishId}/reviews`,
     uploads: (fid: string) => `${API_PREFIX}/families/${fid}/uploads`,
+    featured: (fid: string, dishId: string) =>
+      `${API_PREFIX}/families/${fid}/dishes/${dishId}/featured`,
   },
 
   // 点单、采购与复盘 O1-O14
@@ -88,6 +91,20 @@ export const API_ROUTES = {
     serveTime: (fid: string) => `${API_PREFIX}/families/${fid}/meal-attendance/serve-time`,
     note: (fid: string, orderId: string) =>
       `${API_PREFIX}/families/${fid}/orders/${orderId}/note`,
+  },
+
+  // 餐次计划与餐桌日记 O22-O29（v2.4）
+  mealSlots: {
+    settings: (fid: string) => `${API_PREFIX}/families/${fid}/meal-slot-settings`,
+    bulkDineOut: (fid: string) =>
+      `${API_PREFIX}/families/${fid}/meal-slot-settings/bulk-dine-out`,
+    dineOutNote: (fid: string) =>
+      `${API_PREFIX}/families/${fid}/meal-slot-settings/dine-out-note`,
+    photos: (fid: string) => `${API_PREFIX}/families/${fid}/meal-photos`,
+    photo: (fid: string, photoId: string) =>
+      `${API_PREFIX}/families/${fid}/meal-photos/${photoId}`,
+    photoDishCover: (fid: string, photoId: string) =>
+      `${API_PREFIX}/families/${fid}/meal-photos/${photoId}/dish-cover`,
   },
 
   // 站内通知中心 N1-N3（跨家庭按当前用户）

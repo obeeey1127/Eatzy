@@ -132,7 +132,7 @@ describe('v2.0 contracts: errors, routes, notifications, attendance impact & WS'
     expect(API_ROUTES.notifications.list).toBe('/v1/notifications');
     expect(API_ROUTES.notifications.read(N1)).toBe(`/v1/notifications/${N1}/read`);
     expect(API_ROUTES.notifications.readAll).toBe('/v1/notifications/read-all');
-    expect(NOTIFICATION_TYPES.length).toBe(12);
+    expect(NOTIFICATION_TYPES.length).toBe(14);
     expect(NOTIFICATION_TYPE_LABELS.ORDER_ATTENDANCE_WITHDRAWN).toBeTruthy();
   });
 

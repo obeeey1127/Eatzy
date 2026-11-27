@@ -66,19 +66,23 @@ export interface HouseholdDishCap {
   residentCount: number;
   /** 本餐专门点了「我回家吃」的长期异地家人数量（动态团聚 +1） */
   returningAwayCount: number;
+  /** v2.4 本餐大厨设置的临时访客数（0..12） */
+  guestCount: number;
   /** 本餐整单可点正式菜品上限（心愿菜不占名额） */
   dishLimit: number;
 }
 
 /**
- * 计算本餐家庭点菜道数上限（v2.3 前后端与 Mock 单源纯函数）：
+ * 计算本餐家庭点菜道数上限（v2.3/v2.4 前后端与 Mock 单源纯函数）：
  *  - 同城长期常住成员（含大厨）计入 `residentCount`；
  *  - 长期异地成员默认不计入 `residentCount`，但若本餐主动确认 `DINING`（回家团聚），
  *    则计入 `returningAwayCount` 临时 +1；
- *  - 最终上限 = max(1, residentCount + returningAwayCount)。
+ *  - 若大厨设置了本餐访客数 `guestCount`，则临时 +guestCount；
+ *  - 最终上限 = max(1, residentCount + returningAwayCount + guestCount)。
  */
 export function computeHouseholdDishCap(
   members: readonly DishCapMemberInput[],
+  options?: { guestCount?: number },
 ): HouseholdDishCap {
   let residentCount = 0;
   let returningAwayCount = 0;
@@ -98,9 +102,12 @@ export function computeHouseholdDishCap(
   }
 
   const safeResidentCount = Math.max(1, residentCount);
+  const rawGuest = options?.guestCount ?? 0;
+  const guestCount = Number.isFinite(rawGuest) ? Math.max(0, Math.floor(rawGuest)) : 0;
   return {
     residentCount: safeResidentCount,
     returningAwayCount,
-    dishLimit: Math.max(1, safeResidentCount + returningAwayCount),
+    guestCount,
+    dishLimit: Math.max(1, safeResidentCount + returningAwayCount + guestCount),
   };
 }

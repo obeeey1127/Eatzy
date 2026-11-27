@@ -36,6 +36,8 @@ const TYPE_TONES: Record<NotificationType, 'ink' | 'cinnabar' | 'amber' | 'moss'
   ORDER_SERVE_TIME_UPDATED: 'amber',
   CHEF_HANDOVER_CHANGED: 'cinnabar',
   FAMILY_MEMBER_CHANGED: 'ink',
+  ORDER_DINE_OUT_SET: 'amber',
+  ORDER_DINE_OUT_REVOKED: 'moss',
 };
 
 const TONE_COLORS: Record<string, string> = {

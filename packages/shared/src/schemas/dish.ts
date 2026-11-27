@@ -7,6 +7,7 @@ import {
   DishStatusSchema,
   ExternalLinkPlatformSchema,
   IngredientCategorySchema,
+  MEAL_SLOT_LIMITS,
   MEAL_TYPES,
   MealTypeSchema,
   MemberRoleSchema,
@@ -21,7 +22,7 @@ export const DishMealTypesSchema = z
   .min(1, '至少选择一个适用餐次')
   .max(3)
   .transform((list) => MEAL_TYPES.filter((mealType) => list.includes(mealType)));
-import { IsoDateTimeSchema, UuidSchema } from './auth';
+import { CalendarDateSchema, IsoDateTimeSchema, UuidSchema } from './auth';
 
 export const ExternalLinkSchema = z.object({
   platform: ExternalLinkPlatformSchema,
@@ -96,6 +97,12 @@ export const DishSummarySchema = z.object({
   ratingSummary: DishRatingSummarySchema.optional(),
   createdBy: UuidSchema,
   ownerNickname: z.string().nullable().optional(),
+  /** v2.4 今日推荐 / 清冰箱日期（上海日历日 YYYY-MM-DD） */
+  featuredDate: CalendarDateSchema.nullable().optional(),
+  /** v2.4 是否在今天生效（featuredDate === todayShanghai） */
+  featuredToday: z.boolean().optional(),
+  /** v2.4 今日推荐理由/清冰箱小字（如「冰箱剩半颗白菜」） */
+  featuredNote: z.string().nullable().optional(),
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
 });
@@ -161,3 +168,20 @@ export const UploadImageResponseSchema = z.object({
   sizeBytes: z.number().int().positive(),
 });
 export type UploadImageResponse = z.infer<typeof UploadImageResponseSchema>;
+
+// D8: PUT /v1/families/:fid/dishes/:dishId/featured
+export const SetDishFeaturedRequestSchema = z.object({
+  featured: z.boolean(),
+  featuredNote: z
+    .string()
+    .trim()
+    .max(MEAL_SLOT_LIMITS.featuredNoteMax)
+    .nullable()
+    .optional(),
+});
+export type SetDishFeaturedRequest = z.infer<typeof SetDishFeaturedRequestSchema>;
+
+export const SetDishFeaturedResponseSchema = z.object({
+  dish: DishSummarySchema,
+});
+export type SetDishFeaturedResponse = z.infer<typeof SetDishFeaturedResponseSchema>;
