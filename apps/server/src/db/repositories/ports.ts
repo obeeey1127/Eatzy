@@ -43,6 +43,10 @@ export interface UserRecord {
    */
   lastRegion: string | null;
   lastRegionUpdatedAt: Date | null;
+  /** v2.4 常驻忌口标签（家庭内可见；注销时清空）。 */
+  dietaryAvoidTags: string[];
+  /** v2.4 常驻忌口自由备注（≤80 字；家庭内可见；注销时清空）。 */
+  dietaryNote: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -107,6 +111,10 @@ export interface MemberWithUser {
   > & {
     /** v2.3 该成员最近活跃城市（来自 users.last_region），仅成员可见。 */
     lastRegion?: string | null;
+    /** v2.4 常驻忌口标签（仅家庭内下发）。 */
+    dietaryAvoidTags?: string[];
+    /** v2.4 常驻忌口备注（仅家庭内下发）。 */
+    dietaryNote?: string | null;
   };
 }
 
@@ -129,6 +137,29 @@ export interface MealAttendanceRecord {
   status: AttendanceStatus;
   /** v2.0 个人期望开饭时间 HH:mm；NOT_DINING 时恒为 NULL。 */
   expectedServeTime: string | null;
+  updatedAt: Date;
+}
+
+/**
+ * v2.4 餐次计划（外出聚餐 + 今日有客），每个槽位至多一行。
+ *
+ * 不变量：`dineOut === false` 时 `venueName/dineOutNote/dineOutSetBy/dineOutSetAt`
+ * 必须全部为 null；`guestCount` 独立保留，撤销外出后无需重填。
+ */
+export interface MealSlotSettingRecord {
+  id: string;
+  familyId: string;
+  /** YYYY-MM-DD（家庭本地日历日）。 */
+  mealDate: string;
+  mealType: MealType;
+  dineOut: boolean;
+  venueName: string | null;
+  dineOutNote: string | null;
+  /** 本餐额外访客人数（0..12）。 */
+  guestCount: number;
+  dineOutSetBy: string | null;
+  dineOutSetAt: Date | null;
+  createdAt: Date;
   updatedAt: Date;
 }
 
@@ -213,6 +244,10 @@ export interface DishRecord {
   myNotes: string | null;
   /** v2.2 适用餐次（默认 ['LUNCH','DINNER']）。 */
   mealTypes: MealType[];
+  /** v2.4 今日推荐 / 清冰箱的上海日历日（YYYY-MM-DD）；null = 未推荐。 */
+  featuredDate: string | null;
+  /** v2.4 今日推荐理由小字（≤30 字）；取消推荐时与 featuredDate 成对清空。 */
+  featuredNote: string | null;
   externalLinks: unknown;
   sourceType: string;
   successCookCount: number;
@@ -251,6 +286,11 @@ export interface DishListFilters {
   q?: string;
   /** 仅返回该用户创建的菜（scope=MINE / CHEF_MENU 用）。 */
   createdBy?: string;
+  /**
+   * v2.4 上海日历日 `YYYY-MM-DD`：传入时把 `featured_date === 该日` 的菜品置顶。
+   * 排序在仓储内完成，分页边界与展示顺序一致。
+   */
+  featuredToday?: string;
   page: number;
   pageSize: number;
 }
@@ -442,6 +482,14 @@ export interface UserRepository {
     id: string,
     input: { lastRegion: string | null; lastRegionUpdatedAt: Date | null },
   ): Promise<void>;
+  /**
+   * v2.4（A11）：更新本人常驻忌口档案。
+   * 调用方必须已完成空串归一（`dietaryNote` 空串 → null）与标签去重。
+   */
+  updateDietaryProfile(
+    id: string,
+    input: { dietaryAvoidTags: string[]; dietaryNote: string | null },
+  ): Promise<UserRecord>;
   /** 冷静期已到期（delete_requested_at <= cutoff）且尚未注销的账号。 */
   listDueForPurge?(cutoff: Date): Promise<UserRecord[]>;
 }
@@ -619,6 +667,47 @@ export interface MealAttendanceRepository {
   }): Promise<MealAttendanceRecord | null>;
 }
 
+/**
+ * v2.4 餐次计划（外出聚餐 + 今日有客）。
+ *
+ * 所有写操作由服务层放在 `mealOrders.slotLock` 事务内，与 O2/O19/O20 串行；
+ * 读操作无锁。唯一键：`(family_id, meal_date, meal_type)`。
+ */
+export interface MealSlotSettingsRepository {
+  findBySlot(
+    familyId: string,
+    mealDate: string,
+    mealType: MealType,
+  ): Promise<MealSlotSettingRecord | null>;
+  listByDate(
+    familyId: string,
+    mealDate: string,
+  ): Promise<MealSlotSettingRecord[]>;
+  listByRange(
+    familyId: string,
+    fromDate: string,
+    toDate: string,
+  ): Promise<MealSlotSettingRecord[]>;
+  /**
+   * 幂等写入整行设置。
+   *
+   * 实现必须强制「撤销外出即清空」不变量：`dineOut === false` 时忽略传入的
+   * `venueName/dineOutNote/dineOutSetBy/dineOutSetAt`，一律落 null。
+   */
+  upsert(input: {
+    familyId: string;
+    mealDate: string;
+    mealType: MealType;
+    dineOut: boolean;
+    venueName: string | null;
+    dineOutNote: string | null;
+    guestCount: number;
+    dineOutSetBy: string | null;
+    dineOutSetAt: Date | null;
+    now: Date;
+  }): Promise<MealSlotSettingRecord>;
+}
+
 export interface ChefHandoverRepository {
   /** 事务内读申请并加行锁（`FOR UPDATE`）。 */
   findByIdForUpdate(
@@ -731,6 +820,16 @@ export interface DishRepository {
   softDelete(familyId: string, dishId: string, at: Date): Promise<boolean>;
   incrementCookCount(familyId: string, dishId: string): Promise<void>;
   appendNote(familyId: string, dishId: string, note: string): Promise<void>;
+  /**
+   * v2.4（D8）：设置/取消今日推荐。
+   * 传入 `featuredDate: null` 时必须同时把 `featuredNote` 置 null（DB CHECK 兜底）。
+   * 仅更新未软删除的菜品；未命中返回 null。
+   */
+  setFeatured(
+    familyId: string,
+    dishId: string,
+    input: { featuredDate: string | null; featuredNote: string | null },
+  ): Promise<DishRecord | null>;
   /** 家庭内菜品创建者的昵称映射（key = userId），批量填充 ownerNickname 防 N+1。 */
   listAuthorNames(familyId: string): Promise<Map<string, string>>;
 }
@@ -1021,6 +1120,7 @@ export interface Repositories {
   families: FamilyRepository;
   familyMembers: FamilyMemberRepository;
   mealAttendances: MealAttendanceRepository;
+  mealSlotSettings: MealSlotSettingsRepository;
   chefHandovers: ChefHandoverRepository;
   inviteCodes: InviteCodeRepository;
   deleteAudit: DeleteAuditRepository;

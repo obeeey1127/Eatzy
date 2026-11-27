@@ -28,6 +28,7 @@ import { DishesService } from '../dishes/dishes.service';
 import { OrdersService } from '../orders/orders.service';
 import { MealAttendanceService } from '../orders/meal-attendance.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { MealSlotsService } from '../meal-slots/meal-slots.service';
 import { RegionService } from '../common/region.service';
 import type { RegionResolver } from '../common/region-resolver';
 
@@ -121,6 +122,7 @@ export interface TestHarness {
   dishes: DishesService;
   orders: OrdersService;
   attendance: MealAttendanceService;
+  mealSlots: MealSlotsService;
   notifications: NotificationsService;
   /** v2.3：真实 RegionService + 可编程假 resolver（单测确定性控制城市）。 */
   regions: RegionService;
@@ -184,6 +186,7 @@ export function createHarness(overrides?: {
   const dishes = new DishesService(repos, clock, merge, realtime);
   const orders = new OrdersService(repos, clock, merge, realtime, push, notifications);
   const attendance = new MealAttendanceService(repos, clock, realtime, notifications);
+  const mealSlots = new MealSlotsService(repos, clock, realtime, notifications, orders);
 
   return {
     repos,
@@ -203,6 +206,7 @@ export function createHarness(overrides?: {
     dishes,
     orders,
     attendance,
+    mealSlots,
     notifications,
     regions,
     regionResolver,

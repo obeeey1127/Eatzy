@@ -5,6 +5,7 @@ import {
   HttpCode,
   Patch,
   Post,
+  Put,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -15,6 +16,7 @@ import {
   PasswordResetRequestSchema,
   RefreshTokenRequestSchema,
   RegisterRequestSchema,
+  UpdateDietaryProfileRequestSchema,
   UpdateProfileRequestSchema,
   type AppleLoginRequest,
   type AuthMeResponse,
@@ -22,12 +24,14 @@ import {
   type CancelDeleteResponse,
   type DeleteAccountRequest,
   type DeleteAccountResponse,
+  type DietaryProfileResponse,
   type LoginRequest,
   type LogoutRequest,
   type PasswordResetRequest,
   type RefreshTokenRequest,
   type RegisterRequest,
   type TokenPair,
+  type UpdateDietaryProfileRequest,
   type UpdateProfileRequest,
   type UserProfile,
 } from '@eatzy/shared';
@@ -116,6 +120,18 @@ export class AuthController {
     body: UpdateProfileRequest,
   ): Promise<UserProfile> {
     return this.auth.updateMe(user.id, body);
+  }
+
+  // A11
+  @Put('me/dietary')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard)
+  updateDietary(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(UpdateDietaryProfileRequestSchema))
+    body: UpdateDietaryProfileRequest,
+  ): Promise<DietaryProfileResponse> {
+    return this.auth.updateDietary(user.id, body);
   }
 
   // A8

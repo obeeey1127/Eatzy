@@ -30,6 +30,8 @@ import {
   MealAttendanceRepository,
   MealOrderRecord,
   MealOrderRepository,
+  MealSlotSettingRecord,
+  MealSlotSettingsRepository,
   MemberWithUser,
   NewNotification,
   NotificationListInput,
@@ -71,6 +73,7 @@ interface InMemoryState {
   families: FamilyRecord[];
   familyMembers: FamilyMemberRecord[];
   mealAttendances: MealAttendanceRecord[];
+  mealSlotSettings: MealSlotSettingRecord[];
   chefHandovers: HandoverRecord[];
   inviteCodes: InviteCodeRecord[];
   deleteAudit: {
@@ -154,6 +157,7 @@ export function createInMemoryRepositories(
     families: [],
     familyMembers: [],
     mealAttendances: [],
+    mealSlotSettings: [],
     chefHandovers: [],
     inviteCodes: [],
     deleteAudit: [],
@@ -198,6 +202,8 @@ export function createInMemoryRepositories(
         deleteRequestedAt: null,
         lastRegion: null,
         lastRegionUpdatedAt: null,
+        dietaryAvoidTags: [],
+        dietaryNote: null,
         createdAt: at,
         updatedAt: at,
       };
@@ -229,6 +235,9 @@ export function createInMemoryRepositories(
       // v2.3 合规：注销即清除城市轨迹。
       row.lastRegion = null;
       row.lastRegionUpdatedAt = null;
+      // v2.4 合规：忌口属于健康相关偏好，注销即清空。
+      row.dietaryAvoidTags = [];
+      row.dietaryNote = null;
       row.updatedAt = now();
     },
     async updateLastRegion(id, input) {
@@ -237,6 +246,14 @@ export function createInMemoryRepositories(
       row.lastRegion = input.lastRegion;
       row.lastRegionUpdatedAt = input.lastRegionUpdatedAt;
       row.updatedAt = now();
+    },
+    async updateDietaryProfile(id, input) {
+      const row = state.users.find((u) => u.id === id);
+      if (!row) throw new Error('user not found');
+      row.dietaryAvoidTags = [...input.dietaryAvoidTags];
+      row.dietaryNote = input.dietaryNote;
+      row.updatedAt = now();
+      return clone(row);
     },
     async listDueForPurge(cutoff) {
       return state.users
@@ -492,6 +509,8 @@ export function createInMemoryRepositories(
         avatarUrl: user?.avatarUrl ?? null,
         status: user?.status ?? 'active',
         lastRegion: user?.lastRegion ?? null,
+        dietaryAvoidTags: [...(user?.dietaryAvoidTags ?? [])],
+        dietaryNote: user?.dietaryNote ?? null,
       },
     };
   };
@@ -661,6 +680,78 @@ export function createInMemoryRepositories(
       if (!row) return null;
       row.expectedServeTime = input.expectedServeTime;
       row.updatedAt = input.now;
+      return clone(row);
+    },
+  };
+
+  const mealSlotSettings: MealSlotSettingsRepository = {
+    async findBySlot(familyId, mealDate, mealType) {
+      const row = state.mealSlotSettings.find(
+        (s) =>
+          s.familyId === familyId &&
+          s.mealDate === mealDate &&
+          s.mealType === mealType,
+      );
+      return row ? clone(row) : null;
+    },
+    async listByDate(familyId, mealDate) {
+      return state.mealSlotSettings
+        .filter((s) => s.familyId === familyId && s.mealDate === mealDate)
+        .map(clone);
+    },
+    async listByRange(familyId, fromDate, toDate) {
+      return state.mealSlotSettings
+        .filter(
+          (s) =>
+            s.familyId === familyId &&
+            s.mealDate >= fromDate &&
+            s.mealDate <= toDate,
+        )
+        .sort(
+          (a, b) =>
+            a.mealDate.localeCompare(b.mealDate) ||
+            a.mealType.localeCompare(b.mealType),
+        )
+        .map(clone);
+    },
+    async upsert(input) {
+      // 撤销外出必须清空全部外出字段（与 DB CHECK 语义一致）。
+      const venueName = input.dineOut ? input.venueName : null;
+      const dineOutNote = input.dineOut ? input.dineOutNote : null;
+      const dineOutSetBy = input.dineOut ? input.dineOutSetBy : null;
+      const dineOutSetAt = input.dineOut ? input.dineOutSetAt : null;
+
+      const existing = state.mealSlotSettings.find(
+        (s) =>
+          s.familyId === input.familyId &&
+          s.mealDate === input.mealDate &&
+          s.mealType === input.mealType,
+      );
+      if (existing) {
+        existing.dineOut = input.dineOut;
+        existing.venueName = venueName;
+        existing.dineOutNote = dineOutNote;
+        existing.guestCount = input.guestCount;
+        existing.dineOutSetBy = dineOutSetBy;
+        existing.dineOutSetAt = dineOutSetAt;
+        existing.updatedAt = input.now;
+        return clone(existing);
+      }
+      const row: MealSlotSettingRecord = {
+        id: randomUUID(),
+        familyId: input.familyId,
+        mealDate: input.mealDate,
+        mealType: input.mealType,
+        dineOut: input.dineOut,
+        venueName,
+        dineOutNote,
+        guestCount: input.guestCount,
+        dineOutSetBy,
+        dineOutSetAt,
+        createdAt: input.now,
+        updatedAt: input.now,
+      };
+      state.mealSlotSettings.push(row);
       return clone(row);
     },
   };
@@ -860,9 +951,15 @@ export function createInMemoryRepositories(
         );
       }
       const total = rows.length;
-      rows = [...rows].sort(
-        (a, b) => b.updatedAt.getTime() - a.updatedAt.getTime(),
-      );
+      const featuredToday = filters.featuredToday;
+      rows = [...rows].sort((a, b) => {
+        if (featuredToday !== undefined) {
+          const aFeatured = a.featuredDate === featuredToday ? 0 : 1;
+          const bFeatured = b.featuredDate === featuredToday ? 0 : 1;
+          if (aFeatured !== bFeatured) return aFeatured - bFeatured;
+        }
+        return b.updatedAt.getTime() - a.updatedAt.getTime();
+      });
       const start = (filters.page - 1) * filters.pageSize;
       return {
         rows: rows.slice(start, start + filters.pageSize).map(clone),
@@ -884,6 +981,8 @@ export function createInMemoryRepositories(
         externalLinks: input.externalLinks ?? [],
         sourceType: 'MANUAL',
         successCookCount: 0,
+        featuredDate: null,
+        featuredNote: null,
         createdBy: input.createdBy,
         deletedAt: null,
         createdAt: at,
@@ -938,6 +1037,18 @@ export function createInMemoryRepositories(
       if (!row) return;
       row.myNotes = row.myNotes ? `${note}\n${row.myNotes}` : note;
       row.updatedAt = now();
+    },
+    async setFeatured(familyId, dishId, input) {
+      const row = state.dishes.find(
+        (d) =>
+          d.familyId === familyId && d.id === dishId && d.deletedAt === null,
+      );
+      if (!row) return null;
+      row.featuredDate = input.featuredDate;
+      row.featuredNote =
+        input.featuredDate === null ? null : input.featuredNote;
+      row.updatedAt = now();
+      return clone(row);
     },
     async listAuthorNames(familyId) {
       const map = new Map<string, string>();
@@ -1681,6 +1792,7 @@ export function createInMemoryRepositories(
     families,
     familyMembers,
     mealAttendances,
+    mealSlotSettings,
     chefHandovers,
     inviteCodes,
     deleteAudit,

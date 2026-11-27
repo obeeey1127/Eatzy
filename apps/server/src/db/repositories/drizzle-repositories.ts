@@ -36,6 +36,7 @@ import {
   inviteCodes,
   mealAttendances,
   mealOrders,
+  mealSlotSettings,
   notifications,
   orderItems,
   refreshTokens,
@@ -67,6 +68,8 @@ import type {
   MealAttendanceRepository,
   MealOrderRecord,
   MealOrderRepository,
+  MealSlotSettingRecord,
+  MealSlotSettingsRepository,
   MemberWithUser,
   NewNotification,
   NotificationListInput,
@@ -99,6 +102,8 @@ function toUserRecord(row: typeof users.$inferSelect): UserRecord {
     deleteRequestedAt: row.deleteRequestedAt ?? null,
     lastRegion: row.lastRegion ?? null,
     lastRegionUpdatedAt: row.lastRegionUpdatedAt ?? null,
+    dietaryAvoidTags: toStringArray(row.dietaryAvoidTags),
+    dietaryNote: row.dietaryNote ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -193,6 +198,26 @@ function toMealAttendanceRecord(
   };
 }
 
+/** v2.4 餐次计划行（meal_type 由 DB CHECK 约束，这里只做类型收敛）。 */
+function toMealSlotSettingRecord(
+  row: typeof mealSlotSettings.$inferSelect,
+): MealSlotSettingRecord {
+  return {
+    id: row.id,
+    familyId: row.familyId,
+    mealDate: row.mealDate,
+    mealType: row.mealType as MealSlotSettingRecord['mealType'],
+    dineOut: row.dineOut,
+    venueName: row.venueName ?? null,
+    dineOutNote: row.dineOutNote ?? null,
+    guestCount: row.guestCount,
+    dineOutSetBy: row.dineOutSetBy ?? null,
+    dineOutSetAt: row.dineOutSetAt ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
 function toNotificationRecord(
   row: typeof notifications.$inferSelect,
   familyName?: string | null,
@@ -260,6 +285,8 @@ function toDishRecord(row: typeof dishes.$inferSelect): DishRecord {
     externalLinks: row.externalLinks,
     sourceType: row.sourceType,
     successCookCount: row.successCookCount,
+    featuredDate: row.featuredDate ?? null,
+    featuredNote: row.featuredNote ?? null,
     createdBy: row.createdBy,
     deletedAt: row.deletedAt ?? null,
     createdAt: row.createdAt,
@@ -501,6 +528,9 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           // v2.3 合规：注销即清除城市轨迹，不留任何位置残留。
           lastRegion: null,
           lastRegionUpdatedAt: null,
+          // v2.4 合规：忌口属于健康相关偏好，注销即清空。
+          dietaryAvoidTags: [],
+          dietaryNote: null,
           updatedAt: now(),
         })
         .where(eq(users.id, id));
@@ -514,6 +544,19 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           updatedAt: now(),
         })
         .where(eq(users.id, id));
+    },
+    async updateDietaryProfile(id, input) {
+      const [row] = await db
+        .update(users)
+        .set({
+          dietaryAvoidTags: input.dietaryAvoidTags,
+          dietaryNote: input.dietaryNote,
+          updatedAt: now(),
+        })
+        .where(eq(users.id, id))
+        .returning();
+      if (!row) throw new Error('users.updateDietaryProfile 目标不存在');
+      return toUserRecord(row);
     },
     async listDueForPurge(cutoff) {
       const rows = await db
@@ -824,6 +867,8 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
             avatarUrl: users.avatarUrl,
             status: users.status,
             lastRegion: users.lastRegion,
+            dietaryAvoidTags: users.dietaryAvoidTags,
+            dietaryNote: users.dietaryNote,
           },
         })
         .from(familyMembers)
@@ -843,6 +888,8 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           avatarUrl: r.user.avatarUrl ?? null,
           status: r.user.status,
           lastRegion: r.user.lastRegion ?? null,
+          dietaryAvoidTags: toStringArray(r.user.dietaryAvoidTags),
+          dietaryNote: r.user.dietaryNote ?? null,
         },
       }));
     },
@@ -949,6 +996,8 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
             avatarUrl: users.avatarUrl,
             status: users.status,
             lastRegion: users.lastRegion,
+            dietaryAvoidTags: users.dietaryAvoidTags,
+            dietaryNote: users.dietaryNote,
           },
         })
         .from(familyMembers)
@@ -970,6 +1019,8 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           avatarUrl: row.user.avatarUrl ?? null,
           status: row.user.status,
           lastRegion: row.user.lastRegion ?? null,
+          dietaryAvoidTags: toStringArray(row.user.dietaryAvoidTags),
+          dietaryNote: row.user.dietaryNote ?? null,
         },
       };
     },
@@ -998,10 +1049,13 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         avatar_url: string | null;
         user_status: 'active' | 'deleted';
         last_region: string | null;
+        dietary_avoid_tags: unknown;
+        dietary_note: string | null;
       }>(sql`
         SELECT m.id AS member_id, m.family_id, m.user_id, m.role, m.status,
                m.joined_at, m.left_at, m.away_since,
                u.nickname, u.avatar_url, u.last_region,
+               u.dietary_avoid_tags, u.dietary_note,
                u.status AS user_status
           FROM ${familyMembers} m
           JOIN ${users} u ON u.id = m.user_id
@@ -1028,6 +1082,8 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           avatarUrl: row.avatar_url,
           status: row.user_status,
           lastRegion: row.last_region ?? null,
+          dietaryAvoidTags: toStringArray(row.dietary_avoid_tags),
+          dietaryNote: row.dietary_note ?? null,
         },
       };
     },
@@ -1288,7 +1344,14 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         .select()
         .from(dishes)
         .where(where)
-        .orderBy(desc(dishes.updatedAt))
+        .orderBy(
+          ...(filters.featuredToday !== undefined
+            ? [
+                sql`CASE WHEN ${dishes.featuredDate} = ${filters.featuredToday} THEN 0 ELSE 1 END`,
+              ]
+            : []),
+          desc(dishes.updatedAt),
+        )
         .limit(filters.pageSize)
         .offset((filters.page - 1) * filters.pageSize);
       return { rows: rows.map(toDishRecord), total: Number(totalRow?.value ?? 0) };
@@ -1373,6 +1436,26 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           updatedAt: now(),
         })
         .where(and(eq(dishes.familyId, familyId), eq(dishes.id, dishId)));
+    },
+    async setFeatured(familyId, dishId, input) {
+      const [row] = await db
+        .update(dishes)
+        .set({
+          featuredDate: input.featuredDate,
+          // 取消推荐必须与日期成对清空（DB CHECK 兜底）。
+          featuredNote:
+            input.featuredDate === null ? null : input.featuredNote,
+          updatedAt: now(),
+        })
+        .where(
+          and(
+            eq(dishes.familyId, familyId),
+            eq(dishes.id, dishId),
+            isNull(dishes.deletedAt),
+          ),
+        )
+        .returning();
+      return row ? toDishRecord(row) : null;
     },
     async listAuthorNames(familyId) {
       const rows = await db
@@ -1677,6 +1760,92 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         )
         .returning();
       return row ? toMealAttendanceRecord(row) : null;
+    },
+  };
+
+  const mealSlotSettingsRepo: MealSlotSettingsRepository = {
+    async findBySlot(familyId, mealDate, mealType) {
+      const [row] = await db
+        .select()
+        .from(mealSlotSettings)
+        .where(
+          and(
+            eq(mealSlotSettings.familyId, familyId),
+            eq(mealSlotSettings.mealDate, mealDate),
+            eq(mealSlotSettings.mealType, mealType),
+          ),
+        )
+        .limit(1);
+      return row ? toMealSlotSettingRecord(row) : null;
+    },
+    async listByDate(familyId, mealDate) {
+      const rows = await db
+        .select()
+        .from(mealSlotSettings)
+        .where(
+          and(
+            eq(mealSlotSettings.familyId, familyId),
+            eq(mealSlotSettings.mealDate, mealDate),
+          ),
+        );
+      return rows.map(toMealSlotSettingRecord);
+    },
+    async listByRange(familyId, fromDate, toDate) {
+      const rows = await db
+        .select()
+        .from(mealSlotSettings)
+        .where(
+          and(
+            eq(mealSlotSettings.familyId, familyId),
+            gte(mealSlotSettings.mealDate, fromDate),
+            lte(mealSlotSettings.mealDate, toDate),
+          ),
+        )
+        .orderBy(
+          asc(mealSlotSettings.mealDate),
+          asc(mealSlotSettings.mealType),
+        );
+      return rows.map(toMealSlotSettingRecord);
+    },
+    async upsert(input) {
+      // 撤销外出必须清空全部外出字段（与 DB CHECK 语义一致）。
+      const venueName = input.dineOut ? input.venueName : null;
+      const dineOutNote = input.dineOut ? input.dineOutNote : null;
+      const dineOutSetBy = input.dineOut ? input.dineOutSetBy : null;
+      const dineOutSetAt = input.dineOut ? input.dineOutSetAt : null;
+      const [row] = await db
+        .insert(mealSlotSettings)
+        .values({
+          familyId: input.familyId,
+          mealDate: input.mealDate,
+          mealType: input.mealType,
+          dineOut: input.dineOut,
+          venueName,
+          dineOutNote,
+          guestCount: input.guestCount,
+          dineOutSetBy,
+          dineOutSetAt,
+          updatedAt: input.now,
+        })
+        .onConflictDoUpdate({
+          target: [
+            mealSlotSettings.familyId,
+            mealSlotSettings.mealDate,
+            mealSlotSettings.mealType,
+          ],
+          set: {
+            dineOut: input.dineOut,
+            venueName,
+            dineOutNote,
+            guestCount: input.guestCount,
+            dineOutSetBy,
+            dineOutSetAt,
+            updatedAt: input.now,
+          },
+        })
+        .returning();
+      if (!row) throw new Error('meal_slot_settings.upsert 未返回行');
+      return toMealSlotSettingRecord(row);
     },
   };
 
@@ -2293,6 +2462,7 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
     families: familiesRepo,
     familyMembers: familyMembersRepo,
     mealAttendances: mealAttendancesRepo,
+    mealSlotSettings: mealSlotSettingsRepo,
     chefHandovers: chefHandoversRepo,
     inviteCodes: inviteCodesRepo,
     deleteAudit: deleteAuditRepo,

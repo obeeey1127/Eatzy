@@ -111,6 +111,12 @@ export const users = pgTable(
     lastRegionUpdatedAt: timestamp('last_region_updated_at', {
       withTimezone: true,
     }),
+    /** v2.4 常驻忌口标签（家庭内可见；注销时清空）。 */
+    dietaryAvoidTags: jsonb('dietary_avoid_tags')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    /** v2.4 常驻忌口自由备注（≤80 字；注销时清空）。 */
+    dietaryNote: text('dietary_note'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -118,6 +124,14 @@ export const users = pgTable(
     index('idx_users_last_region')
       .on(t.lastRegion)
       .where(sql`last_region IS NOT NULL`),
+    check(
+      'chk_users_dietary_tags_array',
+      sql`jsonb_typeof(${t.dietaryAvoidTags}) = 'array' AND jsonb_array_length(${t.dietaryAvoidTags}) <= 12`,
+    ),
+    check(
+      'chk_users_dietary_note_len',
+      sql`${t.dietaryNote} IS NULL OR char_length(${t.dietaryNote}) BETWEEN 1 AND 80`,
+    ),
   ],
 );
 
@@ -321,6 +335,74 @@ export const mealAttendances = pgTable(
 );
 
 /**
+ * v2.4 餐次计划：外出聚餐 + 今日有客（同一槽位一行）。
+ *
+ * 唯一键 `(family_id, meal_date, meal_type)`；撤销外出时 `venue_name/dine_out_note/
+ * dine_out_set_by/dine_out_set_at` 必须全部为 NULL（CHECK 兜底），`guest_count` 独立保留。
+ */
+export const mealSlotSettings = pgTable(
+  'meal_slot_settings',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    familyId: uuid('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    mealDate: varchar('meal_date', { length: 10 }).notNull(),
+    mealType: varchar('meal_type', { length: 16 }).notNull(),
+    dineOut: boolean('dine_out').notNull().default(false),
+    venueName: text('venue_name'),
+    dineOutNote: text('dine_out_note'),
+    guestCount: integer('guest_count').notNull().default(0),
+    dineOutSetBy: uuid('dine_out_set_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    dineOutSetAt: timestamp('dine_out_set_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    check(
+      'chk_meal_slot_type',
+      sql`${t.mealType} IN ('BREAKFAST', 'LUNCH', 'DINNER')`,
+    ),
+    check(
+      'chk_meal_slot_date_fmt',
+      sql`${t.mealDate} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'`,
+    ),
+    check(
+      'chk_meal_slot_guest_range',
+      sql`${t.guestCount} BETWEEN 0 AND 12`,
+    ),
+    check(
+      'chk_meal_slot_venue_len',
+      sql`${t.venueName} IS NULL OR char_length(${t.venueName}) BETWEEN 1 AND 40`,
+    ),
+    check(
+      'chk_meal_slot_note_len',
+      sql`${t.dineOutNote} IS NULL OR char_length(${t.dineOutNote}) BETWEEN 1 AND 80`,
+    ),
+    check(
+      'chk_meal_slot_dine_out_shape',
+      sql`(${t.dineOut} = false
+        AND ${t.venueName} IS NULL
+        AND ${t.dineOutNote} IS NULL
+        AND ${t.dineOutSetBy} IS NULL
+        AND ${t.dineOutSetAt} IS NULL)
+        OR ${t.dineOut} = true`,
+    ),
+    uniqueIndex('uq_meal_slot_settings_slot').on(
+      t.familyId,
+      t.mealDate,
+      t.mealType,
+    ),
+    index('idx_meal_slot_settings_family_date').on(t.familyId, t.mealDate),
+    index('idx_meal_slot_settings_dine_out')
+      .on(t.familyId, t.mealDate)
+      .where(sql`dine_out`),
+  ],
+);
+
+/**
  * v2.0 站内通知中心（按接收人落库）。
  *
  * read_at IS NULL = 未读；`type` 由 Zod 在应用层校验（不加 DB CHECK，避免每次
@@ -405,6 +487,10 @@ export const dishes = pgTable(
     externalLinks: jsonb('external_links').notNull().default(sql`'[]'::jsonb`),
     sourceType: text('source_type').notNull().default('MANUAL'),
     successCookCount: integer('success_cook_count').notNull().default(0),
+    /** v2.4 今日推荐 / 清冰箱的上海日历日（YYYY-MM-DD）；读时与 today 比较，跨 0 点自然失效。 */
+    featuredDate: varchar('featured_date', { length: 10 }),
+    /** v2.4 今日推荐理由小字（≤30 字）。 */
+    featuredNote: text('featured_note'),
     createdBy: uuid('created_by')
       .notNull()
       .references(() => users.id),
@@ -423,6 +509,19 @@ export const dishes = pgTable(
       'chk_dishes_meal_types_nonempty',
       sql`jsonb_typeof(${t.mealTypes}) = 'array' AND jsonb_array_length(${t.mealTypes}) >= 1`,
     ),
+    check(
+      'chk_dishes_featured_date_fmt',
+      sql`${t.featuredDate} IS NULL OR ${t.featuredDate} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'`,
+    ),
+    check(
+      'chk_dishes_featured_note_len',
+      sql`${t.featuredNote} IS NULL OR char_length(${t.featuredNote}) BETWEEN 1 AND 30`,
+    ),
+    check(
+      'chk_dishes_featured_shape',
+      sql`(${t.featuredDate} IS NULL AND ${t.featuredNote} IS NULL)
+        OR ${t.featuredDate} IS NOT NULL`,
+    ),
     index('idx_dishes_family')
       .on(t.familyId)
       .where(sql`deleted_at IS NULL`),
@@ -436,6 +535,9 @@ export const dishes = pgTable(
     index('idx_dishes_family_creator')
       .on(t.familyId, t.createdBy)
       .where(sql`deleted_at IS NULL`),
+    index('idx_dishes_featured_date')
+      .on(t.familyId, t.featuredDate)
+      .where(sql`featured_date IS NOT NULL AND deleted_at IS NULL`),
   ],
 );
 
@@ -498,7 +600,7 @@ export const mealOrders = pgTable(
   (t) => [
     check(
       'meal_orders_diners_count_range',
-      sql`${t.dinersCount} IS NULL OR (${t.dinersCount} BETWEEN 1 AND 20)`,
+      sql`${t.dinersCount} IS NULL OR (${t.dinersCount} BETWEEN 1 AND 32)`,
     ),
     // 同一家庭同一餐次最多一张「活跃」订单（CANCELLED 除外）
     uniqueIndex('uq_order_slot_active')
@@ -675,6 +777,7 @@ export type RefreshTokenRow = typeof refreshTokens.$inferSelect;
 export type FamilyRow = typeof families.$inferSelect;
 export type FamilyMemberRow = typeof familyMembers.$inferSelect;
 export type MealAttendanceRow = typeof mealAttendances.$inferSelect;
+export type MealSlotSettingRow = typeof mealSlotSettings.$inferSelect;
 export type NotificationRow = typeof notifications.$inferSelect;
 export type InviteCodeRow = typeof inviteCodes.$inferSelect;
 export type DishRow = typeof dishes.$inferSelect;

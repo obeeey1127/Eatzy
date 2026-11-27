@@ -10,6 +10,7 @@ import { UploadsModule } from './uploads/uploads.module';
 import { DevicesModule } from './devices/devices.module';
 import { RealtimeModule } from './realtime/realtime.module';
 import { NotificationsModule } from './notifications/notifications.module';
+import { MealSlotsModule } from './meal-slots/meal-slots.module';
 
 @Module({
   imports: [
@@ -23,6 +24,7 @@ import { NotificationsModule } from './notifications/notifications.module';
     DevicesModule,
     RealtimeModule,
     NotificationsModule,
+    MealSlotsModule,
   ],
   controllers: [HealthController],
   providers: [],

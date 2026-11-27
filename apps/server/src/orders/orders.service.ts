@@ -42,6 +42,7 @@ import {
   type MealOrderDetail,
   type MealOrderListFilters,
   type MealOrderRecord,
+  type MealSlotSettingRecord,
   type NewNotification,
   type NotificationRecord,
   type OrderItemRecord,
@@ -325,6 +326,13 @@ export class OrdersService {
       result = await this.repos.transaction(async (tx) => {
         // v2.0：餐次级串行锁（与 O19 / O20 串行，杜绝「不回家的人又被加菜」）。
         await tx.mealOrders.slotLock(familyId, body.mealDate, body.mealType);
+        // v2.4：本餐已外出聚餐 → 拒绝点菜（E4018，先于道数上限校验）。
+        const slotSetting = await this.requireNotDineOut(
+          tx,
+          familyId,
+          body.mealDate,
+          body.mealType,
+        );
         // 事务内锁当前厨师并重做归属校验（安全边界，见 docs/05 §3.1.4）
         const chef = await this.requireLockedChef(tx, familyId);
         await this.assertDishesOwnedBy(tx, familyId, body.items, chef);
@@ -342,6 +350,7 @@ export class OrdersService {
           body.mealDate,
           body.mealType,
         );
+        const guestCount = slotSetting?.guestCount ?? 0;
         // v2.3：本餐整单正式菜品道数上限（E4016；心愿菜不占名额）。
         // 新建单没有既有明细，现有道数恒为 0。
         if (dishSnapshots.length > 0) {
@@ -352,15 +361,23 @@ export class OrdersService {
             mealType: body.mealType,
             existingActiveCount: 0,
             incomingCount: dishSnapshots.length,
+            guestCount,
           });
         }
+        // v1.8/v2.4：人数 = 确认回家成员数 + 本餐访客数（至少 1 人）。
+        const dinersCount = await this.countDiningForSlot(
+          tx,
+          familyId,
+          body.mealDate,
+          body.mealType,
+          guestCount,
+        );
         const order = await tx.mealOrders.create({
           familyId,
           mealDate: body.mealDate,
           mealType: body.mealType,
           note: body.note ?? null,
-          // v1.8：人数以实时确认回家吃饭人数为准（至少 1 人）。
-          dinersCount: liveDinersCount,
+          dinersCount,
           // v2.0：订单时间 = 综合建议（物化投影），客户端不再直写。
           expectedServeTime: plan.suggestedServeTime,
           tasteTags,
@@ -477,6 +494,13 @@ export class OrdersService {
     const result = await this.repos.transaction(async (tx) => {
       // v2.0：餐次级串行锁（与 O19 / O20 串行）。
       await tx.mealOrders.slotLock(familyId, input.order.mealDate, input.order.mealType);
+      // v2.4：本餐已外出聚餐 → 拒绝加菜（E4018）。
+      const slotSetting = await this.requireNotDineOut(
+        tx,
+        familyId,
+        input.order.mealDate,
+        input.order.mealType,
+      );
       // 事务内锁当前厨师 + 重做归属校验
       const chef = await this.requireLockedChef(tx, familyId);
       await this.assertDishesOwnedBy(tx, familyId, body.items, chef);
@@ -530,6 +554,15 @@ export class OrdersService {
         fresh.mealDate,
         fresh.mealType,
       );
+      const guestCount = slotSetting?.guestCount ?? 0;
+      // v1.8/v2.4：人数 = 确认回家成员数 + 本餐访客数（至少 1 人）。
+      const dinersCount = await this.countDiningForSlot(
+        tx,
+        familyId,
+        fresh.mealDate,
+        fresh.mealType,
+        guestCount,
+      );
 
       // v2.3：本餐整单正式菜品道数上限（E4016）。
       // 统计「本单当前有效正式菜品数」时排除已 REJECTED 的明细（驳回即释放名额）；
@@ -549,6 +582,7 @@ export class OrdersService {
           mealType: fresh.mealType,
           existingActiveCount,
           incomingCount: dishSnapshots.length,
+          guestCount,
         });
       }
 
@@ -560,7 +594,7 @@ export class OrdersService {
           mealDate: fresh.mealDate,
           mealType: fresh.mealType,
           note: body.note ?? null,
-          dinersCount: input.dinersCount,
+          dinersCount,
           expectedServeTime: plan.suggestedServeTime,
           tasteTags: input.tasteTags,
           wishRequests: newWishes,
@@ -581,8 +615,8 @@ export class OrdersService {
           fresh.id,
           {
             ...(note !== undefined ? { note } : {}),
-            // v1.8：追加时同样以实时确认回家吃饭人数覆盖旧值。
-            dinersCount: input.dinersCount,
+            // v1.8/v2.4：追加时同样以「确认回家人数 + 访客数」覆盖旧值。
+            dinersCount,
             // v2.0：订单时间恒为综合建议（物化投影）。
             expectedServeTime: plan.suggestedServeTime,
             ...(input.tasteTags.length > 0
@@ -798,6 +832,8 @@ export class OrdersService {
       mealType: MealType;
       existingActiveCount: number;
       incomingCount: number;
+      /** v2.4 本餐访客数（计入 dishLimit）。 */
+      guestCount?: number;
     },
   ): Promise<void> {
     const [members, records] = await Promise.all([
@@ -808,11 +844,13 @@ export class OrdersService {
         input.mealType,
       ),
     ]);
+    const guestCount = input.guestCount ?? 0;
     const { cap } = computeDishCapForSlot({
       members,
       records,
       nowMs: this.clock.now().getTime(),
       vouchAsDining: [input.userId],
+      guestCount,
     });
     const total = input.existingActiveCount + input.incomingCount;
     if (total > cap.dishLimit) {
@@ -823,6 +861,7 @@ export class OrdersService {
           dishLimit: cap.dishLimit,
           residentCount: cap.residentCount,
           returningAwayCount: cap.returningAwayCount,
+          guestCount: cap.guestCount,
           currentCount: input.existingActiveCount,
           incomingCount: input.incomingCount,
         },
@@ -960,6 +999,46 @@ export class OrdersService {
       tx.mealAttendances.listBySlot(familyId, mealDate, mealType),
     ]);
     return buildServeTimePlanForSlot(members, records, mealType);
+  }
+
+  /**
+   * v2.4：事务内读取餐次计划；若本餐已标记外出聚餐 → E4018。
+   *
+   * 调用点必须在 `slotLock` 之后，与 O23/O24 的写入串行，避免读到过期状态。
+   */
+  private async requireNotDineOut(
+    tx: Repositories,
+    familyId: string,
+    mealDate: string,
+    mealType: MealType,
+  ): Promise<MealSlotSettingRecord | null> {
+    const setting = await tx.mealSlotSettings.findBySlot(
+      familyId,
+      mealDate,
+      mealType,
+    );
+    if (setting?.dineOut) {
+      throw new AppException(ERROR_CODES.ORDER_SLOT_DINE_OUT, undefined, {
+        mealDate,
+        mealType,
+      });
+    }
+    return setting;
+  }
+
+  /** v1.8/v2.4：本餐就餐人数 = 确认回家成员数 + 访客数（至少 1）。 */
+  private async countDiningForSlot(
+    tx: Repositories,
+    familyId: string,
+    mealDate: string,
+    mealType: MealType,
+    guestCount: number,
+  ): Promise<number> {
+    const [members, records] = await Promise.all([
+      tx.familyMembers.listActive(familyId),
+      tx.mealAttendances.listBySlot(familyId, mealDate, mealType),
+    ]);
+    return countDiningMembers(members, records, guestCount);
   }
 
   /** v2.0：O2 提交后给当前大厨落「新点单」通知（不推给自己）。 */
@@ -1362,6 +1441,13 @@ export class OrdersService {
     }
 
     const lockedResult = await this.repos.transaction(async (tx) => {
+      // v2.4 纵深防御：本餐理论不可能同时存在外出设置与活跃订单，命中即拒绝。
+      await this.requireNotDineOut(
+        tx,
+        input.familyId,
+        order.mealDate,
+        order.mealType,
+      );
       // 事务内二次校验「零 PENDING 明细」（防另一端刚插入新明细）。
       const pending = await tx.orderItems.countPending(input.orderId);
       if (pending > 0) {
@@ -1423,6 +1509,13 @@ export class OrdersService {
       const freshOrder =
         (await tx.mealOrders.findByIdInFamily(input.familyId, input.orderId)) ??
         order;
+      // v2.4 纵深防御：本餐已外出聚餐时拒绝开火。
+      await this.requireNotDineOut(
+        tx,
+        input.familyId,
+        freshOrder.mealDate,
+        freshOrder.mealType,
+      );
       const activeCount = await tx.orderItems.countActive(input.orderId);
       const acceptedWishCount = freshOrder.wishRequests.filter(
         (w) => w.status === 'ACCEPTED',
@@ -1525,6 +1618,13 @@ export class OrdersService {
       const freshOrder =
         (await tx.mealOrders.findByIdInFamily(input.familyId, input.orderId)) ??
         order;
+      // v2.4 纵深防御：本餐已外出聚餐时拒绝一键开火。
+      await this.requireNotDineOut(
+        tx,
+        input.familyId,
+        freshOrder.mealDate,
+        freshOrder.mealType,
+      );
       if (freshOrder.status !== 'OPEN' && freshOrder.status !== 'LOCKED') {
         throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT, undefined, {
           status: freshOrder.status,
@@ -1997,22 +2097,16 @@ export class OrdersService {
       });
     }
 
-    const now = this.clock.now();
-    const cancelled = await this.repos.mealOrders.transition(
-      input.familyId,
-      input.orderId,
-      {
-        from: order.status,
-        to: 'CANCELLED',
-        version: order.version,
-        cancelledBy: input.chefId,
-        cancelledAt: now,
-        cancelReason: input.reason?.trim() || null,
-      },
+    const result = await this.repos.transaction((tx) =>
+      this.cancelWithinTx(tx, {
+        familyId: input.familyId,
+        order,
+        chefId: input.chefId,
+        chefName: input.chefName,
+        reason: input.reason,
+      }),
     );
-    if (!cancelled) {
-      throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT);
-    }
+    const cancelled = result.order;
     // 采购清单保留（历史可查），不做物理删除；取消释放餐次槽位（uq 谓词为 status<>'CANCELLED'）
     this.realtime.orderCancelled(input.familyId, {
       orderId: input.orderId,
@@ -2026,25 +2120,59 @@ export class OrdersService {
       body: `${input.chefName} 取消了 ${cancelled.mealDate} 的订单`,
       data: { orderId: input.orderId },
     });
-    {
-      const members = await this.repos.familyMembers.listActive(input.familyId);
-      const rows: NewNotification[] = members
-        .filter((m) => m.membership.userId !== input.chefId)
-        .map((m) => ({
-          familyId: input.familyId,
-          recipientUserId: m.membership.userId,
-          type: 'ORDER_CANCELLED',
-          title: '订单已取消',
-          body: `${input.chefName} 取消了 ${cancelled.mealDate} 的订单${
-            cancelled.cancelReason ? `：${cancelled.cancelReason}` : ''
-          }`,
-          orderId: input.orderId,
-          mealDate: cancelled.mealDate,
-          mealType: cancelled.mealType,
-        }));
-      await this.notifyAndBroadcast(rows);
-    }
+    await this.notifications.broadcast(result.records);
     return this.toMealOrderDto(await this.buildDetail(input.familyId, cancelled));
+  }
+
+  /**
+   * v2.4：事务内取消订单（O15 与 O23 外出取消共用）。
+   *
+   * 只做状态 CAS + 通知落库，**不**广播；调用方在事务提交后统一广播，
+   * 避免回滚时已发出的事件无法撤回。
+   */
+  async cancelWithinTx(
+    tx: Repositories,
+    input: {
+      familyId: string;
+      order: MealOrderRecord;
+      chefId: string;
+      chefName: string;
+      reason?: string;
+    },
+  ): Promise<{ order: MealOrderRecord; records: NotificationRecord[] }> {
+    const now = this.clock.now();
+    const cancelled = await tx.mealOrders.transition(
+      input.familyId,
+      input.order.id,
+      {
+        from: input.order.status,
+        to: 'CANCELLED',
+        version: input.order.version,
+        cancelledBy: input.chefId,
+        cancelledAt: now,
+        cancelReason: input.reason?.trim() || null,
+      },
+    );
+    if (!cancelled) {
+      throw new AppException(ERROR_CODES.ORDER_STATE_CONFLICT);
+    }
+    const members = await tx.familyMembers.listActive(input.familyId);
+    const rows: NewNotification[] = members
+      .filter((m) => m.membership.userId !== input.chefId)
+      .map((m) => ({
+        familyId: input.familyId,
+        recipientUserId: m.membership.userId,
+        type: 'ORDER_CANCELLED',
+        title: '订单已取消',
+        body: `${input.chefName} 取消了 ${cancelled.mealDate} 的订单${
+          cancelled.cancelReason ? `：${cancelled.cancelReason}` : ''
+        }`,
+        orderId: cancelled.id,
+        mealDate: cancelled.mealDate,
+        mealType: cancelled.mealType,
+      }));
+    const records = await this.notifications.record(tx, rows);
+    return { order: cancelled, records };
   }
 
   // ============ O16 大厨回复心愿菜（CHEF） ============

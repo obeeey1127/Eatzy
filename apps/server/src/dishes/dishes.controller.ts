@@ -7,12 +7,14 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   UseGuards,
 } from '@nestjs/common';
 import {
   CreateDishRequestSchema,
   DishListQuerySchema,
+  SetDishFeaturedRequestSchema,
   UpdateDishRequestSchema,
   UuidSchema,
   type CreateDishRequest,
@@ -20,9 +22,12 @@ import {
   type DishListQuery,
   type DishListResponse,
   type DishReviewsResponse,
+  type SetDishFeaturedRequest,
+  type SetDishFeaturedResponse,
   type UpdateDishRequest,
 } from '@eatzy/shared';
 import { DishesService } from './dishes.service';
+import { ChefGuard } from '../common/guards/chef.guard';
 import { FamilyGuard } from '../common/guards/family.guard';
 import { CurrentFamily } from '../common/decorators/current-family.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -64,6 +69,26 @@ export class DishesController {
       familyId: ctx.familyId,
       userId: user.id,
       userName: user.nickname,
+      body,
+    });
+  }
+
+  // D8 —— 仅大厨本人名下菜品（ChefGuard + 属主校验）
+  @Put(':dishId/featured')
+  @HttpCode(200)
+  @UseGuards(ChefGuard)
+  setFeatured(
+    @CurrentFamily() ctx: FamilyMembershipContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('dishId', new ZodValidationPipe(UuidSchema)) dishId: string,
+    @Body(new ZodValidationPipe(SetDishFeaturedRequestSchema))
+    body: SetDishFeaturedRequest,
+  ): Promise<SetDishFeaturedResponse> {
+    return this.dishes.setFeatured({
+      familyId: ctx.familyId,
+      userId: user.id,
+      userName: user.nickname,
+      dishId,
       body,
     });
   }

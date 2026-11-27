@@ -7,8 +7,11 @@ import {
   type AuthSessionResponse,
   type CancelDeleteResponse,
   type DeleteAccountResponse,
+  type DietaryAvoidTag,
+  type DietaryProfileResponse,
   type Family,
   type TokenPair,
+  type UpdateDietaryProfileRequest,
   type UserProfile,
 } from '@eatzy/shared';
 import { AppException } from '../common/app-exception';
@@ -361,6 +364,25 @@ export class AuthService {
     return toUserProfile(updated);
   }
 
+  // ============ A11 更新本人忌口档案（健康相关，绝不打日志） ============
+  async updateDietary(
+    userId: string,
+    body: UpdateDietaryProfileRequest,
+  ): Promise<DietaryProfileResponse> {
+    await this.requireActiveUser(userId);
+
+    // 去重但保留用户选择顺序；备注 trim 后空串归一 null。
+    const dietaryAvoidTags = [...new Set(body.dietaryAvoidTags)];
+    const trimmedNote = body.dietaryNote?.trim() ?? '';
+    const dietaryNote = trimmedNote.length > 0 ? trimmedNote : null;
+
+    const updated = await this.repos.users.updateDietaryProfile(userId, {
+      dietaryAvoidTags,
+      dietaryNote,
+    });
+    return { user: toUserProfile(updated) };
+  }
+
   // ============ A8 发起注销 ============
   async requestDeletion(input: {
     userId: string;
@@ -577,6 +599,8 @@ function toUserProfile(user: UserRecord): UserProfile {
     email: user.email,
     nickname: user.nickname,
     avatarUrl: user.avatarUrl,
+    dietaryAvoidTags: user.dietaryAvoidTags as DietaryAvoidTag[],
+    dietaryNote: user.dietaryNote,
     status: user.status,
     deleteRequestedAt: user.deleteRequestedAt
       ? user.deleteRequestedAt.toISOString()

@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
   ERROR_CODES,
+  isFeaturedToday,
   normalizeDishMealTypes,
   type CreateDishRequest,
   type CookingReviewItem,
@@ -12,10 +13,13 @@ import {
   type DishReviewsResponse,
   type DishSummary,
   type ReviewRating,
+  type SetDishFeaturedRequest,
+  type SetDishFeaturedResponse,
   type UpdateDishRequest,
 } from '@eatzy/shared';
 import { AppException } from '../common/app-exception';
 import { CLOCK, type Clock } from '../common/clock';
+import { toShanghaiSnapshot } from '../common/shanghai-time';
 import {
   REPOSITORIES,
   type CookingReviewWithAuthor,
@@ -66,12 +70,14 @@ export class DishesService {
       ownerFilter = null; // ALL
     }
 
+    const todayShanghai = toShanghaiSnapshot(this.clock.now()).today;
     const { rows, total } = await this.repos.dishes.list(familyId, {
       ...(ownerFilter !== null ? { createdBy: ownerFilter } : {}),
       ...(query.category !== undefined ? { category: query.category } : {}),
       ...(query.status !== undefined ? { status: query.status } : {}),
       ...(query.mealType !== undefined ? { mealType: query.mealType } : {}),
       ...(query.q !== undefined ? { q: query.q } : {}),
+      featuredToday: todayShanghai,
       page: query.page,
       pageSize: query.pageSize,
     });
@@ -241,6 +247,43 @@ export class DishesService {
     return { reviews: rows.map((r) => this.toReviewDto(r)) };
   }
 
+  // ============ D8 今日推荐 / 清冰箱 ============
+  async setFeatured(input: {
+    familyId: string;
+    userId: string;
+    userName: string;
+    dishId: string;
+    body: SetDishFeaturedRequest;
+  }): Promise<SetDishFeaturedResponse> {
+    const existing = await this.requireDish(input.familyId, input.dishId);
+    this.assertOwner(existing, input.userId);
+
+    // 读时判定：写上海日历日，跨 0 点自然失效；取消则成对清空。
+    const todayShanghai = toShanghaiSnapshot(this.clock.now()).today;
+    const featuredNote = input.body.featured
+      ? normalizeFeaturedNote(input.body.featuredNote)
+      : null;
+
+    const updated = await this.repos.dishes.setFeatured(
+      input.familyId,
+      input.dishId,
+      {
+        featuredDate: input.body.featured ? todayShanghai : null,
+        featuredNote,
+      },
+    );
+    if (!updated) throw new AppException(ERROR_CODES.DISH_NOT_FOUND);
+
+    // 复用 DISH_UPDATED，移动端收到后刷新菜库/菜单即可。
+    this.realtime.dishUpdated(input.familyId, {
+      dishId: updated.id,
+      name: updated.name,
+      byName: input.userName,
+      featuredToday: input.body.featured,
+    });
+    return { dish: this.toSummary(updated) };
+  }
+
   // ============ 内部 ============
   async requireDish(familyId: string, dishId: string): Promise<DishRecord> {
     const dish = await this.repos.dishes.findByIdInFamily(familyId, dishId);
@@ -293,6 +336,7 @@ export class DishesService {
     likeCount = 0,
     ratingSummary?: DishRatingSummary,
   ): DishSummary {
+    const todayShanghai = toShanghaiSnapshot(this.clock.now()).today;
     return {
       id: dish.id,
       familyId: dish.familyId,
@@ -312,6 +356,9 @@ export class DishesService {
       ...(authorNames
         ? { ownerNickname: authorNames.get(dish.createdBy) ?? null }
         : {}),
+      featuredDate: dish.featuredDate,
+      featuredToday: isFeaturedToday(dish.featuredDate, todayShanghai),
+      featuredNote: dish.featuredNote,
       createdAt: dish.createdAt.toISOString(),
       updatedAt: dish.updatedAt.toISOString(),
     };
@@ -335,8 +382,14 @@ export class DishesService {
   }
 }
 
-function toRatingSummary(
-  counts: Map<ReviewRating, number> | undefined,
+/** 推荐小字：trim 后空串归一为 null（Zod 已限制长度）。 */
+function normalizeFeaturedNote(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function toRatingSummary(  counts: Map<ReviewRating, number> | undefined,
 ): DishRatingSummary | undefined {
   if (!counts || counts.size === 0) return undefined;
   const EXCELLENT = counts.get('EXCELLENT') ?? 0;

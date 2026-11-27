@@ -30,6 +30,8 @@ export function computeDishCapForSlot(input: {
    * 因自身未落考勤记录而被自己的上限锁死（自锁）。
    */
   vouchAsDining?: readonly string[];
+  /** v2.4 本餐大厨设置的临时访客数（0..12）。 */
+  guestCount?: number;
 }): { cap: HouseholdDishCap; away: Map<string, MemberAwayStatus> } {
   const away = describeFamilyAway(input.members, input.nowMs);
   const statusByUser = new Map(
@@ -51,5 +53,10 @@ export function computeDishCapForSlot(input: {
     };
   });
 
-  return { cap: computeHouseholdDishCap(capMembers), away };
+  return {
+    cap: computeHouseholdDishCap(capMembers, {
+      guestCount: input.guestCount ?? 0,
+    }),
+    away,
+  };
 }

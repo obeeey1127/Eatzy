@@ -3,10 +3,12 @@ import {
   ERROR_CODES,
   MEAL_CUTOFF_TIMES,
   MEAL_TYPES,
+  aggregateDietaryAlerts,
   computeServeTimePlan,
   isServeTimeWithinMealWindow,
   type AttendanceDisplayStatus,
   type AttendanceStatus,
+  type DietaryAvoidTag,
   type MealAttendanceEntry,
   type MealAttendanceListResponse,
   type MealSlotAttendance,
@@ -28,6 +30,7 @@ import { isMealSlotEnded, toShanghaiSnapshot } from '../common/shanghai-time';
 import {
   REPOSITORIES,
   type MealAttendanceRecord,
+  type MealSlotSettingRecord,
   type MemberWithUser,
   type NewNotification,
   type Repositories,
@@ -52,12 +55,13 @@ function membershipStatus(
  * 实时统计本餐确认回家吃饭的人数。
  *
  * 大厨默认且恒为 DINING（无论是否落库）；食客仅在显式 `DINING` 时计入。
- * 家庭至少有一位活跃大厨，因此结果保底为 1，与 `MealSlotAttendanceSchema`
- * 的 `min(1)` 约束一致。
+ * v2.4：叠加本餐访客数 `guestCount`（0..12），结果保底为 1，与
+ * `MealSlotAttendanceSchema.diningCount` 的 `min(1)` 约束一致。
  */
 export function countDiningMembers(
   members: MemberWithUser[],
   records: MealAttendanceRecord[],
+  guestCount = 0,
 ): number {
   const statusByUser = new Map(records.map((r) => [r.userId, r.status]));
   let count = 0;
@@ -67,7 +71,10 @@ export function countDiningMembers(
       count += 1;
     }
   }
-  return Math.max(1, count);
+  const guests = Number.isFinite(guestCount)
+    ? Math.max(0, Math.floor(guestCount))
+    : 0;
+  return Math.max(1, count + guests);
 }
 
 /**
@@ -151,12 +158,21 @@ export class MealAttendanceService {
     date?: string;
   }): Promise<MealAttendanceListResponse> {
     const date = input.date ?? toShanghaiSnapshot(this.clock.now()).today;
-    const [members, records] = await Promise.all([
+    const [members, records, settings] = await Promise.all([
       this.repos.familyMembers.listActive(input.familyId),
       this.repos.mealAttendances.listByDate(input.familyId, date),
+      this.repos.mealSlotSettings.listByDate(input.familyId, date),
     ]);
+    const settingByType = new Map(settings.map((s) => [s.mealType, s]));
     const slots = MEAL_TYPES.map((mealType) =>
-      this.buildSlot(members, records, date, mealType, input.userId),
+      this.buildSlot(
+        members,
+        records,
+        date,
+        mealType,
+        input.userId,
+        settingByType.get(mealType) ?? null,
+      ),
     );
     return { date, slots };
   }
@@ -203,6 +219,18 @@ export class MealAttendanceService {
       );
       if (!freshMembership || freshMembership.status !== 'active') {
         throw new AppException(ERROR_CODES.FAMILY_NOT_MEMBER);
+      }
+      // v2.4：本餐已标记外出聚餐 → 不再接受「是否回家吃饭」的写入（E4018）。
+      const slotSetting = await tx.mealSlotSettings.findBySlot(
+        familyId,
+        body.mealDate,
+        body.mealType,
+      );
+      if (slotSetting?.dineOut) {
+        throw new AppException(ERROR_CODES.ORDER_SLOT_DINE_OUT, undefined, {
+          mealDate: body.mealDate,
+          mealType: body.mealType,
+        });
       }
       if (
         isMealSlotEnded(
@@ -497,6 +525,19 @@ export class MealAttendanceService {
     const txResult = await this.repos.transaction(async (tx) => {
       await tx.mealOrders.slotLock(familyId, body.mealDate, body.mealType);
 
+      // v2.4：本餐已外出聚餐 → 期望开饭时间无意义（E4018）。
+      const slotSetting = await tx.mealSlotSettings.findBySlot(
+        familyId,
+        body.mealDate,
+        body.mealType,
+      );
+      if (slotSetting?.dineOut) {
+        throw new AppException(ERROR_CODES.ORDER_SLOT_DINE_OUT, undefined, {
+          mealDate: body.mealDate,
+          mealType: body.mealType,
+        });
+      }
+
       if (
         isMealSlotEnded(body.mealDate, MEAL_CUTOFF_TIMES[body.mealType], now)
       ) {
@@ -691,18 +732,25 @@ export class MealAttendanceService {
   ): Promise<{
     members: MemberWithUser[];
     records: MealAttendanceRecord[];
+    setting: MealSlotSettingRecord | null;
     plan: ServeTimePlan;
     diningCount: number;
   }> {
-    const [members, records] = await Promise.all([
+    const [members, records, setting] = await Promise.all([
       tx.familyMembers.listActive(familyId),
       tx.mealAttendances.listBySlot(familyId, mealDate, mealType),
+      tx.mealSlotSettings.findBySlot(familyId, mealDate, mealType),
     ]);
     return {
       members,
       records,
+      setting,
       plan: buildServeTimePlanForSlot(members, records, mealType),
-      diningCount: countDiningMembers(members, records),
+      diningCount: countDiningMembers(
+        members,
+        records,
+        setting?.guestCount ?? 0,
+      ),
     };
   }
 
@@ -712,11 +760,12 @@ export class MealAttendanceService {
     mealType: MealType,
     viewerId: string,
   ): Promise<MealSlotAttendance> {
-    const [members, records] = await Promise.all([
+    const [members, records, setting] = await Promise.all([
       this.repos.familyMembers.listActive(familyId),
       this.repos.mealAttendances.listBySlot(familyId, mealDate, mealType),
+      this.repos.mealSlotSettings.findBySlot(familyId, mealDate, mealType),
     ]);
-    return this.buildSlot(members, records, mealDate, mealType, viewerId);
+    return this.buildSlot(members, records, mealDate, mealType, viewerId, setting);
   }
 
   private buildSlot(
@@ -725,6 +774,7 @@ export class MealAttendanceService {
     mealDate: string,
     mealType: MealType,
     viewerId: string,
+    setting: MealSlotSettingRecord | null = null,
   ): MealSlotAttendance {
     const byUser = new Map(
       records
@@ -752,21 +802,40 @@ export class MealAttendanceService {
         lastRegion: awayState?.lastRegion ?? null,
         isAwayFromChef: awayState?.isAwayFromChef ?? false,
         isLongTermAway: awayState?.isLongTermAway ?? false,
+        // v2.4 忌口档案（家庭内可见；聚合只统计 DINING）
+        dietaryAvoidTags: [
+          ...(member.user.dietaryAvoidTags ?? []),
+        ] as DietaryAvoidTag[],
+        dietaryNote: member.user.dietaryNote ?? null,
         updatedAt:
           role === 'CHEF' || !record ? null : record.updatedAt.toISOString(),
       };
     });
 
-    const diningCount = Math.max(
-      1,
-      entries.filter((e) => e.status === 'DINING').length,
-    );
+    const guestCount = setting?.guestCount ?? 0;
+    // 本餐次记录：`records` 可能含同日其他餐次，计数/上限必须只看本餐。
+    const slotRecords = [...byUser.values()];
+    const diningCount = countDiningMembers(members, slotRecords, guestCount);
     const mine = entries.find((e) => e.userId === viewerId);
     const plan = buildServeTimePlanForSlot(members, records, mealType);
 
-    // v2.3：本餐整单道数上限（常住人数 + 临时回家异地人数；心愿菜不占名额）。
-    const { cap } = computeDishCapForSlot({ members, records, nowMs });
+    // v2.3/v2.4：本餐整单道数上限（常住人数 + 临时回家异地人数 + 访客数）。
+    const { cap } = computeDishCapForSlot({
+      members,
+      records: slotRecords,
+      nowMs,
+      guestCount,
+    });
     const myAway = away.get(viewerId);
+
+    // v2.4：仅本餐确认回家（DINING）成员的忌口参与厨房提醒汇总。
+    const dietaryAlerts = aggregateDietaryAlerts(
+      entries.map((entry) => ({
+        status: entry.status,
+        dietaryAvoidTags: entry.dietaryAvoidTags,
+        dietaryNote: entry.dietaryNote,
+      })),
+    );
 
     return {
       mealDate,
@@ -776,6 +845,12 @@ export class MealAttendanceService {
       myIsAwayFromChef: myAway?.isAwayFromChef ?? false,
       residentCount: cap.residentCount,
       dishLimit: cap.dishLimit,
+      // v2.4 外出聚餐（与订单元数据并列，前端据此隐藏点菜/RSVP）
+      dineOut: setting?.dineOut ?? false,
+      venueName: setting?.venueName ?? null,
+      dineOutNote: setting?.dineOutNote ?? null,
+      guestCount,
+      dietaryAlerts,
       suggestedServeTime: plan.suggestedServeTime,
       serveTimePlan: plan,
       members: entries,

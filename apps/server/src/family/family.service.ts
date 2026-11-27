@@ -3,6 +3,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
   ERROR_CODES,
   type CreateInviteCodeRequest,
+  type DietaryAvoidTag,
   type Family,
   type FamilyListResponse,
   type FamilyMember,
@@ -378,5 +379,8 @@ function toFamilyMember(
     isAwayFromChef: away?.isAwayFromChef ?? false,
     isLongTermAway: away?.isLongTermAway ?? false,
     awaySince: away?.awaySince ?? null,
+    // v2.4 忌口档案（仅家庭内可见）
+    dietaryAvoidTags: (member.user.dietaryAvoidTags ?? []) as DietaryAvoidTag[],
+    dietaryNote: member.user.dietaryNote ?? null,
   };
 }
