@@ -50,6 +50,8 @@ export const ERROR_CODES = {
   MEAL_ATTENDANCE_CLOSED: 'E4013',
   ORDER_ALREADY_COOKING: 'E4014',
   ORDER_SERVE_TIME_LOCKED: 'E4015',
+  ORDER_DISH_LIMIT_EXCEEDED: 'E4016',
+  MEAL_ATTENDANCE_AWAY_ONLY_DINING: 'E4017',
 
   // 文件/推送 E500x
   UPLOAD_FILE_TOO_LARGE: 'E5001',
@@ -110,6 +112,8 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   E4013: '该餐次已结束，不能再修改是否回家吃饭',
   E4014: '大厨已经开火了，这道菜只能等下一餐再点',
   E4015: '大厨已经开火了，开饭时间已锁定',
+  E4016: '本餐菜品数已达家庭常住人数上限',
+  E4017: '当前与大厨不在同一地区，仅支持选择「我回家吃」',
 
   E5001: '图片超过 5MB 大小限制',
   E5002: '不支持的图片格式',
@@ -163,6 +167,8 @@ export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
   E4013: 409,
   E4014: 409,
   E4015: 409,
+  E4016: 409,
+  E4017: 400,
 
   E5001: 413,
   E5002: 415,

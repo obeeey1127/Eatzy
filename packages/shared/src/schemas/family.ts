@@ -73,6 +73,14 @@ export const FamilyMemberSchema = z.object({
   status: MemberStatusSchema,
   isOwner: z.boolean(),
   joinedAt: IsoDateTimeSchema,
+  /** v2.3 脱敏后的最近活跃城市/地区名（不下发裸 IP） */
+  lastRegion: z.string().nullable().optional(),
+  /** v2.3 当前是否与本家庭大厨处于不同地区 */
+  isAwayFromChef: z.boolean().optional(),
+  /** v2.3 是否连续 ≥7 天与大厨不同地区（移出长期常住人数） */
+  isLongTermAway: z.boolean().optional(),
+  /** v2.3 连续异地起始时间 */
+  awaySince: IsoDateTimeSchema.nullable().optional(),
 });
 export type FamilyMember = z.infer<typeof FamilyMemberSchema>;
 

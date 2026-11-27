@@ -432,6 +432,12 @@ export const MealAttendanceEntrySchema = z.object({
   status: AttendanceDisplayStatusSchema,
   /** v2.0 个人期望开饭时间（HH:mm）；NOT_DINING 时恒为 null */
   expectedServeTime: ServeTimeSchema.nullable().optional(),
+  /** v2.3 脱敏后的最近活跃城市/地区名 */
+  lastRegion: z.string().nullable().optional(),
+  /** v2.3 当前是否与大厨异地 */
+  isAwayFromChef: z.boolean().optional(),
+  /** v2.3 是否连续 ≥7 天异地（长期异地） */
+  isLongTermAway: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema.nullable().optional(),
 });
 export type MealAttendanceEntry = z.infer<typeof MealAttendanceEntrySchema>;
@@ -442,6 +448,12 @@ export const MealSlotAttendanceSchema = z.object({
   /** 本餐确认回家吃饭的总人数（大厨默认计入，恒 >= 1） */
   diningCount: z.number().int().min(1),
   myStatus: AttendanceDisplayStatusSchema,
+  /** v2.3 当前查看者是否与大厨异地（为 true 时禁选「这顿不回」，仅留「我回家吃」） */
+  myIsAwayFromChef: z.boolean().optional(),
+  /** v2.3 家庭实际同城长期生活人数（大厨恒计入，恒 >= 1） */
+  residentCount: z.number().int().min(1).optional(),
+  /** v2.3 本餐整单可点正式菜品上限（常住人数 + 临时回家异地人数，心愿菜不占名额） */
+  dishLimit: z.number().int().min(1).optional(),
   /** v2.0 服务端综合计算的建议开饭时间 */
   suggestedServeTime: ServeTimeSchema.nullable().optional(),
   /** v2.0 综合开饭时间完整明细（含每人期望与晚到名单） */

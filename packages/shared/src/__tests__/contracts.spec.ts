@@ -13,7 +13,11 @@ import {
   DEFAULT_DISH_MEAL_TYPES,
   DishListQuerySchema,
   DishMealTypesSchema,
+  LONG_TERM_AWAY_DAYS,
+  computeHouseholdDishCap,
   dishMatchesMealType,
+  isDifferentRegion,
+  isLongTermAwayFromChef,
   normalizeDishMealTypes,
   ERROR_CODES,
   ERROR_HTTP_STATUS,
@@ -51,7 +55,7 @@ import {
 describe('@eatzy/shared contracts', () => {
   it('defines matching messages and HTTP statuses for every error code', () => {
     const codes = Object.values(ERROR_CODES);
-    expect(codes.length).toBe(44);
+    expect(codes.length).toBe(46);
     for (const code of codes) {
       expect(ERROR_MESSAGES[code]).toBeTruthy();
       expect(ERROR_HTTP_STATUS[code]).toBeGreaterThanOrEqual(400);
@@ -468,5 +472,51 @@ describe('@eatzy/shared contracts', () => {
 
     const query = DishListQuerySchema.parse({ scope: 'CHEF_MENU', mealType: 'BREAKFAST' });
     expect(query.mealType).toBe('BREAKFAST');
+  });
+
+  it('validates v2.3 region detection, long-term away threshold, and household dish cap', () => {
+    expect(LONG_TERM_AWAY_DAYS).toBe(7);
+    expect(ERROR_CODES.ORDER_DISH_LIMIT_EXCEEDED).toBe('E4016');
+    expect(ERROR_CODES.MEAL_ATTENDANCE_AWAY_ONLY_DINING).toBe('E4017');
+
+    // 本地/空地区不误判异地
+    expect(isDifferentRegion(null, '沈阳市')).toBe(false);
+    expect(isDifferentRegion('LOCAL', '沈阳市')).toBe(false);
+    expect(isDifferentRegion('沈阳市', '沈阳市')).toBe(false);
+    expect(isDifferentRegion('上海市', '沈阳市')).toBe(true);
+
+    // 7 天长期异地阈值
+    const now = Date.parse('2026-11-27T12:00:00.000Z');
+    expect(
+      isLongTermAwayFromChef({
+        isAwayFromChef: true,
+        awaySince: '2026-11-21T12:00:00.000Z', // 6 天
+        nowMs: now,
+      }),
+    ).toBe(false);
+    expect(
+      isLongTermAwayFromChef({
+        isAwayFromChef: true,
+        awaySince: '2026-11-20T12:00:00.000Z', // 整 7 天
+        nowMs: now,
+      }),
+    ).toBe(true);
+
+    // 4 人家庭 1 人长期异地 → 常住 3 人，上限 3 道；该异地成员点「我回家吃」→ 动态 +1 变 4 道
+    const baseCap = computeHouseholdDishCap([
+      { userId: 'u1', role: 'CHEF', status: 'DINING', isLongTermAway: false },
+      { userId: 'u2', role: 'DINER', status: 'DINING', isLongTermAway: false },
+      { userId: 'u3', role: 'DINER', status: 'UNCONFIRMED', isLongTermAway: false },
+      { userId: 'u4', role: 'DINER', status: 'UNCONFIRMED', isLongTermAway: true },
+    ]);
+    expect(baseCap).toEqual({ residentCount: 3, returningAwayCount: 0, dishLimit: 3 });
+
+    const reunionCap = computeHouseholdDishCap([
+      { userId: 'u1', role: 'CHEF', status: 'DINING', isLongTermAway: false },
+      { userId: 'u2', role: 'DINER', status: 'DINING', isLongTermAway: false },
+      { userId: 'u3', role: 'DINER', status: 'UNCONFIRMED', isLongTermAway: false },
+      { userId: 'u4', role: 'DINER', status: 'DINING', isLongTermAway: true },
+    ]);
+    expect(reunionCap).toEqual({ residentCount: 3, returningAwayCount: 1, dishLimit: 4 });
   });
 });

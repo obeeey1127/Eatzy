@@ -10,3 +10,4 @@ export * from './schemas/notification';
 export * from './schemas/device';
 export * from './schemas/ws';
 export * from './serve-time';
+export * from './region-dish-cap';
