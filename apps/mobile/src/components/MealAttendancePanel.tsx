@@ -105,7 +105,6 @@ export function MealAttendancePanel({
   const diningMembers = members.filter((member) => member.status === 'DINING');
   const diningCount = Math.max(1, slot?.diningCount ?? diningMembers.length ?? 1);
   const effectiveStatus: AttendanceDisplayStatus = myStatus ?? slot?.myStatus ?? 'UNCONFIRMED';
-  const diningNames = diningMembers.map((member) => member.nickname).join('、');
 
   /**
    * 切餐次 / 切日期就重置两个展开态：
@@ -312,9 +311,6 @@ export function MealAttendancePanel({
           >
             <Text style={styles.barMain} numberOfLines={1}>
               {compactLabel}
-              {diningNames.length > 0 ? (
-                <Text style={styles.barSub}>（{diningNames}）</Text>
-              ) : null}
             </Text>
             {rosterChevron}
           </Pressable>
@@ -399,13 +395,7 @@ export function MealAttendancePanel({
         >
           <Text style={styles.barMain} numberOfLines={1}>
             {dining ? `🏠 回家吃 · ${diningCount}人` : '🚶 本餐不回 · 仅查看'}
-            <Text style={styles.barSub}>
-              {dining
-                ? diningNames.length > 0
-                  ? `（${diningNames}）`
-                  : ''
-                : ` · ${diningCount}人吃`}
-            </Text>
+            {dining ? null : <Text style={styles.barSub}> · {diningCount}人吃</Text>}
           </Text>
           {rosterChevron}
         </Pressable>
