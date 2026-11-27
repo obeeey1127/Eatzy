@@ -23,6 +23,7 @@ import {
   DISH_STATUS_LABELS,
   MEAL_TYPE_LABELS,
   dishMatchesMealType,
+  isFeaturedToday,
   type DishCategory,
   type DishSummary,
   type MealOrder,
@@ -31,6 +32,7 @@ import {
 
 import { ChevronLeft } from 'lucide-react-native';
 
+import { useTodayCalendarDate } from '../hooks/useTodayCalendarDate';
 import { resolveDishImageUrl } from '../services/dish-image';
 import { mealSlotLabel } from '../services/mock-data';
 import {
@@ -108,14 +110,29 @@ export function MealOrderSheet({
 }: MealOrderSheetProps) {
   const chefMenu = useAppStore(selectChefMenu);
   /**
+   * P2-1：今日推荐的置顶与徽标都按「上海日历日」判定。
+   * 这个浮层可能长时间开着（边看菜边聊），必须跟着 `useTodayCalendarDate`
+   * 在跨 0 点后自然翻页，否则昨天的推荐会一直挂在最前面。
+   */
+  const today = useTodayCalendarDate();
+  /**
    * v2.2 需求 2：菜单按餐次切。
    * 早餐只给早餐菜，午餐与晚餐共用同一份正餐菜单——同一份 `dishes` 全局只算一次，
    * 分类筛选、搜索、盲盒、空态全部跟着这份“本餐菜单”走，不会出现“列表说 0 道、盲盒却摇出晚餐菜”。
    */
-  const dishes = useMemo(
-    () => chefMenu.filter((dish) => dishMatchesMealType(dish.mealTypes, mealType)),
-    [chefMenu, mealType],
-  );
+  const dishes = useMemo(() => {
+    const pool = chefMenu.filter((dish) => dishMatchesMealType(dish.mealTypes, mealType));
+    /**
+     * v2.4 今日推荐置顶：按上海日历日判定，跨 0 点自然失效（同一份 shared 纯函数）。
+     * 用稳定排序：推荐菜在最前面，其余保持菜库原顺序，不会因为「点过一次」而跳动。
+     * `today` 进依赖数组，跨 0 点时排序与徽标一起刷新。
+     */
+    return [...pool].sort(
+      (a, b) =>
+        Number(isFeaturedToday(b.featuredDate, today)) -
+        Number(isFeaturedToday(a.featuredDate, today)),
+    );
+  }, [chefMenu, mealType, today]);
   const cart = useAppStore((state) => state.cart);
   const cartWishes = useAppStore((state) => state.cartWishes);
   const cartMealDate = useAppStore((state) => state.cartMealDate);
@@ -559,6 +576,17 @@ export function MealOrderSheet({
                 <Text style={styles.dishName} numberOfLines={1}>
                   {dish.name}
                 </Text>
+                {/* v2.4：今日推荐小徽标 + 一句清冰箱小字；没有推荐时这个块完全不占空间 */}
+                {isFeaturedToday(dish.featuredDate, today) ? (
+                  <View style={styles.featuredRow}>
+                    <TagBadge label="今日推荐" tone="cinnabar" />
+                    {dish.featuredNote ? (
+                      <Text style={styles.featuredNote} numberOfLines={1}>
+                        {dish.featuredNote}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : null}
                 <View style={styles.dishMetaRow}>
                   <TagBadge
                     label={takenBy ? `${takenBy}已选` : DISH_STATUS_LABELS[dish.status]}
@@ -1001,6 +1029,19 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     justifyContent: 'space-between',
     rowGap: space.sm,
+  },
+  featuredRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
+  },
+  featuredNote: {
+    flexShrink: 1,
+    fontFamily: fonts.body,
+    fontSize: 11,
+    lineHeight: 15,
+    color: colors.cinnabar,
   },
   dishCard: {
     width: '48%',

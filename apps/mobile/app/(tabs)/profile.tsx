@@ -11,7 +11,13 @@ import { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { HANDOVER_DIRECTION_LABELS } from '@eatzy/shared';
 
-import { Button, Card, TabScaffold, TagBadge } from '../../src/components';
+import {
+  Button,
+  Card,
+  DietaryProfileSheet,
+  TabScaffold,
+  TagBadge,
+} from '../../src/components';
 import { isMockMode } from '../../src/services/api-client';
 import { memberRegionFields } from '../../src/services/meal-plan';
 import { resolveImageUrl } from '../../src/services/remote';
@@ -39,12 +45,28 @@ export default function ProfileScreen() {
   const logout = useAppStore((state) => state.logout);
 
   const [switching, setSwitching] = useState<string | null>(null);
+  /** v2.4 常驻忌口浮层（A11） */
+  const [dietaryOpen, setDietaryOpen] = useState(false);
 
   const myRole = me?.role === 'CHEF' ? 'CHEF' : 'DINER';
   const isChef = myRole === 'CHEF';
   const isMock = isMockMode();
 
   const version = Constants.expoConfig?.version ?? '0.1.0';
+
+  /**
+   * v2.4 忌口摘要：一排小字说清「设了什么」。
+   * 没设就写「未设置」而不是留空——留空会让人以为这一行是个标题。
+   */
+  const dietaryTags = user?.dietaryAvoidTags ?? [];
+  const dietarySummary =
+    dietaryTags.length > 0
+      ? `${dietaryTags.slice(0, 2).join('、')}${
+          dietaryTags.length > 2 ? ` 等 ${dietaryTags.length} 项` : ''
+        }`
+      : user?.dietaryNote
+        ? '已写备注'
+        : '未设置';
   const inCooldown = Boolean(user?.deleteRequestedAt);
 
   async function handleSwitchDemo(userId: string, nickname: string) {
@@ -152,6 +174,13 @@ export default function ProfileScreen() {
       </Card>
 
       <Card padding={0} style={styles.listCard}>
+        {/* v2.4：常驻忌口。大厨备菜前会看到这些，改一次长期有效 */}
+        <Row
+          label="我的常驻忌口"
+          hint={dietarySummary}
+          onPress={() => setDietaryOpen(true)}
+        />
+        <Divider />
         <Row label="个人资料" onPress={() => router.push('/settings/profile')} />
         <Divider />
         <Row label="推送与保活" onPress={() => router.push('/settings/notifications')} />
@@ -228,6 +257,8 @@ export default function ProfileScreen() {
           void logout().then(() => router.replace('/auth/login'));
         }}
       />
+
+      <DietaryProfileSheet visible={dietaryOpen} onClose={() => setDietaryOpen(false)} />
     </TabScaffold>
   );
 }

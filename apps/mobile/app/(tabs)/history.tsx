@@ -14,19 +14,24 @@ import { useRouter } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 import {
   AUTO_REVIEW_DAYS,
+  MEAL_TYPES,
   REVIEW_RATING_LABELS,
+  mealSlotKey,
   type MealOrder,
   type ReviewRating,
 } from '@eatzy/shared';
 
 import {
+  Button,
   Card,
   DateRangeFilterBar,
+  DineOutCard,
   DishFeedbackBar,
   DishThumb,
   EmptyState,
   ItemStatusTag,
   OrderStatusTag,
+  ReorderSheet,
   TabScaffold,
   TagBadge,
 } from '../../src/components';
@@ -70,6 +75,11 @@ export default function HistoryScreen() {
   const ordersByFamily = useAppStore((state) => state.ordersByFamily);
   const activeFamilyId = useAppStore((state) => state.activeFamilyId);
   const loadOrdersByDateRange = useAppStore((state) => state.loadOrdersByDateRange);
+  /** v2.4 餐次计划（外出 / 访客）：记录页要展示「外出聚餐」卡片 */
+  const loadMealSlotSettings = useAppStore((state) => state.loadMealSlotSettings);
+  const mealSlotSettingsByFamily = useAppStore((state) => state.mealSlotSettingsByFamily);
+  /** v2.4「照这顿点」的模板订单 */
+  const [reorderSource, setReorderSource] = useState<MealOrder | null>(null);
   // v1.9：历史记录里的菜品封面必须用「全家的菜」来反查。
   // 用 selectChefMenu 时，一旦换过大厨，旧订单里的菜就不在当前大厨的菜单里，
   // resolveDishImageUrl 反查不到就退回占位字，历史封面全部丢失。
@@ -96,6 +106,11 @@ export default function HistoryScreen() {
   useEffect(() => {
     void loadOrdersByDateRange(range);
   }, [loadOrdersByDateRange, range]);
+
+  // v2.4：拉这一天的餐次设置（O22），记录页才能画出「外出聚餐」卡片
+  useEffect(() => {
+    void loadMealSlotSettings({ date });
+  }, [date, loadMealSlotSettings]);
 
   const familyOrders = useMemo(
     () => (activeFamilyId ? (ordersByFamily[activeFamilyId] ?? []) : []),
@@ -124,6 +139,18 @@ export default function HistoryScreen() {
 
   const completedCount = historyOrders.filter((order) => order.status === 'COMPLETED').length;
 
+  /**
+   * v2.4：当天确实外出聚餐的餐次（按早 → 午 → 晚顺序）。
+   * 只认 `dineOut === true` 的槽位——未外出的空设置一行都不该占。
+   */
+  const dineOutSlots = useMemo(() => {
+    const settings = activeFamilyId ? mealSlotSettingsByFamily[activeFamilyId] ?? {} : {};
+    return MEAL_TYPES.map((mealType) => ({
+      mealType,
+      setting: settings[mealSlotKey(date, mealType)] ?? null,
+    })).filter((item) => item.setting?.dineOut === true);
+  }, [activeFamilyId, date, mealSlotSettingsByFamily]);
+
   return (
     <TabScaffold
       title="记录"
@@ -131,7 +158,18 @@ export default function HistoryScreen() {
     >
       <DateRangeFilterBar date={date} onChange={setDate} />
 
-      {historyOrders.length === 0 ? (
+      {/* v2.4：外出聚餐也是「这一顿的记录」，按餐次顺序排在做完的餐次前面 */}
+      {dineOutSlots.map(({ mealType, setting }) => (
+        <DineOutCard
+          key={`dineout-${mealType}`}
+          mealDate={date}
+          mealType={mealType}
+          venueName={setting?.venueName ?? null}
+          dineOutNote={setting?.dineOutNote ?? null}
+        />
+      ))}
+
+      {historyOrders.length === 0 && dineOutSlots.length === 0 ? (
         // v2.2：空态只留一句「哪天没有」，出口是往前翻一天，不再挂「查近 30 天」与长教程
         <EmptyState
           illustration="empty-orders"
@@ -284,6 +322,22 @@ export default function HistoryScreen() {
                     </Text>
                   )}
 
+                  {/*
+                    v2.4「照这顿点」：已完结的餐次 + 食客视角 + 这一顿确实有菜。
+                    P2-8：入口不再要求「菜已经被确认（myRatable）」——照这顿点是
+                    「把那一顿的菜再点一遍」，与评价状态无关；因为大厨被换过 /
+                    菜品被标成调整过而锁掉入口，用户会以为功能坏了。
+                  */}
+                  {order.status === 'COMPLETED' && !isChef && items.length > 0 ? (
+                    <Button
+                      label="🍚 照这顿点"
+                      variant="secondary"
+                      size="sm"
+                      fullWidth
+                      onPress={() => setReorderSource(order)}
+                    />
+                  ) : null}
+
                   {order.status === 'COMPLETED' && myRatable.length > 0 ? (
                     <Text
                       style={[
@@ -302,6 +356,13 @@ export default function HistoryScreen() {
           );
         })
       )}
+
+      {/* v2.4「照这顿点」浮层：本页唯一额外的浮层，与页面其他 Modal 互斥 */}
+      <ReorderSheet
+        visible={reorderSource !== null}
+        onClose={() => setReorderSource(null)}
+        sourceOrder={reorderSource}
+      />
     </TabScaffold>
   );
 }

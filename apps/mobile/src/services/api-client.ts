@@ -28,6 +28,13 @@ import {
   JoinFamilyResponseSchema,
   LeaveFamilyResponseSchema,
   MealOrderSchema,
+  MealSlotSettingSchema,
+  MealSlotSettingsResponseSchema,
+  UpdateMealSlotSettingResponseSchema,
+  BulkDineOutResponseSchema,
+  UpdateDineOutNoteResponseSchema,
+  DietaryProfileResponseSchema,
+  SetDishFeaturedResponseSchema,
   OrderItemSchema,
   OrderListResponseSchema,
   CreateOrAppendOrderResponseSchema,
@@ -38,6 +45,7 @@ import {
   TokenPairSchema,
   type ApiErrorResponse,
   type ChefHandoverRequest,
+  type DietaryAvoidTag,
   type DishScope,
   type ErrorCode,
   type InviteCodeResponse,
@@ -359,6 +367,13 @@ export const api = {
     body?: unknown,
     requestConfig?: Omit<ApiRequestConfig, 'method' | 'body'>,
   ) => request(route, schema, { ...requestConfig, method: 'PATCH', body }),
+  // v2.4：A11 / D8 / O23 契约里是 PUT，没有 put 包装会让调用处各自写 request(...)
+  put: <T>(
+    route: string,
+    schema: AnySchema<T>,
+    body?: unknown,
+    requestConfig?: Omit<ApiRequestConfig, 'method' | 'body'>,
+  ) => request(route, schema, { ...requestConfig, method: 'PUT', body }),
   delete: <T>(
     route: string,
     schema: AnySchema<T>,
@@ -391,6 +406,9 @@ export const authApi = {
     request(API_ROUTES.auth.logout, z.unknown(), { method: 'POST', body: { refreshToken } }),
   passwordReset: (email: string) =>
     request(API_ROUTES.auth.passwordReset, z.unknown(), { method: 'POST', body: { email }, anonymous: true }),
+  /** A11 设置本人常驻忌口胶囊 + 备注（家庭内可见） */
+  dietary: (body: { dietaryAvoidTags: DietaryAvoidTag[]; dietaryNote?: string | null }) =>
+    api.put(API_ROUTES.auth.dietary, DietaryProfileResponseSchema, body),
 };
 
 export const familyApi = {
@@ -456,6 +474,9 @@ export const dishApi = {
     api.patch(API_ROUTES.dishes.detail(familyId, dishId), DishDetailSchema, body),
   reviews: (familyId: string, dishId: string) =>
     api.get(API_ROUTES.dishes.reviews(familyId, dishId), DishReviewsResponseSchema),
+  /** D8 设置 / 取消「今日推荐」（仅大厨且仅自己名下菜品） */
+  featured: (familyId: string, dishId: string, body: { featured: boolean; featuredNote?: string | null }) =>
+    api.put(API_ROUTES.dishes.featured(familyId, dishId), SetDishFeaturedResponseSchema, body),
 };
 
 export const orderApi = {
@@ -554,6 +575,51 @@ export const orderApi = {
     body: { status: 'ACCEPTED' | 'DECLINED'; replyNote?: string | null },
   ) =>
     api.post(API_ROUTES.orders.wishReply(familyId, orderId, wishId), MealOrderSchema, body),
+};
+
+/**
+ * v2.4 餐次计划域（O22–O25）。
+ * 单独一个对象而不是塞进 orderApi：这四支接口的鉴权/语义（大厨 vs 任意成员）
+ * 与点单不同，单独分组才能一眼看出谁能调。
+ */
+export const mealSlotApi = {
+  /** O22 读餐次计划（外出 / 访客）：传 date 或 fromDate + toDate */
+  list: (familyId: string, query: { date?: string; fromDate?: string; toDate?: string }) =>
+    api.get(API_ROUTES.mealSlots.settings(familyId), MealSlotSettingsResponseSchema, { query }),
+  /** O23 单餐次 upsert（外出开关 / 地点 / 备注 / 访客数） */
+  update: (
+    familyId: string,
+    body: {
+      mealDate: string;
+      mealType: MealType;
+      dineOut?: boolean;
+      venueName?: string | null;
+      dineOutNote?: string | null;
+      guestCount?: number;
+      confirmCancelExisting?: boolean;
+    },
+  ) => api.put(API_ROUTES.mealSlots.settings(familyId), UpdateMealSlotSettingResponseSchema, body),
+  /** O24 批量外出（部分成功，非原子） */
+  bulkDineOut: (
+    familyId: string,
+    body: {
+      mealDate: string;
+      mealTypes?: MealType[];
+      venueName?: string | null;
+      dineOutNote?: string | null;
+      confirmCancelExisting?: boolean;
+    },
+  ) => api.post(API_ROUTES.mealSlots.bulkDineOut(familyId), BulkDineOutResponseSchema, body),
+  /** O25 任意家庭成员补记外出备注（允许餐次结束后补记） */
+  updateDineOutNote: (
+    familyId: string,
+    body: { mealDate: string; mealType: MealType; dineOutNote: string | null },
+  ) =>
+    api.patch(
+      API_ROUTES.mealSlots.dineOutNote(familyId),
+      UpdateDineOutNoteResponseSchema,
+      body,
+    ),
 };
 
 export const systemApi = {

@@ -40,11 +40,17 @@ import {
   BottomSheet,
   Button,
   Card,
+  DietaryAlertBar,
   DiningMetaBar,
   EmptyState,
 } from '../../../src/components';
 import { mealSlotLabel } from '../../../src/services/mock-data';
-import { selectMyDishes, selectOrderById, useAppStore } from '../../../src/store/useAppStore';
+import {
+  selectMyDishes,
+  selectOrderById,
+  selectSlotAttendance,
+  useAppStore,
+} from '../../../src/store/useAppStore';
 import {
   colors,
   fonts,
@@ -96,6 +102,13 @@ export default function KitchenCookScreen() {
   const orderId = params.orderId ?? '';
 
   const order = useAppStore((state) => selectOrderById(state, orderId));
+  /**
+   * v2.4 忌口提醒：直接读 O18 下发到本餐 slot 的 `dietaryAlerts`。
+   * 独立 selector + 空值兜底，避免 order 还没回来时整页崩掉。
+   */
+  const slotAttendance = useAppStore((state) =>
+    order ? selectSlotAttendance(state, order.mealDate, order.mealType) : null,
+  );
   const myDishes = useAppStore(selectMyDishes);
   const dishDetails = useAppStore((state) => state.dishDetails);
   const loadDishDetail = useAppStore((state) => state.loadDishDetail);
@@ -523,6 +536,13 @@ export default function KitchenCookScreen() {
           <Text style={styles.awakeText}>☀ 屏幕常亮</Text>
           <Text style={styles.awakeHint}>做菜不熄屏 · 切菜不停倒计时</Text>
         </View>
+
+        {/* v2.4：本餐有人有常驻忌口时，灶台前先看到这句；没忌口时完全不渲染 */}
+        {slotAttendance?.dietaryAlerts?.hasAlerts ? (
+          <View style={styles.dietaryWrap}>
+            <DietaryAlertBar alerts={slotAttendance.dietaryAlerts} large />
+          </View>
+        ) : null}
 
         {/* 到点高亮告警横幅：不依赖系统声音，看一眼就注意到 */}
         {finishedTimers.map((timer) => (
@@ -1007,6 +1027,10 @@ export default function KitchenCookScreen() {
 }
 
 const styles = StyleSheet.create({
+  dietaryWrap: {
+    paddingHorizontal: space.md,
+    paddingTop: space.xs,
+  },
   root: {
     flex: 1,
     backgroundColor: colors.bg,

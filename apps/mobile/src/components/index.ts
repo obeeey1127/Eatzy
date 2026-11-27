@@ -62,6 +62,15 @@ export {
 } from './FamilyHeaderCapsule';
 export { FloatingCartBar, type FloatingCartBarProps } from './FloatingCartBar';
 export { BottomSheet, type BottomSheetProps } from './BottomSheet';
+export { DineOutCard, type DineOutCardProps } from './DineOutCard';
+export { DietaryAlertBar, type DietaryAlertBarProps } from './DietaryAlertBar';
+export { DietaryProfileSheet, type DietaryProfileSheetProps } from './DietaryProfileSheet';
+export { FeaturedNoteSheet, type FeaturedNoteSheetProps } from './FeaturedNoteSheet';
+export {
+  MealSlotSettingsSheet,
+  type MealSlotSettingsSheetProps,
+} from './MealSlotSettingsSheet';
+export { ReorderSheet, type ReorderSheetProps } from './ReorderSheet';
 export { StackScaffold, type StackScaffoldProps } from './StackScaffold';
 export { BlindboxModal, type BlindboxModalProps } from './BlindboxModal';
 export { Toast, ToastHost, type ToastProps } from './Toast';

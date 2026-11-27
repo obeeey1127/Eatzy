@@ -21,6 +21,7 @@ import {
 } from 'react-native';
 import {
   INGREDIENT_CATEGORY_LABELS,
+  formatErrandCarryText,
   type IngredientCategory,
   type ShoppingListItem,
 } from '@eatzy/shared';
@@ -35,7 +36,11 @@ import {
   TagBadge,
 } from '../../../src/components';
 import { mealSlotLabel } from '../../../src/services/mock-data';
-import { selectOrderById, useAppStore } from '../../../src/store/useAppStore';
+import {
+  selectOrderById,
+  selectShoppingSyncPending,
+  useAppStore,
+} from '../../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../../src/theme/tokens';
 
 const CATEGORY_EMOJI: Record<IngredientCategory, string> = {
@@ -85,6 +90,13 @@ export default function ShoppingListScreen() {
   const [moreOpen, setMoreOpen] = useState(false);
   const [includeBought, setIncludeBought] = useState(false);
   const [includePantry, setIncludePantry] = useState(false);
+  /** v2.4 顺路带菜：多选模式 + 已选条目 */
+  const [errandMode, setErrandMode] = useState(false);
+  const [errandIds, setErrandIds] = useState<string[]>([]);
+  /** v2.4 离线打勾待同步条数（0 时不显示徽标） */
+  const syncPending = useAppStore((state) => selectShoppingSyncPending(state, orderId));
+  const flushShoppingSyncQueue = useAppStore((state) => state.flushShoppingSyncQueue);
+  const [refreshing, setRefreshing] = useState(false);
 
   const pantryOpacity = useRef(new Animated.Value(0)).current;
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -92,6 +104,23 @@ export default function ShoppingListScreen() {
   useEffect(() => {
     void loadShoppingList(orderId);
   }, [orderId, loadShoppingList]);
+
+  /**
+   * v2.4：进入买菜清单页 + 下拉刷新都要顺带重放离线队列。
+   * 菜市场里信号断续，用户回来看一眼清单就是最自然的重试时机。
+   */
+  useEffect(() => {
+    void flushShoppingSyncQueue();
+  }, [flushShoppingSyncQueue, orderId]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([loadShoppingList(orderId), flushShoppingSyncQueue()]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   useEffect(() => {
     Animated.timing(pantryOpacity, {
@@ -232,6 +261,77 @@ export default function ShoppingListScreen() {
     }
   }
 
+  // ---------------------------------------------------------------- v2.4 顺路带菜
+
+  const errandItems = useMemo(
+    () => buyItems.filter((item) => errandIds.includes(item.id)),
+    [buyItems, errandIds],
+  );
+
+  /** 勾选若干未买食材 → `回家顺路带一下：大葱 1 根、嫩豆腐 1 盒`（shared 单源纯函数） */
+  const errandText = useMemo(
+    () =>
+      formatErrandCarryText(
+        errandItems.map((item) => ({
+          name: item.displayName ?? item.nameNormalized,
+          displayText: item.displayText,
+        })),
+      ),
+    [errandItems],
+  );
+
+  const toggleErrand = (itemId: string) => {
+    setErrandIds((current) =>
+      current.includes(itemId)
+        ? current.filter((id) => id !== itemId)
+        : [...current, itemId],
+    );
+  };
+
+  const exitErrand = () => {
+    setErrandMode(false);
+    setErrandIds([]);
+  };
+
+  /**
+   * P2-5：按钮文案必须与真实动作一致——web 是写剪贴板（复制），
+   * 原生端走系统分享面板（分享）。以前两边都写「复制」，原生用户点下去弹出分享面板会很困惑。
+   */
+  const errandActionLabel = Platform.OS === 'web' ? '复制顺路带菜' : '分享顺路带菜';
+
+  async function copyErrand() {
+    if (!errandText) {
+      return;
+    }
+    if (Platform.OS === 'web') {
+      try {
+        const clip = (
+          globalThis as {
+            navigator?: { clipboard?: { writeText?: (value: string) => Promise<void> } };
+          }
+        ).navigator?.clipboard;
+        if (clip?.writeText) {
+          await clip.writeText(errandText);
+          showToast('顺路带菜的文案已复制，粘贴发家人就行', 'success');
+          exitErrand();
+          return;
+        }
+      } catch {
+        // 落到下面的兜底提示
+      }
+      showToast('当前环境不支持一键复制，可长按下方预览文本复制', 'info');
+      return;
+    }
+    try {
+      // 原生端没有剪贴板依赖（不改 package.json 的硬约束）：
+      // 走系统分享面板，粘到微信里就是同一段文案，一只手也能完成
+      await Share.share({ message: errandText, title: '顺路带菜' });
+      exitErrand();
+    } catch {
+      showToast('没能调起系统分享，可以手动复制预览文本', 'warn');
+    }
+  }
+
   async function submitManual() {
     const name = manualName.trim();
     if (name.length === 0) {
@@ -282,48 +382,92 @@ export default function ShoppingListScreen() {
               list.pantryItems.length > 0 ? ` · 常备 ${list.pantryItems.length}` : ''
             }`
       }
+      refreshing={refreshing}
+      onRefresh={() => {
+        void handleRefresh();
+      }}
       headerRight={
-        buyItems.length > 0 && !allBought ? (
-          <Pressable onPress={() => markAllShoppingBought(orderId)} hitSlop={8}>
-            <Text style={styles.markAll}>全部已买</Text>
-          </Pressable>
-        ) : undefined
+        <View style={styles.headerRight}>
+          {/*
+            v2.4：队列非空才显示「待同步 N」；为 0 时一个像素都不占。
+            点一下手动重试——菜市场里用户最需要的是「再试一次」这个动作。
+          */}
+          {syncPending > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`还有 ${syncPending} 项待同步，点一下重试`}
+              onPress={() => {
+                void flushShoppingSyncQueue();
+              }}
+              style={styles.syncPill}
+            >
+              <Text style={styles.syncPillText}>待同步 {syncPending}</Text>
+            </Pressable>
+          ) : null}
+          {buyItems.length > 0 && !allBought ? (
+            <Pressable onPress={() => markAllShoppingBought(orderId)} hitSlop={8}>
+              <Text style={styles.markAll}>全部已买</Text>
+            </Pressable>
+          ) : null}
+        </View>
       }
       footer={
-        <>
-          {/*
-            T-042 提效：主按钮永远可点。菜市场里经常有几项买不到、或家里本来就有，
-            卡在「还剩 N 项没买」永远进不了厨房是最廉价的阻塞。
-            剩下几项直接写在按钮上，要一次性勾完右上角还有「全部已买」。
-          */}
-          <Button
-            label={
-              allBought
-                ? '进入厨房开始做菜 🔥'
-                : `直接去厨房做菜 🔥（未勾 ${remainingCount} 项）`
-            }
-            size="lg"
-            fullWidth
-            onPress={() => router.replace({ pathname: '/kitchen/cook/[orderId]', params: { orderId } })}
-          />
-          {/* v1.5 需求 #2 + #3：全页只保留唯一「发给家人买」入口，次级动作收进「更多 ⋯」保证按钮文字完整 */}
-          <View style={styles.footerRow}>
+        errandMode ? (
+          <>
+            <Text style={[typography.caption, styles.errandPreview]} numberOfLines={2}>
+              {errandText || '先勾几样要顺路带的食材'}
+            </Text>
             <Button
-              label="发给家人买"
-              variant="secondary"
-              size="md"
-              onPress={() => setShareOpen(true)}
-              style={styles.footerButton}
+              label={
+                errandItems.length > 0
+                  ? `📋 ${errandActionLabel}（${errandItems.length} 项）`
+                  : '还没选食材'
+              }
+              size="lg"
+              fullWidth
+              disabled={errandItems.length === 0}
+              onPress={() => {
+                void copyErrand();
+              }}
             />
+            <Button label="退出多选" variant="ghost" size="sm" onPress={exitErrand} />
+          </>
+        ) : (
+          <>
+            {/*
+              T-042 提效：主按钮永远可点。菜市场里经常有几项买不到、或家里本来就有，
+              卡在「还剩 N 项没买」永远进不了厨房是最廉价的阻塞。
+              剩下几项直接写在按钮上，要一次性勾完右上角还有「全部已买」。
+            */}
             <Button
-              label="更多 ⋯"
-              variant="secondary"
-              size="md"
-              onPress={() => setMoreOpen(true)}
-              style={styles.footerButton}
+              label={
+                allBought
+                  ? '进入厨房开始做菜 🔥'
+                  : `直接去厨房做菜 🔥（未勾 ${remainingCount} 项）`
+              }
+              size="lg"
+              fullWidth
+              onPress={() => router.replace({ pathname: '/kitchen/cook/[orderId]', params: { orderId } })}
             />
-          </View>
-        </>
+            {/* v1.5 需求 #2 + #3：全页只保留唯一「发给家人买」入口，次级动作收进「更多 ⋯」保证按钮文字完整 */}
+            <View style={styles.footerRow}>
+              <Button
+                label="发给家人买"
+                variant="secondary"
+                size="md"
+                onPress={() => setShareOpen(true)}
+                style={styles.footerButton}
+              />
+              <Button
+                label="更多 ⋯"
+                variant="secondary"
+                size="md"
+                onPress={() => setMoreOpen(true)}
+                style={styles.footerButton}
+              />
+            </View>
+          </>
+        )
       }
     >
       {buyItems.length === 0 && list.pantryItems.length === 0 ? (
@@ -354,6 +498,40 @@ export default function ShoppingListScreen() {
             </Card>
           ) : null}
 
+          {/* v2.4 顺路带菜入口：未买食材区上方一颗低调胶囊，不抢「全部已买」的位置 */}
+          {buyItems.length > 0 ? (
+            <View style={styles.errandRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: errandMode }}
+                accessibilityLabel={errandMode ? '退出顺路带菜多选' : '开始顺路带菜多选'}
+                onPress={() => {
+                  if (errandMode) {
+                    exitErrand();
+                    return;
+                  }
+                  setErrandMode(true);
+                  setErrandIds([]);
+                }}
+                style={[styles.errandPill, errandMode ? styles.errandPillActive : null]}
+              >
+                <Text
+                  style={[
+                    styles.errandPillText,
+                    errandMode ? styles.errandPillTextActive : null,
+                  ]}
+                >
+                  {errandMode ? `✓ 顺路带菜 · 已选 ${errandIds.length}` : '🛍 顺路带菜'}
+                </Text>
+              </Pressable>
+              {errandMode ? (
+                <Text style={[typography.caption, styles.errandHint]}>
+                  勾几样让家人顺路带回来
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+
           {list.groups.map((group) => (
             <Card key={group.category} padding={space.md} style={styles.groupCard}>
               <View style={styles.groupHeader}>
@@ -369,6 +547,10 @@ export default function ShoppingListScreen() {
                 <ShoppingRow
                   key={item.id}
                   item={item}
+                  // 顺路带菜只对「还没买」的条目有意义：已买的不需要再让别人带
+                  selectMode={errandMode && !item.isBought}
+                  selected={errandIds.includes(item.id)}
+                  onSelect={() => toggleErrand(item.id)}
                   onToggle={() => handleToggle(item)}
                   pantryActionLabel="家里有"
                   onTogglePantry={() => toggleShoppingItemPantry(orderId, item.id)}
@@ -568,24 +750,53 @@ function ShoppingRow({
   onToggle,
   pantryActionLabel,
   onTogglePantry,
+  selectMode = false,
+  selected = false,
+  onSelect,
 }: {
   item: ShoppingListItem;
   onToggle: () => void;
   pantryActionLabel?: string;
   onTogglePantry?: () => void;
+  /** v2.4 顺路带菜多选模式：整行变成「选中要让家人带的东西」，不触发买/不买 */
+  selectMode?: boolean;
+  selected?: boolean;
+  onSelect?: () => void;
 }) {
   const sources = Array.from(new Set(item.sources.map((source) => source.dishName)));
   return (
     <View style={styles.row}>
       <Pressable
         accessibilityRole="checkbox"
-        accessibilityState={{ checked: item.isBought }}
-        accessibilityLabel={`${item.displayName ?? item.nameNormalized} ${item.displayText}`}
-        onPress={onToggle}
+        accessibilityState={selectMode ? { checked: selected } : { checked: item.isBought }}
+        accessibilityLabel={
+          selectMode
+            ? `${item.displayName ?? item.nameNormalized} ${item.displayText}，${selected ? '已选入顺路带菜' : '未选入顺路带菜'}`
+            : `${item.displayName ?? item.nameNormalized} ${item.displayText}`
+        }
+        onPress={selectMode ? onSelect : onToggle}
         style={({ pressed }) => [styles.rowTapArea, pressed ? styles.rowPressed : null]}
       >
-        <View style={[styles.checkbox, item.isBought ? styles.checkboxDone : null]}>
-          {item.isBought ? <Text style={styles.checkMark}>✓</Text> : null}
+        <View
+          style={[
+            styles.checkbox,
+            selectMode ? styles.checkboxSelect : null,
+            selectMode
+              ? selected
+                ? styles.checkboxSelected
+                : null
+              : item.isBought
+                ? styles.checkboxDone
+                : null,
+          ]}
+        >
+          {selectMode ? (
+            selected ? (
+              <Text style={styles.checkMark}>✓</Text>
+            ) : null
+          ) : item.isBought ? (
+            <Text style={styles.checkMark}>✓</Text>
+          ) : null}
         </View>
         <View style={styles.rowMain}>
           <View style={styles.rowTitleLine}>
@@ -604,7 +815,7 @@ function ShoppingRow({
           {item.displayText}
         </Text>
       </Pressable>
-      {pantryActionLabel && onTogglePantry ? (
+      {!selectMode && pantryActionLabel && onTogglePantry ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`${item.displayName ?? item.nameNormalized} ${pantryActionLabel}`}
@@ -620,6 +831,71 @@ function ShoppingRow({
 }
 
 const styles = StyleSheet.create({
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
+  // v2.4 待同步徽标：极简小字，队列为空时完全不渲染
+  syncPill: {
+    paddingHorizontal: 10,
+    borderRadius: radius.pill,
+    backgroundColor: colors.amberWash,
+    borderWidth: hairline,
+    borderColor: colors.amber,
+    // P2-7：真实的 44pt 热区，不靠 hitSlop——headerRight 有固定高度，hitSlop 会被裁掉
+    minHeight: 44,
+    justifyContent: 'center',
+  },
+  syncPillText: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.amber,
+  },
+  errandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    flexWrap: 'wrap',
+  },
+  // v2.4 顺路带菜胶囊：44pt 真实热区
+  errandPill: {
+    minHeight: 44,
+    paddingHorizontal: space.md,
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgCard,
+    justifyContent: 'center',
+  },
+  errandPillActive: {
+    backgroundColor: colors.cinnabarWash,
+    borderColor: colors.cinnabar,
+  },
+  errandPillText: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.inkSoft,
+  },
+  errandPillTextActive: {
+    color: colors.cinnabar,
+  },
+  errandHint: {
+    color: colors.inkMuted,
+    flexShrink: 1,
+  },
+  errandPreview: {
+    color: colors.inkSoft,
+  },
+  checkboxSelect: {
+    borderRadius: radius.pill,
+  },
+  checkboxSelected: {
+    backgroundColor: colors.cinnabar,
+    borderColor: colors.cinnabar,
+  },
   markAll: {
     fontFamily: fonts.body,
     fontSize: 13,

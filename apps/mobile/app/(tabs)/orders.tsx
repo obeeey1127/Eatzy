@@ -35,6 +35,7 @@ import {
 import {
   Button,
   Card,
+  DineOutCard,
   EmptyState,
   FloatingCartBar,
   MealAttendancePanel,
@@ -64,6 +65,7 @@ import {
   selectActiveMembersStable,
   selectChefMenu,
   selectCurrentChef,
+  selectMealSlotSetting,
   selectMyAttendanceStatus,
   selectMyRole,
   selectSlotAttendance,
@@ -112,6 +114,11 @@ export default function OrdersScreen() {
   const clearCart = useAppStore((state) => state.clearCart);
   const showToast = useAppStore((state) => state.showToast);
   const loadMealAttendance = useAppStore((state) => state.loadMealAttendance);
+  /** v2.4「照这顿点」的一次性信号：进页面就把菜单浮层打开（P1-5） */
+  const pendingOpenOrderSheet = useAppStore((state) => state.pendingOpenOrderSheet);
+  const consumePendingOpenOrderSheet = useAppStore(
+    (state) => state.consumePendingOpenOrderSheet,
+  );
 
   // 需求 5：日期必须跟着真实时间走。这个页面常驻 Tab，写死一次的话
   // 跨过 0 点后昨天那批卡片会一直挂着。
@@ -278,6 +285,14 @@ export default function OrdersScreen() {
   const selectedSlot = useAppStore((state) =>
     selectSlotAttendance(state, selectedDate, selectedMeal),
   );
+  /**
+   * v2.4：本餐是否外出聚餐。外出时三餐页必须整块隐藏「🏠 回家吃饭吗」询问区
+   * 和底部点菜按钮——饭不在家吃，这两块都是纯误导。
+   */
+  const selectedSetting = useAppStore((state) =>
+    selectMealSlotSetting(state, selectedDate, selectedMeal),
+  );
+  const selectedDineOut = selectedSetting.dineOut;
   const activeMembers = useAppStore(selectActiveMembersStable);
 
   /** 我自己是不是长期异地成员（决定「暂行回家」要不要提前 +1 道菜） */
@@ -353,6 +368,7 @@ export default function OrdersScreen() {
   const canOrderHere =
     myStatus === 'DINING' &&
     !selectedSlotState.ended &&
+    !selectedDineOut &&
     (selectedOrder === null || selectedOrder.status === 'OPEN');
 
   const cartOnThisSlot = cartMealDate === selectedDate && cartMealType === selectedMeal;
@@ -375,6 +391,77 @@ export default function OrdersScreen() {
   const openSheet = (view: MealOrderSheetView) => {
     setSheetView(view);
   };
+
+  /**
+   * v2.4：本餐被标记外出时，正在打开的点菜单必须立刻收掉——
+   * 否则用户还能在「外出聚餐」状态下继续挑菜，提交只会撞 E4018。
+   */
+  useEffect(() => {
+    if (selectedDineOut && sheetView !== null) {
+      setSheetView(null);
+      setPendingSelfDining(null);
+    }
+  }, [selectedDineOut, sheetView]);
+
+  /**
+   * v2.4「照这顿点」：记录页把菜写进购物车并切到目标餐次后跳到这里，
+   * 三餐页要自动对齐到那餐，用户不需要再自己点胶囊找。
+   */
+  useEffect(() => {
+    if (cart.length === 0 && cartWishes.length === 0) {
+      return;
+    }
+    if (cartMealDate === selectedDate && cartMealType === selectedMeal) {
+      return;
+    }
+    if (cartMealDate !== today && cartMealDate !== tomorrow) {
+      return;
+    }
+    hasAutoAlignedRef.current = true;
+    setSelectedDate(cartMealDate);
+    setSelectedMeal(cartMealType);
+  }, [
+    cart.length,
+    cartMealType,
+    cartMealDate,
+    cartWishes.length,
+    selectedDate,
+    selectedMeal,
+    today,
+    tomorrow,
+  ]);
+
+  /**
+   * v2.4 P1-5（docs/07 §4.6 第 5 步）：「照这顿点」写完购物车并跳到本页后，
+   * 直接切到目标餐次并打开菜单浮层让用户预选确认。
+   *
+   * 判断能不能打开必须读 store 的**最新**快照而不是本页的 `selectedDineOut` /
+   * `selectedSlotState`：信号到达的这一次渲染里，`selectedDate` 还停在上一餐。
+   * 已外出或已结束的餐次不弹（弹出来也只会撞 E4018 / E4001），但信号一律消费掉，
+   * 否则下次进本页会莫名其妙弹菜单。
+   */
+  useEffect(() => {
+    if (!pendingOpenOrderSheet) {
+      return;
+    }
+    const { mealDate, mealType } = pendingOpenOrderSheet;
+    const store = useAppStore.getState();
+    const familyId = store.activeFamilyId;
+    const orders = familyId ? store.ordersByFamily[familyId] ?? [] : [];
+    // 双保险：O22 计划优先，缺失时读 O18 slot 上同名字段（与服务端下发一致）
+    const setting = selectMealSlotSetting(store, mealDate, mealType);
+    const slot = selectSlotAttendance(store, mealDate, mealType);
+    const dineOut = setting.dineOut || slot?.dineOut === true;
+    const ended = isMealSlotEnded(mealDate, mealType, orders).ended;
+    hasAutoAlignedRef.current = true;
+    setSelectedDate(mealDate);
+    setSelectedMeal(mealType);
+    setPendingSelfDining(null);
+    consumePendingOpenOrderSheet();
+    if (!dineOut && !ended) {
+      setSheetView('MENU');
+    }
+  }, [consumePendingOpenOrderSheet, pendingOpenOrderSheet]);
 
   /**
    * v2.0 A1：改「不回家」前必须二次确认。
@@ -789,6 +876,8 @@ function MealBoard({
 }: MealBoardProps) {
   const mealLabel = mealSlotLabel(mealDate, mealType);
   const slot = useAppStore((state) => selectSlotAttendance(state, mealDate, mealType));
+  /** v2.4：本餐外出聚餐（餐厅 / 备注 + 任意家庭成员可补记一句） */
+  const slotSetting = useAppStore((state) => selectMealSlotSetting(state, mealDate, mealType));
   const myStatus = useAppStore((state) => selectMyAttendanceStatus(state, mealDate, mealType));
   const showToast = useAppStore((state) => state.showToast);
   const setMyServeTime = useAppStore((state) => state.setMyServeTime);
@@ -834,6 +923,24 @@ function MealBoard({
           (wish) => wish.requesterId === userId && wish.status !== 'DECLINED',
         )),
   );
+
+  /**
+   * v2.4：外出聚餐时整块换成外出卡片。
+   * 这里必须 return 在「🏠 回家吃饭吗」之前：饭都不在家吃，
+   * 再问他回不回家、再给点菜入口，是这一版明确要消灭的误导。
+   */
+  if (slotSetting.dineOut) {
+    return (
+      <View style={styles.board}>
+        <DineOutCard
+          mealDate={mealDate}
+          mealType={mealType}
+          venueName={slotSetting.venueName}
+          dineOutNote={slotSetting.dineOutNote}
+        />
+      </View>
+    );
+  }
 
   return (
     <View style={styles.board}>

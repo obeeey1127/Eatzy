@@ -19,6 +19,7 @@ import type {
   ExternalLink,
   Family,
   FamilyMember,
+  MealSlotSetting,
   MealType,
   MealOrder,
   Notification,
@@ -319,6 +320,9 @@ export function createMockUser(): UserProfile {
     avatarUrl: null,
     status: 'active',
     deleteRequestedAt: null,
+    // v2.4：大厨自己先不设忌口，进「我的」页可立刻试一次 A11
+    dietaryAvoidTags: [],
+    dietaryNote: null,
     createdAt: iso(1, 9),
   };
 }
@@ -347,6 +351,9 @@ export function createMockMemberProfile(userId: string): UserProfile {
     email: DEMO_EMAIL[member.userId] ?? MOCK_DEMO_ACCOUNT.email,
     nickname: member.nickname,
     avatarUrl: member.avatarUrl,
+    // 切身份时忌口档案跟着走：否则切到小宝后「我的常驻忌口」显示的是大厨的空档案
+    dietaryAvoidTags: member.dietaryAvoidTags ?? [],
+    dietaryNote: member.dietaryNote ?? null,
   };
 }
 
@@ -382,6 +389,9 @@ export function createMockMembers(): FamilyMember[] {
       isAwayFromChef: false,
       isLongTermAway: false,
       awaySince: null,
+      // v2.4 忌口种子：厨房提醒条一进演示就有东西可看（含标签 + 自由备注两种形态）
+      dietaryAvoidTags: ['少油少盐'],
+      dietaryNote: '汤别太咸',
     },
     {
       id: MEMBER_KID_ID,
@@ -397,6 +407,9 @@ export function createMockMembers(): FamilyMember[] {
       isAwayFromChef: false,
       isLongTermAway: false,
       awaySince: null,
+      // v2.4：小宝不吃香菜 —— 厨房页 / 做菜页的忌口提醒条由此汇总
+      dietaryAvoidTags: ['不吃香菜'],
+      dietaryNote: null,
     },
     {
       // v2.3：14 天前起常居上海，早已超过 7 天阈值 → 移出常住人口，点菜上限只剩 3 道
@@ -413,6 +426,8 @@ export function createMockMembers(): FamilyMember[] {
       isAwayFromChef: true,
       isLongTermAway: true,
       awaySince: new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString(),
+      dietaryAvoidTags: [],
+      dietaryNote: null,
     },
   ];
 }
@@ -1025,7 +1040,22 @@ function toDishSummary(detail: DishDetail): DishSummary {
 }
 
 export function createMockDishes(): DishSummary[] {
-  return createMockDishDetails().map(toDishSummary);
+  const today = todayCalendarDate();
+  return createMockDishDetails().map((detail) => {
+    const summary = toDishSummary(detail);
+    // v2.4 今日推荐种子：故意选**大厨名下、且当前没有出现在种子订单里**的清蒸鲈鱼，
+    // 这样食客一打开菜单就能看到真正的「置顶 + 小徽标 + 冰箱剩半颗白菜」，
+    // 而不是被「家人已选」的置灰卡挡住效果。
+    if (detail.id === DISH_IDS.bass) {
+      return {
+        ...summary,
+        featuredDate: today,
+        featuredToday: true,
+        featuredNote: '冰箱剩半颗白菜',
+      };
+    }
+    return summary;
+  });
 }
 
 // ---------------------------------------------------------------- 点单
@@ -1583,6 +1613,54 @@ export const MOCK_INVITE = {
   maxUses: 20,
   usedCount: 2,
 } as const;
+
+// ---------------------------------------------------------------- 餐次计划（v2.4）
+
+/** 一条「未外出」的餐次设置：外出一律走这个空态，避免各处手写六个 null */
+export function emptyMealSlotSetting(
+  familyId: string,
+  mealDate: string,
+  mealType: MealType,
+): MealSlotSetting {
+  const stamp = new Date().toISOString();
+  return {
+    familyId,
+    mealDate,
+    mealType,
+    dineOut: false,
+    venueName: null,
+    dineOutNote: null,
+    guestCount: 0,
+    dineOutSetBy: null,
+    dineOutSetByName: null,
+    dineOutSetAt: null,
+    updatedAt: stamp,
+  };
+}
+
+/**
+ * 演示用的餐次计划种子。
+ * 只种**昨天晚餐外出**一条：今天的三餐保持可点菜，用户想试 O23/O24 随时能点；
+ * 而记录页往前翻一天就能看到真实的外出卡片（含地点 + 备注 + 补记入口）。
+ */
+export function createMockMealSlotSettings(): MealSlotSetting[] {
+  const mealDate = addDaysToCalendarDate(todayCalendarDate(), -1);
+  return [
+    {
+      familyId: MOCK_FAMILY_ID,
+      mealDate,
+      mealType: 'DINNER',
+      dineOut: true,
+      venueName: '海底捞（万象城店）',
+      dineOutNote: '给妈妈补过生日，锅底点了鸳鸯',
+      guestCount: 0,
+      dineOutSetBy: CHEF_ID,
+      dineOutSetByName: '王建国',
+      dineOutSetAt: `${mealDate}T17:20:00.000+08:00`,
+      updatedAt: `${mealDate}T17:20:00.000+08:00`,
+    },
+  ];
+}
 
 // ---------------------------------------------------------------- 盲盒推荐
 

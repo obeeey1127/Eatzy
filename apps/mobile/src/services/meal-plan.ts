@@ -342,11 +342,15 @@ export function memberRegionFields(
 /**
  * 本餐点菜道数上限：把「成员 + 本餐表态」投影成 shared 的入参再算。
  * 前后端同一份 `computeHouseholdDishCap`，Mock 单机与线上不会出现两个上限。
+ *
+ * v2.4：`guestCount`（今日有客 +N）必须透传，否则「本餐上限将变为 X 道」的
+ * 实时预览会和后端真正拦截的上限对不上。
  */
 export function householdDishCap(
   members: readonly RegionMemberLike[],
   statusOf: (userId: string) => AttendanceDisplayStatus,
   chefRegion?: string | null,
+  options?: { guestCount?: number },
 ): HouseholdDishCap {
   const entries: DishCapMemberInput[] = members.map((member) => ({
     userId: member.userId,
@@ -354,7 +358,7 @@ export function householdDishCap(
     status: statusOf(member.userId),
     isLongTermAway: memberRegionFields(member, chefRegion).isLongTermAway,
   }));
-  return computeHouseholdDishCap(entries);
+  return computeHouseholdDishCap(entries, { guestCount: options?.guestCount });
 }
 
 /**
@@ -363,6 +367,8 @@ export function householdDishCap(
  */
 export function slotDishCap(slot: {
   members: readonly (RegionMemberLike & { status: AttendanceDisplayStatus })[];
+  /** v2.4 本餐访客数（0..12），与后端 `computeDishCapForSlot({ guestCount })` 同源 */
+  guestCount?: number;
 }): HouseholdDishCap {
   return householdDishCap(
     slot.members,
@@ -371,6 +377,7 @@ export function slotDishCap(slot: {
       return entry?.status ?? 'UNCONFIRMED';
     },
     slot.members.find((member) => member.role === 'CHEF')?.lastRegion ?? null,
+    { guestCount: slot.guestCount ?? 0 },
   );
 }
 
@@ -384,15 +391,22 @@ export function resolveDishLimit(params: {
   members: readonly RegionMemberLike[];
   slot?: {
     dishLimit?: number;
+    guestCount?: number;
     members: readonly (RegionMemberLike & { status: AttendanceDisplayStatus })[];
   } | null;
   requesterId?: string | null;
   vouchRequesterAsDining?: boolean;
+  /**
+   * v2.4：访客数的权威来源。大厨在浮层里刚把 +N 调大、O18 还没回包时，
+   * 调用方传这个值就能立刻预览新上限；不传则用 slot 上的 guestCount。
+   */
+  guestCount?: number;
 }): number {
   const { members, slot, requesterId, vouchRequesterAsDining = false } = params;
   if (!vouchRequesterAsDining && slot?.dishLimit !== undefined) {
     return slot.dishLimit;
   }
+  const guestCount = params.guestCount ?? slot?.guestCount ?? 0;
   const sourceMembers = slot && slot.members.length > 0 ? slot.members : members;
   const chefRegion =
     sourceMembers.find((member) => member.role === 'CHEF')?.lastRegion ??
@@ -414,6 +428,7 @@ export function resolveDishLimit(params: {
       return baseStatus;
     },
     chefRegion,
+    { guestCount },
   ).dishLimit;
 }
 

@@ -11,6 +11,7 @@ import {
   DISH_CATEGORIES,
   DISH_CATEGORY_LABELS,
   dishMatchesMealType,
+  isFeaturedToday,
   type DishCategory,
   type DishSummary,
 } from '@eatzy/shared';
@@ -19,13 +20,16 @@ import {
   Button,
   Card,
   EmptyState,
+  FeaturedNoteSheet,
   SegmentedSwipePager,
   TabScaffold,
   TagBadge,
 } from '../../src/components';
+import { todayCalendarDate } from '../../src/services/mock-data';
 import {
   selectActiveMembersStable,
   selectMyDishes,
+  selectMyRole,
   selectOtherFamilyDishes,
   useAppStore,
 } from '../../src/store/useAppStore';
@@ -77,7 +81,12 @@ export default function DishesScreen() {
   const members = useAppStore(selectActiveMembersStable);
   const dishDetails = useAppStore((state) => state.dishDetails);
 
+  /** v2.4：只有大厨能给自己名下菜品设「今日推荐」 */
+  const myRole = useAppStore(selectMyRole);
+
   const [scope, setScope] = useState<LibraryScope>('MINE');
+  /** v2.4 今日推荐浮层（D8）：null = 关闭 */
+  const [featuredDish, setFeaturedDish] = useState<DishSummary | null>(null);
   const [selectedMemberId, setSelectedMemberId] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<DishCategory | 'ALL'>('ALL');
   const [mealTypeFilter, setMealTypeFilter] = useState<MealFilterKey>('ALL');
@@ -295,6 +304,34 @@ export default function DishesScreen() {
                         </Text>
                       ) : null}
                     </View>
+                    {/*
+                      v2.4 今日推荐：仅「大厨 + 自己名下菜品」显示入口。
+                      已是今日推荐时把理由一起写在胶囊里，一眼看到现在推荐的是什么。
+                    */}
+                    {myRole === 'CHEF' && dish.createdBy === userId ? (
+                      isFeaturedToday(dish.featuredDate, todayCalendarDate()) ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`修改「${dish.name}」的今日推荐`}
+                          onPress={() => setFeaturedDish(dish)}
+                          style={[styles.featuredPill, styles.featuredPillActive]}
+                        >
+                          <Text style={styles.featuredPillTextActive} numberOfLines={1}>
+                            ⭐ 今日推荐{dish.featuredNote ? ` · ${dish.featuredNote}` : ''}
+                          </Text>
+                        </Pressable>
+                      ) : (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`把「${dish.name}」设为今日推荐`}
+                          onPress={() => setFeaturedDish(dish)}
+                          style={styles.featuredPill}
+                        >
+                          <Text style={styles.featuredPillText}>☆ 设为今日推荐</Text>
+                        </Pressable>
+                      )
+                    ) : null}
+
                     {dish.myNotes ? (
                       <Text style={[typography.caption, styles.notes]} numberOfLines={2}>
                         {dish.myNotes}
@@ -437,11 +474,46 @@ export default function DishesScreen() {
             : renderDishCards(otherDishes, filteredFamily, 'FAMILY')
         }
       />
+
+      {/* v2.4 今日推荐浮层：填一句 ≤30 字的小字，或取消推荐 */}
+      <FeaturedNoteSheet
+        visible={featuredDish !== null}
+        onClose={() => setFeaturedDish(null)}
+        dish={featuredDish}
+      />
     </TabScaffold>
   );
 }
 
 const styles = StyleSheet.create({
+  // v2.4 今日推荐胶囊：44pt 真实热区（写在卡片内部，不靠父级 hitSlop）
+  featuredPill: {
+    alignSelf: 'flex-start',
+    marginTop: 4,
+    minHeight: 44,
+    paddingHorizontal: space.sm,
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgSunken,
+    justifyContent: 'center',
+  },
+  featuredPillActive: {
+    backgroundColor: colors.amberWash,
+    borderColor: colors.amber,
+  },
+  featuredPillText: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.inkSoft,
+  },
+  featuredPillTextActive: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.amber,
+  },
   pageContent: {
     gap: space.sm,
   },

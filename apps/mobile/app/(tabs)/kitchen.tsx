@@ -17,6 +17,7 @@ import {
   MEAL_TYPE_LABELS,
   QUICK_SERVE_TIMES_BY_MEAL,
   dishMatchesMealType,
+  mealSlotKey,
   type DishSummary,
   type MealOrder,
   type MealType,
@@ -30,10 +31,13 @@ import {
   BottomSheet,
   Button,
   Card,
+  DietaryAlertBar,
+  DineOutCard,
   DiningMetaBar,
   EmptyState,
   ItemStatusTag,
   MealAttendancePanel,
+  MealSlotSettingsSheet,
   OrderStatusTag,
   OrderWishes,
   SegmentedCapsule,
@@ -50,9 +54,10 @@ import {
   addDaysToCalendarDate,
 } from '../../src/services/mock-data';
 import { useTodayCalendarDate } from '../../src/hooks/useTodayCalendarDate';
-import { confirmAction } from '../../src/services/confirm';
+import { confirmAction, confirmDestructive } from '../../src/services/confirm';
 import { myExpectedServeTime } from '../../src/services/meal-plan';
 import {
+  mergeMealSlotSetting,
   selectMyAttendanceStatus,
   selectMyDishes,
   selectMyRole,
@@ -119,6 +124,9 @@ export default function KitchenScreen() {
   const [addDishScope, setAddDishScope] = useState<'SLOT' | 'ALL'>('SLOT');
   /** 「更多 ⋯」：把餐次记录 / 厨师交接这类次级管理入口收进浮层，首屏让给今日餐次 */
   const [moreOpen, setMoreOpen] = useState(false);
+  /** v2.4 餐次计划浮层（外出 / 今日有客 / 全天外出） */
+  const [slotPlanOpen, setSlotPlanOpen] = useState(false);
+  const [revokingDineOut, setRevokingDineOut] = useState(false);
   const [addBusy, setAddBusy] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<MealOrder | null>(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -154,6 +162,11 @@ export default function KitchenScreen() {
   );
 
   const unfinishedCount = useAppStore(selectUnfinishedOrderCount);
+  /** v2.4 餐次计划表：按餐次判断「外出」「+N 位客人」 */
+  const mealSlotSettingsByFamily = useAppStore((state) => state.mealSlotSettingsByFamily);
+  /** P1-2 兜底层：O22 还没拉到时用出勤 slot 上同名下发字段顶上 */
+  const attendanceByFamily = useAppStore((state) => state.attendanceByFamily);
+  const updateMealSlotSetting = useAppStore((state) => state.updateMealSlotSetting);
 
   /**
    * 离当前时间点最近的一餐：首次进入厨房时自动落在对应日期与餐次。
@@ -231,6 +244,24 @@ export default function KitchenScreen() {
   }, [boardOrders, selectedDate]);
 
   const focusedOrder = orderByMeal.get(selectedMeal) ?? null;
+
+  /**
+   * v2.4：某餐次的计划（外出/访客）。
+   * P1-2：O22 还没拉到（真机冷启动 / 换设备）时，必须用 O18 slot 上的同名字段兜底，
+   * 否则厨房会把「今天已外出」当成「在家没安排」，给出一张等着开火的空卡。
+   */
+  const settingFor = (mealDate: string, mealType: MealType) =>
+    mergeMealSlotSetting(
+      activeFamilyId,
+      mealSlotSettingsByFamily,
+      attendanceByFamily,
+      mealDate,
+      mealType,
+    );
+
+  const selectedSetting = settingFor(selectedDate, selectedMeal);
+  const selectedDineOut = selectedSetting?.dineOut === true;
+  const selectedGuestCount = selectedSetting?.guestCount ?? 0;
 
   /**
    * v1.7：当前选中的这一餐是否已结束（已过当天截单时刻，或这一餐已经收尾）。
@@ -458,6 +489,38 @@ export default function KitchenScreen() {
     setCancelReason('');
   };
 
+  /**
+   * v2.4 撤销外出：只有大厨在厨房页能撤回。
+   * 必须二次确认并说清「原订单不会自动恢复」——这是用户最容易误解的一点。
+   */
+  const revokeDineOut = async (mealDate: string, mealType: MealType) => {
+    if (revokingDineOut) {
+      return;
+    }
+    const confirmed = await confirmDestructive({
+      title: '撤销本餐外出？',
+      message: '撤销后本餐恢复可点菜，家人可以重新点单；被取消的原订单不会自动恢复。',
+      confirmLabel: '撤销外出',
+      cancelLabel: '保持外出',
+    });
+    if (!confirmed) {
+      return;
+    }
+    setRevokingDineOut(true);
+    const result = await updateMealSlotSetting({
+      mealDate,
+      mealType,
+      dineOut: false,
+      venueName: null,
+      dineOutNote: null,
+    });
+    setRevokingDineOut(false);
+    showToast(
+      result.ok ? '本餐已恢复可点菜，原订单不会自动恢复' : result.message,
+      result.ok ? 'success' : 'warn',
+    );
+  };
+
   return (
     <TabScaffold
       title="厨房看板"
@@ -515,6 +578,33 @@ export default function KitchenScreen() {
         </View>
       }
     >
+      {/*
+        v2.4 餐次计划入口：大厨在这里一行搞定「本餐外出 / 今日有客」。
+        零冗余：未外出时只显示「餐次计划」一颗胶囊；没客人就不会出现 +0。
+      */}
+      <View style={styles.planRow}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${mealSlotLabel(selectedDate, selectedMeal)}的餐次计划`}
+          onPress={() => setSlotPlanOpen(true)}
+          style={({ pressed }) => [styles.planPill, pressed ? styles.planPillPressed : null]}
+        >
+          <Text style={styles.planPillText}>⚙️ 餐次计划</Text>
+        </Pressable>
+        {selectedDineOut ? (
+          <View style={[styles.planPill, styles.planPillActive]}>
+            <Text style={styles.planPillActiveText}>
+              🍜 外出{selectedSetting?.venueName ? ` · ${selectedSetting.venueName}` : ''}
+            </Text>
+          </View>
+        ) : null}
+        {selectedGuestCount > 0 ? (
+          <View style={[styles.planPill, styles.guestPill]}>
+            <Text style={styles.guestPillText}>+{selectedGuestCount} 位客人</Text>
+          </View>
+        ) : null}
+      </View>
+
       {/* 大胶囊包裹早/中/晚 + 左右滑动切换餐次卡片（滑块跟手滑动） */}
       <SegmentedSwipePager
         options={mealOptions}
@@ -529,6 +619,36 @@ export default function KitchenScreen() {
         tone="ink"
         size="md"
         renderPage={(option) => {
+          /**
+           * v2.4：本餐外出时整块换成「🍜 本餐外出聚餐」卡片。
+           * 饭都不在家吃，还渲染「点菜 / 开火」空态就是纯误导。
+           */
+          const optionSetting = settingFor(selectedDate, option.key);
+          if (optionSetting?.dineOut) {
+            /**
+             * P2-10：餐次结束后「撤销外出」是必然失败的硬门禁（服务端 E4019）。
+             * 已结束就不给这颗胶囊，别让大厨点了才收到一句「这一餐已经结束了」，
+             * 但「补记一句」仍然保留——餐次结束后补笔记本身是合法动作。
+             */
+            const optionEnded = isMealSlotEnded(selectedDate, option.key, sortedOrders).ended;
+            return (
+              <DineOutCard
+                mealDate={selectedDate}
+                mealType={option.key}
+                venueName={optionSetting.venueName}
+                dineOutNote={optionSetting.dineOutNote}
+                onRevoke={
+                  optionEnded
+                    ? undefined
+                    : () => {
+                        // 显式传参：不要依赖 selectedMeal 的异步更新，否则可能撤错餐次
+                        void revokeDineOut(selectedDate, option.key);
+                      }
+                }
+                revokeBusy={revokingDineOut}
+              />
+            );
+          }
           const mealOrder = orderByMeal.get(option.key) ?? null;
           if (mealOrder) {
             return renderOrder(mealOrder);
@@ -658,6 +778,34 @@ export default function KitchenScreen() {
           ))
         )}
       </BottomSheet>
+
+      {/* v2.4 餐次计划：外出 / 今日有客 / 今日全天外出 */}
+      <MealSlotSettingsSheet
+        visible={slotPlanOpen}
+        onClose={() => setSlotPlanOpen(false)}
+        mealDate={selectedDate}
+        mealType={selectedMeal}
+        slotEnded={slotEnded}
+        orderStatus={
+          sortedOrders.find(
+            (order) =>
+              order.mealDate === selectedDate &&
+              order.mealType === selectedMeal &&
+              order.status !== 'CANCELLED',
+          )?.status ?? null
+        }
+        todayOrderStatus={Object.fromEntries(
+          MEAL_TYPES.map((mealType) => [
+            mealType,
+            sortedOrders.find(
+              (order) =>
+                order.mealDate === selectedDate &&
+                order.mealType === mealType &&
+                order.status !== 'CANCELLED',
+            )?.status ?? null,
+          ]),
+        )}
+      />
 
       {/* 更多 ⋯：厨师交接这类次级管理入口收进浮层（餐次记录已是底部 Tab） */}
       <BottomSheet
@@ -1212,6 +1360,12 @@ function KitchenOrderCard({
         </View>
       </Pressable>
 
+      {/*
+        v2.4 忌口提醒：只有本餐「确认回家吃饭」的成员有忌口时才渲染，
+        没有就完全不占行（零噪点）。暖琥珀一行小字，不抢主按钮。
+      */}
+      <DietaryAlertBar alerts={attendance?.dietaryAlerts ?? null} />
+
       {/* v1.8 就餐确认：本餐到底几人在家吃，决定备菜份量 */}
       <MealAttendancePanel
         slot={attendance}
@@ -1615,6 +1769,52 @@ function AddDishRow({ dish, disabled, added, onAdd }: AddDishRowProps) {
 }
 
 const styles = StyleSheet.create({
+  // v2.4 餐次计划入口行：胶囊真实 44pt 高
+  planRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    flexWrap: 'wrap',
+  },
+  planPill: {
+    minHeight: 44,
+    paddingHorizontal: space.sm,
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgCard,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  planPillPressed: {
+    backgroundColor: colors.bgSunken,
+  },
+  planPillText: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.inkSoft,
+  },
+  planPillActive: {
+    backgroundColor: colors.cinnabarWash,
+    borderColor: colors.cinnabar,
+  },
+  planPillActiveText: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.cinnabar,
+  },
+  guestPill: {
+    backgroundColor: colors.amberWash,
+    borderColor: colors.amber,
+  },
+  guestPillText: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.amber,
+  },
   // 吸顶区：日期胶囊 + 早/中/晚胶囊紧凑并列
   stickyStack: {
     gap: space.xs,

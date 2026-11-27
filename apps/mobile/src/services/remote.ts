@@ -38,8 +38,10 @@ import {
   UploadImageResponseSchema,
   normalizeDishMealTypes,
   type AuthSessionResponse,
+  type BulkDineOutResponse,
   type ChefHandoverListResponse,
   type ChefHandoverRequest,
+  type DietaryAvoidTag,
   type DishDetail,
   type DishScope,
   type DishSummary,
@@ -52,6 +54,7 @@ import {
   type MarkNotificationReadResponse,
   type MealOrder,
   type MealSlotAttendance,
+  type MealSlotSetting,
   type MealType,
   type NotificationListResponse,
   type OrderWish,
@@ -73,6 +76,7 @@ import {
   familyApi,
   getApiClientConfig,
   handoverApi,
+  mealSlotApi,
   orderApi,
   request,
 } from './api-client';
@@ -169,6 +173,15 @@ export async function logoutRemote(refreshToken: string | null): Promise<void> {
 /** A10：忘记密码（发重置邮件） */
 export async function passwordResetRemote(email: string): Promise<void> {
   await authApi.passwordReset(email);
+}
+
+/** A11：设置本人常驻忌口胶囊 + 自由备注（家庭内可见） */
+export async function updateDietaryRemote(body: {
+  dietaryAvoidTags: DietaryAvoidTag[];
+  dietaryNote?: string | null;
+}): Promise<AuthSessionResponse['user']> {
+  const result = await authApi.dietary(body);
+  return result.user;
 }
 
 // ------------------------------------------------------------------ 家庭
@@ -319,6 +332,16 @@ export async function updateDishRemote(
 export async function deleteDishRemote(familyId: string, dishId: string): Promise<void> {
   // D5：软删除。路径与 dishes.detail 相同，换 DELETE
   await requestVoid(API_ROUTES.dishes.detail(familyId, dishId), { method: 'DELETE' });
+}
+
+/** D8：设置 / 取消「今日推荐」（仅大厨且仅自己名下菜品） */
+export async function setDishFeaturedRemote(
+  familyId: string,
+  dishId: string,
+  body: { featured: boolean; featuredNote?: string | null },
+): Promise<DishSummary> {
+  const result = await dishApi.featured(familyId, dishId, body);
+  return withDishMealTypes(result.dish);
 }
 
 export interface UploadableImage {
@@ -714,6 +737,56 @@ export async function fastApproveOrderRemote(
   );
 }
 
+// ------------------------------------------------------------------ 餐次计划（v2.4 O22–O25）
+
+/** O22：按单日或区间读餐次计划（外出 / 访客）。 */
+export async function listMealSlotSettingsRemote(
+  familyId: string,
+  query: { date?: string; fromDate?: string; toDate?: string },
+): Promise<MealSlotSetting[]> {
+  const result = await mealSlotApi.list(familyId, query);
+  return result.settings;
+}
+
+/** O23：单餐次 upsert。响应带回被取消的订单 id（无则 null），供 Toast 说清楚。 */
+export async function updateMealSlotSettingRemote(
+  familyId: string,
+  body: {
+    mealDate: string;
+    mealType: MealType;
+    dineOut?: boolean;
+    venueName?: string | null;
+    dineOutNote?: string | null;
+    guestCount?: number;
+    confirmCancelExisting?: boolean;
+  },
+): Promise<{ setting: MealSlotSetting; cancelledOrderId: string | null }> {
+  return mealSlotApi.update(familyId, body);
+}
+
+/** O24：批量外出（部分成功，非原子），逐餐次返回结果。 */
+export async function bulkDineOutRemote(
+  familyId: string,
+  body: {
+    mealDate: string;
+    mealTypes?: MealType[];
+    venueName?: string | null;
+    dineOutNote?: string | null;
+    confirmCancelExisting?: boolean;
+  },
+): Promise<BulkDineOutResponse> {
+  return mealSlotApi.bulkDineOut(familyId, body);
+}
+
+/** O25：任意家庭成员补记外出备注（允许餐次结束后补记）。 */
+export async function updateDineOutNoteRemote(
+  familyId: string,
+  body: { mealDate: string; mealType: MealType; dineOutNote: string | null },
+): Promise<MealSlotSetting> {
+  const result = await mealSlotApi.updateDineOutNote(familyId, body);
+  return result.setting;
+}
+
 /** 一次性把「家庭 → 菜库 → 订单 → 清单 → 交接」全量拉回来（登录成功 / 冷启动 / WS 断线重连后校正） */
 export interface RemoteWorkspace {
   families: Family[];
@@ -726,12 +799,17 @@ export interface RemoteWorkspace {
   handoverHistory: ChefHandoverRequest[];
   /** v1.8：今天 + 明天的三餐出勤表（拉不到时为空数组，不阻断整页） */
   attendance: MealSlotAttendance[];
+  /**
+   * v2.4 O22：今天 + 明天的餐次计划（外出 / 访客）。
+   * 拉不到时为空数组——此时页面会用 O18 slot 上的同名字段兜底，不是死路。
+   */
+  mealSlotSettings: MealSlotSetting[];
 }
 
 export async function loadWorkspaceRemote(familyId: string): Promise<RemoteWorkspace> {
   // v1.5：默认只拉「当天 + 进行中」的餐次。历史订单去「餐次记录」按日期区间杬需查，
   // 不然一个用了半年的家庭每次冷启动都要拖几百单回来，首屏还特别慢。
-  const [families, members, dishes, orders, handovers] = await Promise.all([
+  const [families, members, dishes, orders, handovers, mealSlotSettings] = await Promise.all([
     listFamiliesRemote(),
     listMembersRemote(familyId),
     listDishesRemote(familyId, 'ALL'),
@@ -741,6 +819,15 @@ export async function loadWorkspaceRemote(familyId: string): Promise<RemoteWorks
     }),
     // 交接列表拉不到不该阻断整页（老版本后端没有 F9 时也能正常用菜库与点单）
     handoverApi.list(familyId).catch(() => null),
+    /**
+     * v2.4 P1-2：冷启动 / 跨设备时「外出 / 有客」必须一进来就正确。
+     * 只看出勤 slot 不够稳（老版本后端 / 竞态下可能没有这几个字段），
+     * 所以与工作区并行拉一次 O22；失败静默降级，绝不能拖慢或卡死首屏。
+     */
+    listMealSlotSettingsRemote(familyId, {
+      fromDate: todayCalendarDate(),
+      toDate: addDaysToCalendarDate(todayCalendarDate(), 1),
+    }).catch(() => [] as MealSlotSetting[]),
   ]);
 
   // v1.8：今天与明天的出勤一起拉。三餐看板要能滑到明天，出勤不能等用户滑过去才现拉；
@@ -774,5 +861,6 @@ export async function loadWorkspaceRemote(familyId: string): Promise<RemoteWorks
     pendingHandover: handovers?.pending ?? null,
     handoverHistory: handovers?.history ?? [],
     attendance,
+    mealSlotSettings,
   };
 }

@@ -12,20 +12,28 @@
  */
 import {
   API_ROUTES,
+  DIETARY_AVOID_TAGS,
   ERROR_MESSAGES,
+  MEAL_SLOT_LIMITS,
   MEAL_TYPES,
+  aggregateDietaryAlerts,
   dishMatchesMealType,
+  isFeaturedToday,
   isServeTimeWithinMealWindow,
+  mealSlotKey,
   type ApiErrorResponse,
   type AttendanceDisplayStatus,
   type AuthSessionResponse,
+  type BulkDineOutResponse,
   type ChefHandoverRequest,
   type CookingReviewItem,
+  type DietaryAvoidTag,
   type Family,
   type FamilyMember,
   type MealAttendanceEntry,
   type MealOrder,
   type MealSlotAttendance,
+  type MealSlotSetting,
   type MealType,
   type Notification,
   type OrderWish,
@@ -54,6 +62,7 @@ import {
   createMockDishes,
   createMockDishDetails,
   createMockFamily,
+  createMockMealSlotSettings,
   createMockMembers,
   createMockNotifications,
   createMockOrders,
@@ -61,6 +70,7 @@ import {
   createMockShoppingList,
   createMockTokens,
   createMockUser,
+  emptyMealSlotSetting,
   isMealSlotEnded,
   seedOrderedDinerIds,
   toOrderDishReview,
@@ -124,6 +134,8 @@ interface MockWorld {
   attendance: Record<string, MealSlotAttendance>;
   /** v2.0：站内通知（Mock 下就是一个本地表，N1/N2/N3 都在它上面改） */
   notifications: Notification[];
+  /** v2.4：餐次计划（外出 / 访客）`date:MEAL_TYPE` -> setting */
+  mealSlotSettings: Record<string, MealSlotSetting>;
 }
 
 let world: MockWorld | null = null;
@@ -142,6 +154,12 @@ function getWorld(): MockWorld {
       reviews: details.flatMap((detail) => detail.recentReviews),
       attendance: {},
       notifications: createMockNotifications(),
+      mealSlotSettings: Object.fromEntries(
+        createMockMealSlotSettings().map((setting) => [
+          mealSlotKey(setting.mealDate, setting.mealType),
+          setting,
+        ]),
+      ),
     };
   }
   return world;
@@ -206,25 +224,89 @@ function attendanceSlotOf(
     };
   });
   const plan = buildServeTimePlan(mealType, members);
-  // v2.3：点菜上限 = 常住人数（+ 本餐回家团聚的异地家人）
-  const cap = householdDishCap(members, (memberId) =>
-    members.find((entry) => entry.userId === memberId)?.status ?? 'UNCONFIRMED',
+  // v2.4：本餐访客数会同时抬高「晚餐人数」与「点菜上限」，与后端 countDiningMembers(…, guestCount) 同一口径
+  const setting = mealSlotSettingOf(w, mealDate, mealType);
+  const guestCount = setting.guestCount;
+  const cap = householdDishCap(
+    members,
+    (memberId) => members.find((entry) => entry.userId === memberId)?.status ?? 'UNCONFIRMED',
+    undefined,
+    { guestCount },
   );
   const myEntry = members.find((entry) => entry.userId === userId);
   const slot: MealSlotAttendance = {
     mealDate,
     mealType,
-    diningCount: countDiningMembers(members),
+    diningCount: Math.max(1, countDiningMembers(members) + guestCount),
     myStatus: myEntry?.status ?? 'UNCONFIRMED',
     myIsAwayFromChef: myEntry?.isAwayFromChef === true,
     residentCount: cap.residentCount,
     dishLimit: cap.dishLimit,
+    // v2.4 外出 / 访客 / 忌口汇总直接随 O18 下发，页面不用再打一次接口
+    dineOut: setting.dineOut,
+    venueName: setting.venueName,
+    dineOutNote: setting.dineOutNote,
+    guestCount,
+    dietaryAlerts: aggregateDietaryAlerts(
+      members.map((entry) => {
+        const member = w.members.find((candidate) => candidate.userId === entry.userId);
+        return {
+          status: entry.status,
+          dietaryAvoidTags: member?.dietaryAvoidTags ?? [],
+          dietaryNote: member?.dietaryNote ?? null,
+        };
+      }),
+    ),
     suggestedServeTime: plan.suggestedServeTime,
     serveTimePlan: plan,
     members,
   };
   w.attendance[key] = slot;
   return slot;
+}
+
+/** v2.4：取某餐次的计划；未落库时返回一条「未外出、零访客」的空设置（不写回 world） */
+function mealSlotSettingOf(
+  w: MockWorld,
+  mealDate: string,
+  mealType: MealType,
+  familyId: string = MOCK_FAMILY_ID,
+): MealSlotSetting {
+  const key = mealSlotKey(mealDate, mealType);
+  return w.mealSlotSettings[key] ?? emptyMealSlotSetting(familyId, mealDate, mealType);
+}
+
+/** v2.4：写入设置并同步刷新对应出勤 slot，保证 O18 与 O22 永远同一份真相 */
+function putMealSlotSetting(w: MockWorld, setting: MealSlotSetting): MealSlotSetting {
+  const key = mealSlotKey(setting.mealDate, setting.mealType);
+  w.mealSlotSettings = { ...w.mealSlotSettings, [key]: setting };
+  const existing = w.attendance[key];
+  if (existing) {
+    const guestCount = setting.guestCount;
+    const cap = householdDishCap(
+      existing.members,
+      (memberId) =>
+        existing.members.find((entry) => entry.userId === memberId)?.status ?? 'UNCONFIRMED',
+      undefined,
+      { guestCount },
+    );
+    w.attendance[key] = {
+      ...existing,
+      dineOut: setting.dineOut,
+      venueName: setting.venueName,
+      dineOutNote: setting.dineOutNote,
+      guestCount,
+      diningCount: Math.max(1, countDiningMembers(existing.members) + guestCount),
+      residentCount: cap.residentCount,
+      dishLimit: cap.dishLimit,
+    };
+  }
+  return setting;
+}
+
+/** 某个 slot 是否已外出（O2 / O19 / O20 的门禁判据） */
+function slotDineOut(w: MockWorld, mealDate: string, mealType: MealType): boolean {
+  return mealSlotSettingOf(w, mealDate, mealType).dineOut;
 }
 
 /** 同餐次未完结订单（餐次唯一槽位）。锁单 / 开火都算「还在进行」 */
@@ -407,6 +489,178 @@ function shoppingListOf(w: MockWorld, orderId: string): ShoppingListResponse {
   return built;
 }
 
+interface DineOutChangeInput {
+  user: UserProfile;
+  familyName: string | null;
+  mealDate: string;
+  mealType: MealType;
+  /** undefined = 不修改外出开关 */
+  dineOut?: boolean;
+  venueName?: string | null;
+  dineOutNote?: string | null;
+  guestCount?: number;
+  confirmCancelExisting: boolean;
+}
+
+/**
+ * v2.4 O23/O24 的单一实现：单餐次外出 / 访客数变更。
+ * 批量外出与单餐次共用它，才能保证「状态矩阵」「错误码」「通知」三条完全一致。
+ *
+ * 状态矩阵（与 docs/07 §4.1 逐条对应）：
+ *  无单/CANCELLED → 直接成功；OPEN/LOCKED → 需 confirm，确认后同事务取消；
+ *  APPROVED/COMPLETED → E4021；餐次已结束 → E4019。
+ */
+function applyDineOutChange(
+  w: MockWorld,
+  input: DineOutChangeInput,
+): { setting: MealSlotSetting; cancelledOrderId: string | null } {
+  const { user, mealDate, mealType, confirmCancelExisting } = input;
+  const current = mealSlotSettingOf(w, mealDate, mealType);
+  const order = activeOrderOfSlot(w, mealDate, mealType);
+
+  // 已开火 / 已收尾永远不能切外出（优先于 E4019，给出更准的一句人话）
+  if (order && (order.status === 'APPROVED' || order.status === 'COMPLETED')) {
+    fail('E4021', ERROR_MESSAGES.E4021);
+  }
+  if (isMealSlotEnded(mealDate, mealType, w.orders).ended) {
+    fail('E4019', ERROR_MESSAGES.E4019);
+  }
+
+  const nextDineOut = input.dineOut ?? current.dineOut;
+  let cancelledOrderId: string | null = null;
+  const stampValue = stamp();
+
+  if (nextDineOut && !current.dineOut) {
+    if (order && (order.status === 'OPEN' || order.status === 'LOCKED')) {
+      if (!confirmCancelExisting) {
+        fail('E4020', ERROR_MESSAGES.E4020);
+      }
+      // 取消而非物理删除：清单与评价随单保留可查（与后端 cancelWithinTx 一致）
+      const cancelled: MealOrder = {
+        ...order,
+        status: 'CANCELLED',
+        cancelledBy: user.id,
+        cancelledAt: stampValue,
+        cancelReason: '本餐外出聚餐，订单已取消',
+        version: order.version + 1,
+        updatedAt: stampValue,
+      };
+      w.orders = w.orders.map((item) => (item.id === cancelled.id ? cancelled : item));
+      cancelledOrderId = cancelled.id;
+    }
+  }
+
+  /**
+   * 只允许在「确实是外出」的餐次上写地点/备注（否则 E4026）。
+   * 例外：`dineOut: false` 时请求里带的 venue/note 一律**忽略**（契约 §4.1 的
+   * 「强制清空，请求里即使带了也忽略」），撤销外出不该被自己带的 null 判成非法。
+   */
+  const turningOff = input.dineOut === false;
+  if (
+    !nextDineOut &&
+    !turningOff &&
+    (input.venueName !== undefined || input.dineOutNote !== undefined)
+  ) {
+    fail('E4026', ERROR_MESSAGES.E4026);
+  }
+
+  const guestCount = input.guestCount ?? current.guestCount;
+  const guestChanged = guestCount !== current.guestCount;
+  /**
+   * P2-3：`dineOut: true` 与 `guestCount` 允许**同一次提交**（「今天出去吃，还有 3 位客人」
+   * 就是一个动作），此时 `nextDineOut` 已经为 true 但还没落库，不能拿它当拒绝理由。
+   * 只有「本来就已外出」的餐次再单独改访客数才回 E4019：人数快照已写进订单，
+   * 改了只会让看板人数、点菜上限、订单 dinersCount 三处对不上。
+   */
+  if (guestChanged && ((current.dineOut && nextDineOut) || order?.status === 'COMPLETED')) {
+    fail('E4019', '本餐已外出或已收尾，不能再改来客人数');
+  }
+
+  const setting: MealSlotSetting = nextDineOut
+    ? {
+        ...current,
+        dineOut: true,
+        venueName:
+          input.venueName !== undefined
+            ? input.venueName
+            : current.dineOut
+              ? current.venueName
+              : null,
+        dineOutNote:
+          input.dineOutNote !== undefined
+            ? input.dineOutNote
+            : current.dineOut
+              ? current.dineOutNote
+              : null,
+        guestCount,
+        dineOutSetBy: current.dineOut ? current.dineOutSetBy : user.id,
+        dineOutSetByName: current.dineOut ? current.dineOutSetByName ?? null : user.nickname,
+        dineOutSetAt: current.dineOut ? current.dineOutSetAt : stampValue,
+        updatedAt: stampValue,
+      }
+    : {
+        ...current,
+        dineOut: false,
+        // 撤销外出强制清空四项，DB CHECK 兜底的同一条语义
+        venueName: null,
+        dineOutNote: null,
+        guestCount,
+        dineOutSetBy: null,
+        dineOutSetByName: null,
+        dineOutSetAt: null,
+        updatedAt: stampValue,
+      };
+
+  const saved = putMealSlotSetting(w, setting);
+
+  // 访客数变了：活跃订单的人数快照同步更新（COMPLETED/CANCELLED 保留历史快照）
+  if (guestChanged) {
+    const slot = w.attendance[mealSlotKey(mealDate, mealType)];
+    const dinersCount = slot
+      ? Math.max(1, countDiningMembers(slot.members) + guestCount)
+      : null;
+    if (dinersCount !== null) {
+      w.orders = w.orders.map((item) =>
+        item.mealDate === mealDate &&
+        item.mealType === mealType &&
+        (item.status === 'OPEN' || item.status === 'LOCKED' || item.status === 'APPROVED')
+          ? { ...item, dinersCount, updatedAt: stampValue }
+          : item,
+      );
+    }
+  }
+
+  if (!current.dineOut && saved.dineOut) {
+    pushNotification(w, {
+      type: 'ORDER_DINE_OUT_SET',
+      title: '本餐外出聚餐',
+      body: saved.venueName
+        ? `${mealTypeLabel(mealType)}一起去${saved.venueName}${saved.dineOutNote ? ` · ${saved.dineOutNote}` : ''}`
+        : `${mealTypeLabel(mealType)}不在家做饭啦，全家出去吃`,
+      orderId: cancelledOrderId,
+      mealDate,
+      mealType,
+      familyName: input.familyName,
+    });
+  } else if (current.dineOut && !saved.dineOut) {
+    pushNotification(w, {
+      type: 'ORDER_DINE_OUT_REVOKED',
+      title: '外出已撤销',
+      body: `${mealTypeLabel(mealType)}恢复在家吃饭，可以重新点菜了`,
+      orderId: null,
+      mealDate,
+      mealType,
+      familyName: input.familyName,
+    });
+  }
+
+  return { setting: saved, cancelledOrderId };
+}
+
+function mealTypeLabel(mealType: MealType): string {
+  return mealType === 'BREAKFAST' ? '早餐' : mealType === 'LUNCH' ? '午餐' : '晚餐';
+}
+
 export interface MockTransportOptions {
   session?: AuthSessionResponse | null;
 }
@@ -454,6 +708,57 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
     }
     if (matches(route, API_ROUTES.auth.me)) {
       return ok({ user, families: session?.families ?? createMockSession().families });
+    }
+    // A11（v2.4）：设置本人常驻忌口。Mock 也要真写入成员行，
+    // 否则厨房忌口提醒条不会变，「改完没反应」比报错更难查。
+    if (matches(route, API_ROUTES.auth.dietary)) {
+      if (method !== 'PUT') {
+        fail('E1001', '方法不匹配');
+      }
+      const rawTags = Array.isArray(payload.dietaryAvoidTags) ? payload.dietaryAvoidTags : [];
+      // 只接受固定词表内的标签：与服务端 Zod 枚举同一条边界，
+      // 脏标签进不了成员行，忌口提醒条就不会出现「自定义噪音」
+      const dietaryAvoidTags = rawTags
+        .filter(
+          (tag): tag is DietaryAvoidTag =>
+            typeof tag === 'string' &&
+            (DIETARY_AVOID_TAGS as readonly string[]).includes(tag.trim()),
+        )
+        .map((tag) => tag.trim() as DietaryAvoidTag)
+        .slice(0, MEAL_SLOT_LIMITS.dietaryTagsMax);
+      const rawNote = payload.dietaryNote;
+      const dietaryNote =
+        typeof rawNote === 'string' && rawNote.trim().length > 0
+          ? rawNote.trim().slice(0, MEAL_SLOT_LIMITS.dietaryNoteMax)
+          : null;
+      w.members = w.members.map((member) =>
+        member.userId === user.id ? { ...member, dietaryAvoidTags, dietaryNote } : member,
+      );
+      // 出勤 slot 里存的是成员快照（含忌口），这里同步刷一遍忌口汇总
+      for (const [key, slot] of Object.entries(w.attendance)) {
+        w.attendance[key] = {
+          ...slot,
+          members: slot.members.map((entry) =>
+            entry.userId === user.id
+              ? { ...entry, dietaryAvoidTags, dietaryNote }
+              : entry,
+          ),
+          dietaryAlerts: aggregateDietaryAlerts(
+            slot.members.map((entry) => {
+              const member =
+                entry.userId === user.id
+                  ? { dietaryAvoidTags, dietaryNote }
+                  : w.members.find((candidate) => candidate.userId === entry.userId);
+              return {
+                status: entry.status,
+                dietaryAvoidTags: member?.dietaryAvoidTags ?? [],
+                dietaryNote: member?.dietaryNote ?? null,
+              };
+            }),
+          ),
+        };
+      }
+      return ok({ user: { ...user, dietaryAvoidTags, dietaryNote } });
     }
     if (matches(route, API_ROUTES.auth.logout)) {
       return ok({ loggedOut: true });
@@ -694,6 +999,44 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
       const reviews = w.reviews.filter((review) => review.dishId === dishId);
       return ok({ reviews });
     }
+    // D8（v2.4）：设置 / 取消「今日推荐」。仅大厨且仅自己名下菜品
+    if (matches(route, API_ROUTES.dishes.featured(':fid', ':dishId'))) {
+      if (method !== 'PUT') {
+        fail('E1001', '方法不匹配');
+      }
+      const dishId = route.split('/').slice(-2)[0] ?? '';
+      const dish = w.dishes.find((item) => item.id === dishId);
+      if (!dish) {
+        fail('E3001', ERROR_MESSAGES.E3001);
+      }
+      if (activeChefId(w) !== user.id || dish.createdBy !== user.id) {
+        fail('E2002', ERROR_MESSAGES.E2002);
+      }
+      if (typeof payload.featured !== 'boolean') {
+        fail('E1001', '需要说明是设置还是取消推荐');
+      }
+      const featured = payload.featured;
+      const rawNote = payload.featuredNote;
+      const featuredNote =
+        featured && typeof rawNote === 'string' && rawNote.trim().length > 0
+          ? rawNote.trim().slice(0, MEAL_SLOT_LIMITS.featuredNoteMax)
+          : null;
+      const today = todayCalendarDate();
+      const updated = {
+        ...dish,
+        featuredDate: featured ? today : null,
+        featuredToday: featured,
+        featuredNote,
+      };
+      w.dishes = w.dishes.map((item) => (item.id === dishId ? updated : item));
+      // 详情页也同步，否则从菜库点进详情看不到刚设的推荐
+      w.details = w.details.map((item) =>
+        item.id === dishId
+          ? { ...item, featuredDate: updated.featuredDate, featuredNote }
+          : item,
+      );
+      return ok({ dish: updated });
+    }
 
     // ------------------------------------------------------------ 站内通知中心（v2.0 N1 / N2 / N3）
     if (matches(route, API_ROUTES.notifications.list)) {
@@ -780,6 +1123,139 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
       return ok({ id: notificationId, readAt, unreadCount: unreadCountOf(w.notifications) });
     }
 
+    // ------------------------------------------------------------ 餐次计划 O22–O25（v2.4）
+    // 注册顺序：`bulk-dine-out` / `dine-out-note` 子路径单独匹配，不会被 `settings` 吞掉
+    if (method === 'GET' && matches(route, API_ROUTES.mealSlots.settings(':fid'))) {
+      const date = typeof request.query.date === 'string' ? request.query.date : null;
+      const fromDate = typeof request.query.fromDate === 'string' ? request.query.fromDate : null;
+      const toDate = typeof request.query.toDate === 'string' ? request.query.toDate : null;
+      const settings = Object.values(w.mealSlotSettings).filter((setting) => {
+        if (date) {
+          return setting.mealDate === date;
+        }
+        return (
+          (!fromDate || setting.mealDate >= fromDate) && (!toDate || setting.mealDate <= toDate)
+        );
+      });
+      return ok({ settings });
+    }
+    if (method === 'POST' && matches(route, API_ROUTES.mealSlots.bulkDineOut(':fid'))) {
+      if (activeChefId(w) !== user.id) {
+        fail('E2002', ERROR_MESSAGES.E2002);
+      }
+      const mealDate = typeof payload.mealDate === 'string' ? payload.mealDate : todayCalendarDate();
+      /**
+       * P2-2：省略 `mealTypes` = 「当天所有**未结束**餐次」。
+       * 以前直接铺满 MEAL_TYPES，会把早上 / 中午已经结束的餐次也塞进结果，
+       * 于是返回一堆 E4019，浮层上的提示语完全对不上用户看到的「全天」语义。
+       * 显式传了 mealTypes 时不做过滤：调用方要的就是逐餐次结果（含失败原因）。
+       */
+      const mealTypes = Array.isArray(payload.mealTypes)
+        ? (payload.mealTypes as unknown[]).filter((item): item is MealType =>
+            MEAL_TYPES.includes(item as MealType),
+          )
+        : MEAL_TYPES.filter((item) => !isMealSlotEnded(mealDate, item, w.orders).ended);
+      const confirmCancelExisting = payload.confirmCancelExisting === true;
+      const venueName =
+        typeof payload.venueName === 'string' && payload.venueName.trim().length > 0
+          ? payload.venueName.trim().slice(0, MEAL_SLOT_LIMITS.venueNameMax)
+          : null;
+      const dineOutNote =
+        typeof payload.dineOutNote === 'string' && payload.dineOutNote.trim().length > 0
+          ? payload.dineOutNote.trim().slice(0, MEAL_SLOT_LIMITS.dineOutNoteMax)
+          : null;
+      const results: BulkDineOutResponse['results'] = [];
+      // 与后端一致：逐餐次独立事务，部分成功不整批回滚
+      for (const mealType of mealTypes) {
+        try {
+          const applied = applyDineOutChange(w, {
+            user,
+            familyName: families.find((item) => item.id === familyIdOf(route))?.name ?? null,
+            mealDate,
+            mealType,
+            dineOut: true,
+            venueName,
+            dineOutNote,
+            confirmCancelExisting,
+          });
+          results.push({
+            ok: true,
+            mealType,
+            setting: applied.setting,
+            cancelledOrderId: applied.cancelledOrderId,
+          });
+        } catch (error) {
+          const carried = error as { code?: ApiErrorResponse['code']; message?: string };
+          results.push({
+            ok: false,
+            mealType,
+            code: carried.code ?? 'E1002',
+            message: carried.message ?? ERROR_MESSAGES.E1002,
+          });
+        }
+      }
+      return ok({ mealDate, results });
+    }
+    if (method === 'PATCH' && matches(route, API_ROUTES.mealSlots.dineOutNote(':fid'))) {
+      const mealDate = typeof payload.mealDate === 'string' ? payload.mealDate : null;
+      const mealType =
+        MEAL_TYPES.find((item) => item === payload.mealType) ?? null;
+      if (!mealDate || !mealType) {
+        fail('E1001', '需要指明是哪一天哪一餐');
+      }
+      const current = mealSlotSettingOf(w, mealDate, mealType, familyIdOf(route));
+      // O25：允许餐次结束后补记，但不允许给「没外出」的餐次写外出备注
+      if (!current.dineOut) {
+        fail('E4026', ERROR_MESSAGES.E4026);
+      }
+      const rawNote = payload.dineOutNote;
+      const dineOutNote =
+        typeof rawNote === 'string' && rawNote.trim().length > 0
+          ? rawNote.trim().slice(0, MEAL_SLOT_LIMITS.dineOutNoteMax)
+          : null;
+      const setting = putMealSlotSetting(w, {
+        ...current,
+        dineOutNote,
+        updatedAt: stamp(),
+      });
+      return ok({ setting });
+    }
+    if (method === 'PUT' && matches(route, API_ROUTES.mealSlots.settings(':fid'))) {
+      if (activeChefId(w) !== user.id) {
+        fail('E2002', ERROR_MESSAGES.E2002);
+      }
+      const mealDate = typeof payload.mealDate === 'string' ? payload.mealDate : null;
+      const mealType = MEAL_TYPES.find((item) => item === payload.mealType) ?? null;
+      if (!mealDate || !mealType) {
+        fail('E1001', '需要指明是哪一天哪一餐');
+      }
+      const applied = applyDineOutChange(w, {
+        user,
+        familyName: families.find((item) => item.id === familyIdOf(route))?.name ?? null,
+        mealDate,
+        mealType,
+        dineOut: typeof payload.dineOut === 'boolean' ? payload.dineOut : undefined,
+        venueName:
+          typeof payload.venueName === 'string' && payload.venueName.trim().length > 0
+            ? payload.venueName.trim().slice(0, MEAL_SLOT_LIMITS.venueNameMax)
+            : payload.venueName === null
+              ? null
+              : undefined,
+        dineOutNote:
+          typeof payload.dineOutNote === 'string' && payload.dineOutNote.trim().length > 0
+            ? payload.dineOutNote.trim().slice(0, MEAL_SLOT_LIMITS.dineOutNoteMax)
+            : payload.dineOutNote === null
+              ? null
+              : undefined,
+        guestCount:
+          typeof payload.guestCount === 'number' && Number.isFinite(payload.guestCount)
+            ? Math.max(0, Math.min(MEAL_SLOT_LIMITS.guestCountMax, Math.round(payload.guestCount)))
+            : undefined,
+        confirmCancelExisting: payload.confirmCancelExisting === true,
+      });
+      return ok({ setting: applied.setting, cancelledOrderId: applied.cancelledOrderId });
+    }
+
     // ------------------------------------------------------------ 就餐确认（v1.8 O18 / v2.0 O19 + O20）
     // serve-time 比 attendance 多一级路径，两条正则不会互串，但先判更好读
     if (matches(route, API_ROUTES.orders.serveTime(':fid'))) {
@@ -808,6 +1284,10 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
       }
       if (isMealSlotEnded(rawMealDate, mealType, w.orders).ended) {
         fail('E4013', ERROR_MESSAGES.E4013);
+      }
+      // v2.4 E4018：本餐已外出聚餐，陈旧的客端写入无意义考勤必须拦住
+      if (slotDineOut(w, rawMealDate, mealType)) {
+        fail('E4018', ERROR_MESSAGES.E4018);
       }
       const order = activeOrderOfSlot(w, rawMealDate, mealType);
       // 已开火冻结时间：大厨锅都下了，改期望只会让牌面和锅里不一致
@@ -911,6 +1391,10 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
       if (isMealSlotEnded(date, typedMealType, w.orders).ended) {
         fail('E4013', ERROR_MESSAGES.E4013);
       }
+      // v2.4 E4018：本餐已外出聚餐，不可再确认回家 / 不回家
+      if (slotDineOut(w, date, typedMealType)) {
+        fail('E4018', ERROR_MESSAGES.E4018);
+      }
       // 大厨永远是 DINING（他不在，diningCount 会跌破 1）。
       // 与后端 MealAttendanceService.setAttendance 完全一致：传 NOT_DINING 时**幂等忽略降级**，
       // 返回 200 及当前 DINING 的 slot，而不是报错——客户端本来就没给大厨这颗按钮，
@@ -959,14 +1443,18 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
           : entry,
       );
       const plan = buildServeTimePlan(typedMealType, members);
-      // v2.3：态一变，点菜上限跟着重算（异地家人回家 → 团聚 +1）
-      const cap = householdDishCap(members, (memberId) =>
-        members.find((entry) => entry.userId === memberId)?.status ?? 'UNCONFIRMED',
+      // v2.3/v2.4：态一变，点菜上限跟着重算（异地家人回家 → 团聚 +1；有客 → +N）
+      const slotGuestCount = mealSlotSettingOf(w, date, typedMealType).guestCount;
+      const cap = householdDishCap(
+        members,
+        (memberId) => members.find((entry) => entry.userId === memberId)?.status ?? 'UNCONFIRMED',
+        undefined,
+        { guestCount: slotGuestCount },
       );
       const slot: MealSlotAttendance = {
         ...previous,
         members,
-        diningCount: countDiningMembers(members),
+        diningCount: Math.max(1, countDiningMembers(members) + slotGuestCount),
         myStatus: status,
         myIsAwayFromChef: members.find((entry) => entry.userId === user.id)?.isAwayFromChef === true,
         residentCount: cap.residentCount,
@@ -1220,6 +1708,10 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
             ? '这一餐已经做完了，换下一顿吧'
             : '该餐次已结束，不可再创建或加菜',
         );
+      }
+      // v2.4 E4018：外出餐次不接收点单（含大厨加菜），必须在限额校验之前拦
+      if (slotDineOut(w, mealDate, mealType)) {
+        fail('E4018', ERROR_MESSAGES.E4018);
       }
 
       // v2.0 O2：`expectedServeTime` 语义从「整单时间」改为「**我个人的**期望时间」。

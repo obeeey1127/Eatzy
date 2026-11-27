@@ -39,6 +39,8 @@ export const REALTIME_EVENTS: WsEventName[] = [
   // 通知事件由服务端发到「用户房间」，客户端只信它带的 unreadCount
   WS_EVENTS.ORDER_ATTENDANCE_WITHDRAWN,
   WS_EVENTS.NOTIFICATION_CREATED,
+  // v2.4：本餐外出 / 有客 / 补记备注。家人端要实时看到「这顿不在家吃了」
+  WS_EVENTS.MEAL_SLOT_SETTINGS_UPDATED,
 ];
 
 export interface RealtimeClientOptions {
