@@ -15,7 +15,7 @@
  *
  * 硬规则（Review Checklist）：**任何 `BottomSheet` / `Modal` 不得出现在本组件的 children 里。**
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   DISH_CATEGORIES,
@@ -140,8 +140,6 @@ export function MealOrderSheet({
   const [wishName, setWishName] = useState('');
   const [wishRemark, setWishRemark] = useState('');
   const [wishSending, setWishSending] = useState(false);
-  /** 防快速双击把刚一键加入的菜立刻移出（T-043 P2-8） */
-  const lastQuickAddRef = useRef<{ dishId: string; at: number } | null>(null);
 
   const onThisSlot = cartMealDate === mealDate && cartMealType === mealType;
   /**
@@ -205,6 +203,28 @@ export function MealOrderSheet({
     setTasteTags(mode === 'EDIT' ? (line?.remarkTags ?? []) : []);
     setTasteNote(mode === 'EDIT' ? (line?.remark ?? '') : '');
     setView('TASTE');
+  };
+
+  /**
+   * v2.3.1 需求 1 + T-051 P2-2：关闭浮层统一走这里，**绝不把子卡片里的关闭当成「关掉整个点菜弹窗」**。
+   *
+   * 规则：
+   *  - TASTE：一律回到 MENU（保留待选与暂行回家态）；
+   *  - WISH / BLINDBOX / CHECKOUT：当本次弹窗是从 MENU 打开（`initialView === 'MENU'`）时，
+   *    点右上角 X / 遮罩 / 安卓返回统一退回 MENU，避免误关时把刚挑好的待选和暂行回家态一起清掉；
+   *  - MENU（以及从悬浮底栏直接以 CHECKOUT 打开时）：调用页面 `onClose()` 关闭整个弹窗。
+   */
+  const handleSheetClose = () => {
+    if (view === 'TASTE') {
+      setTasteTarget(null);
+      setView('MENU');
+      return;
+    }
+    if (view !== 'MENU' && initialView === 'MENU') {
+      setView('MENU');
+      return;
+    }
+    onClose();
   };
 
   const confirmTaste = () => {
@@ -569,7 +589,7 @@ export function MealOrderSheet({
                       ? `${dish.name} 已被${takenBy}点过`
                       : inCart
                         ? `从待选移出 ${dish.name}`
-                        : `把 ${dish.name} 加进本餐待选`
+                        : `给 ${dish.name} 选口味并加入待选`
                   }
                   disabled={Boolean(takenBy)}
                   onPress={() => {
@@ -578,11 +598,6 @@ export function MealOrderSheet({
                       return;
                     }
                     if (inCart) {
-                      // 300ms 内快速连点同一道刚加进去的菜视为手抖，不立刻移出（T-043 P2-8）
-                      const last = lastQuickAddRef.current;
-                      if (last && last.dishId === dish.id && Date.now() - last.at < 300) {
-                        return;
-                      }
                       removeFromCart(dish.id);
                       return;
                     }
@@ -594,11 +609,10 @@ export function MealOrderSheet({
                       );
                       return;
                     }
-                    // T-042 提效：直接一键加入待选，不再跳 TASTE 打断连着点菜；
-                    // 需要口味时再点一下菜图 / 行内「口味」进去调。
-                    ensureSlot();
-                    addToCart(dish);
-                    lastQuickAddRef.current = { dishId: dish.id, at: Date.now() };
+                    // v2.3.1 需求 1：点「＋」直接进口味卡，一次就能选完口味并加入待选。
+                    // 不再先静默加进购物车再让用户二次点菜图 / 「口味」胶囊——
+                    // 那条路径让人以为「＋」只是加了道菜，口味永远没人填。
+                    openTaste(dish, 'ADD');
                   }}
                   accessibilityState={{
                     disabled: Boolean(takenBy) || (!inCart && dishQuotaReached),
@@ -768,7 +782,10 @@ export function MealOrderSheet({
               variant="ghost"
               size="md"
               fullWidth
-              onPress={() => setView('MENU')}
+              onPress={() => {
+                setTasteTarget(null);
+                setView('MENU');
+              }}
             />
           )}
         </>
@@ -811,7 +828,7 @@ export function MealOrderSheet({
   return (
     <BottomSheet
       visible={visible}
-      onClose={onClose}
+      onClose={handleSheetClose}
       title={titleByView[view]}
       maxHeightRatio={0.92}
       // CHECKOUT 自带内部滚动区：再套一层 ScrollView 会变成嵌套滚动（手势打架、

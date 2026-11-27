@@ -12,7 +12,6 @@
  *    `applyRealtimeEvent()` 做「toast + 增量刷新」，不整页重载。
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
 import { create } from 'zustand';
 import {
   AUTO_REVIEW_DAYS,
@@ -98,6 +97,7 @@ import {
   withdrawMemberFromOrder,
 } from '../services/meal-plan';
 import { createMockTransport } from '../services/mock-transport';
+import { loadNotificationsSafe } from '../services/notifications-safe';
 import { RealtimeClient, type RealtimeStatus } from '../services/realtime';
 import * as remote from '../services/remote';
 import {
@@ -1229,16 +1229,17 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * 开饭本地系统通知（v1.5）。
  *
- * 只做三件事：web 直接跳过 → 静默查权限（不弹授权弹窗）→ 有权限才发一条即时通知。
- * 全程 try/catch：通知只是锦上添花，权限被拒 / 模拟器无通知通道 / 模块缺失
- * 都不能把「大厨收尾」这个核心动作弄崩。
+ * 只做三件事：web / 缺原生模块直接跳过 → 静默查权限（不弹授权弹窗）→ 有权限才发一条即时通知。
+ * v2.3.1：加载一律走 `loadNotificationsSafe()`（先探活再 import）。
+ * 直接 `import('expo-notifications')` 在缺 `ExpoApplication` 等原生模块时会被 Metro 的
+ * `guardedLoadModule` 上报为 fatal error 弹红屏，try/catch 拦不住——点「完成出餐」必崩。
  */
 async function notifyLocalMealReady(mealLabel: string): Promise<void> {
-  if (Platform.OS === 'web') {
+  const Notifications = await loadNotificationsSafe();
+  if (!Notifications) {
     return;
   }
   try {
-    const Notifications = await import('expo-notifications');
     const permission = await Notifications.getPermissionsAsync();
     if (!permission.granted) {
       return;

@@ -12,14 +12,22 @@
  *  v2.0 新增 ⏰ 胶囊：点一下在**条下方**展开快捷时间（不是 Modal！）。
  *  为什么不用弹层：三餐页已经有一个「大厨今日菜单」的 BottomSheet，
  *  这里再弹一个就是 Modal 套 Modal 的隐患；纵向展开 6 行胶囊，成本几乎为零。
+ *
+ *  v2.3.1 需求 3：条上的人数文案本身可点，点开在**条下方内联**列出「谁回家吃饭」
+ *  （昵称 / 大厨 / 各自期望开饭时间 / 回家团聚），仍然严禁任何 Modal。
+ *  名单与开饭时间两处展开互斥，且切餐次 / 切日期时必须一起收起，
+ *  否则上一条晚餐的名单会残留在明天早餐的卡片里。
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import type {
   AttendanceDisplayStatus,
   AttendanceStatus,
+  MealAttendanceEntry,
   MealSlotAttendance,
 } from '@eatzy/shared';
+
+import { ChevronDown, ChevronUp } from 'lucide-react-native';
 
 import { colors, fonts, hairline, radius, space } from '../theme/tokens';
 import { Button } from './Button';
@@ -90,11 +98,117 @@ export function MealAttendancePanel({
   style,
 }: MealAttendancePanelProps) {
   const [timeOpen, setTimeOpen] = useState(false);
+  /** v2.3.1：回家吃饭名单的内联展开态（与 timeOpen 互斥） */
+  const [rosterOpen, setRosterOpen] = useState(false);
 
-  const diningMembers = (slot?.members ?? []).filter((member) => member.status === 'DINING');
+  const members: MealAttendanceEntry[] = slot?.members ?? [];
+  const diningMembers = members.filter((member) => member.status === 'DINING');
   const diningCount = Math.max(1, slot?.diningCount ?? diningMembers.length ?? 1);
   const effectiveStatus: AttendanceDisplayStatus = myStatus ?? slot?.myStatus ?? 'UNCONFIRMED';
   const diningNames = diningMembers.map((member) => member.nickname).join('、');
+
+  /**
+   * 切餐次 / 切日期就重置两个展开态：
+   * 面板是跟着「当前这一餐」的 slot 走的，展开态留着会把上一餐的名单带到下一餐。
+   */
+  useEffect(() => {
+    setRosterOpen(false);
+    setTimeOpen(false);
+  }, [slot?.mealDate, slot?.mealType]);
+
+  // T-051 P2-1：若刷新后成员列表变空，自动收起展开面板，避免开关消失却关不掉
+  useEffect(() => {
+    if (members.length === 0 && rosterOpen) {
+      setRosterOpen(false);
+    }
+  }, [members.length, rosterOpen]);
+
+  /** 名单与时间行互斥展开：两行同时撑开会把菜品列表挤到屏幕外 */
+  const toggleRoster = () => {
+    const next = !rosterOpen;
+    setRosterOpen(next);
+    if (next) {
+      setTimeOpen(false);
+    }
+  };
+
+  const toggleTime = () => {
+    const next = !timeOpen;
+    setTimeOpen(next);
+    if (next) {
+      setRosterOpen(false);
+    }
+  };
+
+  /**
+   * 非「回家吃饭」的成员：分类压成一行小字，只在真有这类人时出现。
+   * 「异地」优先：异地的人不管表没表态，归到异地那一类，不能同时出现在「不回」里重复一遍。
+   */
+  const notDiningMembers = members.filter(
+    (member) => member.status === 'NOT_DINING' && member.isAwayFromChef !== true,
+  );
+  const unconfirmedMembers = members.filter(
+    (member) => member.status === 'UNCONFIRMED' && !member.isAwayFromChef,
+  );
+  const awayPendingMembers = members.filter(
+    (member) => member.isAwayFromChef === true && member.status !== 'DINING',
+  );
+  const othersLine = [
+    notDiningMembers.length > 0
+      ? `不回：${notDiningMembers.map((member) => member.nickname).join('、')}`
+      : null,
+    unconfirmedMembers.length > 0
+      ? `未表态：${unconfirmedMembers.map((member) => member.nickname).join('、')}`
+      : null,
+    awayPendingMembers.length > 0
+      ? `异地：${awayPendingMembers.map((member) => member.nickname).join('、')}`
+      : null,
+  ]
+    .filter((line): line is string => line !== null)
+    .join(' · ');
+
+  const rosterChevron = rosterOpen ? (
+    <ChevronUp size={13} strokeWidth={2.6} color={colors.inkMuted} />
+  ) : (
+    <ChevronDown size={13} strokeWidth={2.6} color={colors.inkMuted} />
+  );
+
+  /** 内联人员明细（新中式紧凑胶囊）：严禁 Modal，只在本条下方展开 */
+  const rosterPanel = rosterOpen ? (
+    <View style={styles.roster}>
+      {/* 名单为空时不说「N 人」：slot 未拉到时 diningCount 有个保底 1，会凭空多出一个人 */}
+      <Text style={styles.rosterTitle}>
+        {`回家吃饭（${diningMembers.length > 0 ? diningCount : 0} 人）`}
+      </Text>
+      {diningMembers.length > 0 ? (
+        <View style={styles.rosterList}>
+          {diningMembers.map((member) => (
+            <View key={member.userId} style={styles.rosterPill}>
+              <Text style={styles.rosterName} numberOfLines={1}>
+                {member.nickname}
+              </Text>
+              {member.role === 'CHEF' ? (
+                <Text style={styles.rosterChefTag}>大厨</Text>
+              ) : null}
+              {member.expectedServeTime ? (
+                <Text style={styles.rosterTime}>⏰ {member.expectedServeTime}</Text>
+              ) : null}
+              {member.isAwayFromChef ? (
+                <Text style={styles.rosterAwayTag}>回家团聚</Text>
+              ) : null}
+            </View>
+          ))}
+        </View>
+      ) : (
+        <Text style={styles.rosterEmpty}>还没人确认回家吃饭</Text>
+      )}
+      {othersLine.length > 0 ? (
+        <Text style={styles.rosterOthers} numberOfLines={2}>
+          {othersLine}
+        </Text>
+      ) : null}
+    </View>
+  ) : null;
 
   /**
    * P1-2：只读面板（餐次已结束 / 只读视角）默认不给改时间；
@@ -120,7 +234,7 @@ export function MealAttendancePanel({
       accessibilityState={{ expanded: timeOpen }}
       disabled={serveTimeBusy}
       hitSlop={8}
-      onPress={() => setTimeOpen((prev) => !prev)}
+      onPress={toggleTime}
       style={({ pressed }) => [
         styles.timeChip,
         pressed ? styles.timeChipPressed : null,
@@ -187,14 +301,26 @@ export function MealAttendancePanel({
     return (
       <View style={[styles.root, style]}>
         <View style={styles.bar}>
-          <Text style={styles.barMain} numberOfLines={1}>
-            {compactLabel}
-            {diningNames.length > 0 ? (
-              <Text style={styles.barSub}>（{diningNames}）</Text>
-            ) : null}
-          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${compactLabel}，点击${rosterOpen ? '收起' : '展开'}回家吃饭名单`}
+            accessibilityState={{ expanded: rosterOpen }}
+            // bar 与 barMainPress 均保证 minHeight: 44，不依赖超父边界的 hitSlop（T-051 P1-1）
+            hitSlop={{ left: 6, right: 6 }}
+            onPress={toggleRoster}
+            style={styles.barMainPress}
+          >
+            <Text style={styles.barMain} numberOfLines={1}>
+              {compactLabel}
+              {diningNames.length > 0 ? (
+                <Text style={styles.barSub}>（{diningNames}）</Text>
+              ) : null}
+            </Text>
+            {rosterChevron}
+          </Pressable>
           {timeChip}
         </View>
+        {rosterPanel}
         {timeRow}
       </View>
     );
@@ -202,16 +328,35 @@ export function MealAttendancePanel({
 
   // 未确认：唯一允许占两行的场景，因为这里「等你表态」
   if (effectiveStatus === 'UNCONFIRMED') {
-    return (
-      <View style={[styles.prompt, style]}>
-        <View style={styles.promptHead}>
-          <Text style={styles.promptTitle} numberOfLines={1}>
-            🏠 本餐回家吃饭吗？
-          </Text>
+    const promptHeadContent = (
+      <>
+        <Text style={styles.promptTitle} numberOfLines={1}>
+          🏠 本餐回家吃饭吗？
+        </Text>
+        <View style={styles.promptCountWrap}>
           <Text style={styles.promptCount} numberOfLines={1}>
             {awayFromChef ? '异地 · 回家再点' : `已有 ${diningCount} 人`}
           </Text>
+          {members.length > 0 ? rosterChevron : null}
         </View>
+      </>
+    );
+    return (
+      <View style={[styles.prompt, style]}>
+        {members.length > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`本餐回家吃饭吗，已有 ${diningCount} 人回家，点击${rosterOpen ? '收起' : '展开'}名单`}
+            accessibilityState={{ expanded: rosterOpen }}
+            onPress={toggleRoster}
+            style={styles.promptHead}
+          >
+            {promptHeadContent}
+          </Pressable>
+        ) : (
+          <View style={styles.promptHead}>{promptHeadContent}</View>
+        )}
+        {rosterPanel}
         <View style={styles.promptActions}>
           <Button
             label="🏠 我回家吃"
@@ -242,16 +387,28 @@ export function MealAttendancePanel({
   return (
     <View style={[styles.root, style]}>
       <View style={styles.bar}>
-        <Text style={styles.barMain} numberOfLines={1}>
-          {dining ? `🏠 回家吃 · ${diningCount}人` : '🚶 本餐不回 · 仅查看'}
-          <Text style={styles.barSub}>
-            {dining
-              ? diningNames.length > 0
-                ? `（${diningNames}）`
-                : ''
-              : ` · ${diningCount}人吃`}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${
+            dining ? `回家吃，${diningCount}人` : `本餐不回，${diningCount}人吃`
+          }，点击${rosterOpen ? '收起' : '展开'}回家吃饭名单`}
+          accessibilityState={{ expanded: rosterOpen }}
+          hitSlop={{ left: 6, right: 6 }}
+          onPress={toggleRoster}
+          style={styles.barMainPress}
+        >
+          <Text style={styles.barMain} numberOfLines={1}>
+            {dining ? `🏠 回家吃 · ${diningCount}人` : '🚶 本餐不回 · 仅查看'}
+            <Text style={styles.barSub}>
+              {dining
+                ? diningNames.length > 0
+                  ? `（${diningNames}）`
+                  : ''
+                : ` · ${diningCount}人吃`}
+            </Text>
           </Text>
-        </Text>
+          {rosterChevron}
+        </Pressable>
         {dining ? timeChip : null}
         {/* v2.3：异地家人已确认回家后不再给「改不回」（与后端 E4017 一致） */}
         {awayFromChef && dining ? null : (
@@ -275,6 +432,7 @@ export function MealAttendancePanel({
           </Pressable>
         )}
       </View>
+      {rosterPanel}
       {timeRow}
     </View>
   );
@@ -284,18 +442,25 @@ const styles = StyleSheet.create({
   root: {
     gap: 4,
   },
-  // 单行胶囊条：38~42pt 总高，把纵向空间还给菜品列表
+  // 单行胶囊条：minHeight 44 保证可展开名单按钮的触控热区真实达标（T-051 P1-1）
   bar: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.xs,
-    minHeight: 38,
+    minHeight: 44,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 2,
     borderWidth: hairline,
     borderColor: colors.line,
     borderRadius: radius.pill,
     backgroundColor: colors.bgSunken,
+  },
+  barMainPress: {
+    flex: 1,
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
   barMain: {
     flex: 1,
@@ -309,6 +474,75 @@ const styles = StyleSheet.create({
     fontFamily: fonts.body,
     fontSize: 12,
     fontWeight: '400',
+    color: colors.inkMuted,
+  },
+  /** v2.3.1 内联人员明细：新中式紧凑面板（不用 Modal，直接在条下方展开） */
+  roster: {
+    gap: 6,
+    padding: 10,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    borderRadius: radius.md,
+    backgroundColor: colors.bgCard,
+  },
+  rosterTitle: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.inkSoft,
+  },
+  rosterList: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  // 每人一枚胶囊：昵称 + 身份 / 时间 / 团聚标记，只读不点，不必 44pt；限宽防长昵称撑破行
+  rosterPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: '100%',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    minHeight: 28,
+    borderRadius: radius.pill,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgSunken,
+  },
+  rosterName: {
+    flexShrink: 1,
+    fontFamily: fonts.body,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  rosterChefTag: {
+    fontFamily: fonts.body,
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.cinnabar,
+  },
+  rosterTime: {
+    fontFamily: fonts.num,
+    fontSize: 11,
+    color: colors.inkMuted,
+  },
+  rosterAwayTag: {
+    fontFamily: fonts.body,
+    fontSize: 10,
+    color: colors.moss,
+  },
+  rosterEmpty: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.inkMuted,
+  },
+  // 不回 / 未表态 / 异地：一行小字分类带过，不占一屏
+  rosterOthers: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    lineHeight: 15,
     color: colors.inkMuted,
   },
   // ⏰ 我自己的期望时间（点开才出现快捷时间行，不弹 Modal）
@@ -415,9 +649,11 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     backgroundColor: colors.amberWash,
   },
+  /** 未确认态标题整行可点开名单：minHeight 44 保证触控热区真实达标（T-051 P1-1） */
   promptHead: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 44,
     gap: space.xs,
   },
   promptTitle: {
@@ -426,6 +662,11 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: colors.ink,
+  },
+  promptCountWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
   },
   promptCount: {
     fontFamily: fonts.body,

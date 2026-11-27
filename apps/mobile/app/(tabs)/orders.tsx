@@ -694,9 +694,6 @@ export default function OrdersScreen() {
                 userId={userId}
                 dishes={dishes}
                 onSetAttendance={(status) => handleSetAttendance(option.key, status)}
-                onOpenDetail={(orderId) =>
-                  router.push({ pathname: '/order/[orderId]', params: { orderId } })
-                }
                 onGoNextMeal={() => {
                   // 只在「今天 / 明天」两天的范围内往后找（与日期胶囊一致）
                   for (let offset = 0; offset <= 1; offset += 1) {
@@ -775,7 +772,6 @@ interface MealBoardProps {
   dishes: DishSummary[];
   /** 返回 Promise 时面板的 busy 会真实等请求结束，不会一按就弹回去 */
   onSetAttendance: (status: AttendanceStatus) => Promise<unknown> | void;
-  onOpenDetail: (orderId: string) => void;
   onGoNextMeal: () => void;
 }
 
@@ -789,7 +785,6 @@ function MealBoard({
   userId,
   dishes,
   onSetAttendance,
-  onOpenDetail,
   onGoNextMeal,
 }: MealBoardProps) {
   const mealLabel = mealSlotLabel(mealDate, mealType);
@@ -880,7 +875,6 @@ function MealBoard({
           slotEnded={slotEnded}
           // 上方 MealAttendancePanel 已经展示「🏠 回家吃 · N人」
           hideDinersCount
-          onOpenDetail={onOpenDetail}
         />
       ) : slotEnded ? (
         <Card padding={space.md} style={styles.mealCard}>

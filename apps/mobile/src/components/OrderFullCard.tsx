@@ -74,8 +74,6 @@ export interface OrderFullCardProps {
   chefName?: string | null;
   /** 餐次已结束（已过截单 / 已完成）：不再显示「去厨房 / 加菜」类引导 */
   slotEnded?: boolean;
-  /** 详情入口（卡片右上角弱入口；三餐页传 undefined 就完全不出现） */
-  onOpenDetail?: (orderId: string) => void;
   /** 大厨快捷跳厨房 */
   onGoKitchen?: (orderId: string) => void;
   /**
@@ -92,7 +90,6 @@ export function OrderFullCard({
   dishes,
   chefName,
   slotEnded = false,
-  onOpenDetail,
   onGoKitchen,
   hideDinersCount = false,
   style,
@@ -305,17 +302,6 @@ export function OrderFullCard({
           </Text>
         </View>
         <OrderStatusTag status={order.status} />
-        {onOpenDetail ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="查看这一餐的完整详情"
-            hitSlop={8}
-            onPress={() => onOpenDetail(order.id)}
-            style={styles.moreButton}
-          >
-            <Text style={styles.moreButtonText}>⋯</Text>
-          </Pressable>
-        ) : null}
       </View>
 
       {/* ② 人数 / 口味 + 综合建议时间（多人明细可展开） */}
@@ -597,22 +583,6 @@ const styles = StyleSheet.create({
   },
   progressText: {
     color: colors.cinnabar,
-  },
-  moreButton: {
-    width: 26,
-    height: 26,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 13,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    backgroundColor: colors.bgSunken,
-  },
-  moreButtonText: {
-    fontFamily: fonts.num,
-    fontSize: 14,
-    lineHeight: 18,
-    color: colors.inkSoft,
   },
   muted: {
     color: colors.inkMuted,

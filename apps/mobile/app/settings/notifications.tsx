@@ -21,6 +21,7 @@ import {
   orderGuidesForDevice,
 } from '../../src/content/autostart-guides';
 import { isMockMode } from '../../src/services/api-client';
+import { loadNotificationsSafe } from '../../src/services/notifications-safe';
 import { REALTIME_STATUS_LABEL } from '../../src/services/realtime';
 import { useAppStore } from '../../src/store/useAppStore';
 import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
@@ -28,23 +29,12 @@ import { colors, fonts, hairline, radius, space, typography } from '../../src/th
 const PUSH_PREFS_KEY = 'eatzy.push.prefs.v1';
 
 type PermissionState = 'granted' | 'askable' | 'blocked' | 'unavailable' | 'unknown';
-type NotificationsModule = typeof import('expo-notifications');
 
 /**
- * 懒加载 `expo-notifications`：该模块顶层依赖 `expo-application`（`requireNativeModule('ExpoApplication')`），
- * 在 Expo Go / Web / 未链接该原生模块的客户端里静态 import 会直接抛出未捕获异常并崩掉页面。
- * 改为运行时按需加载 + try/catch 降级，与 `useAppStore.notifyLocalMealReady` 保持一致。
+ * 通知模块统一走 `notifications-safe`（先探活原生模块再 import）。
+ * 本页不再自己 `import('expo-notifications')`：缺 `ExpoApplication` 时那条路径会直接红屏。
  */
-async function loadNotificationsModule(): Promise<NotificationsModule | null> {
-  if (Platform.OS === 'web') {
-    return null;
-  }
-  try {
-    return await import('expo-notifications');
-  } catch {
-    return null;
-  }
-}
+const loadNotificationsModule = loadNotificationsSafe;
 
 function androidDescriptor(): string {
   if (Platform.OS !== 'android') {

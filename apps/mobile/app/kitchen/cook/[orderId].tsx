@@ -10,6 +10,8 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+// 屏幕常亮是静态 import：`expo-keep-awake` 由 expo 核心打包，缺它会连本页都加载不了；
+// 它自己的 `activateKeepAwakeAsync().catch()` 已做降级，这里不需要再包一层。
 import { useKeepAwake } from 'expo-keep-awake';
 import {
   Alert,
@@ -260,12 +262,44 @@ export default function KitchenCookScreen() {
     for (const timer of timers) {
       if (timer.finished && !vibratedTimerIdsRef.current.has(timer.id)) {
         vibratedTimerIdsRef.current.add(timer.id);
+        // v2.3.1：Vibration 在部分 Web / 模拟器环境里会抛「no vibration API」，
+        // 提醒只是锦上添花，绝不能让它把厨房页弄崩
         if (Platform.OS !== 'web') {
-          Vibration.vibrate([0, 400, 200, 400, 200, 600]);
+          try {
+            Vibration.vibrate([0, 400, 200, 400, 200, 600]);
+          } catch {
+            // 无振动器 / 权限受限：静默跳过
+          }
         }
       }
     }
   }, [timers]);
+
+  /**
+   * v2.3.1：一键清空所有正在跑的计时（完成出餐时必须调）。
+   *
+   * 之前「完成出餐」只调 `completeOrder`，多路倒计时还在 setInterval 里倒数：
+   * 弹出的「心愿菜收入菜库」弹窗挡在页面上，后台两个倒计时继续走、到点继续震动，
+   * 大厨会以为还有菜没出锅。这里把 interval、计时状态、已震动标记一起清干净。
+   */
+  const stopAllTimers = () => {
+    if (countdownRef.current) {
+      clearInterval(countdownRef.current);
+      countdownRef.current = null;
+    }
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    setRunning(false);
+    setTimers([]);
+    vibratedTimerIdsRef.current.clear();
+    try {
+      Vibration.cancel();
+    } catch {
+      // 同上：振动器不可用时静默
+    }
+  };
 
   const addCountdownTimer = (minutes: number) => {
     const clamped = Math.max(1, Math.min(120, Math.round(minutes)));
@@ -296,7 +330,7 @@ export default function KitchenCookScreen() {
         text: '先离开',
         style: 'destructive',
         onPress: () => {
-          setRunning(false);
+          stopAllTimers();
           router.back();
         },
       },
@@ -380,6 +414,8 @@ export default function KitchenCookScreen() {
       showToast(result.message, 'warn');
       return;
     }
+    // v2.3.1：这餐已经收尾，倒计时全部作废——先停表再弹任何后续弹窗
+    stopAllTimers();
     // v1.5 需求 #13：本餐包含已答应的心愿菜且不在大厨菜库时，弹窗邀请一键收入大厨菜库
     const existingNames = new Set(myDishes.map((dish) => dish.name.trim().toLowerCase()));
     const uncollected = acceptedWishes
