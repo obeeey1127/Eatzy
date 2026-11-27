@@ -196,6 +196,8 @@ export function createInMemoryRepositories(
         avatarUrl: input.avatarUrl ?? null,
         status: 'active',
         deleteRequestedAt: null,
+        lastRegion: null,
+        lastRegionUpdatedAt: null,
         createdAt: at,
         updatedAt: at,
       };
@@ -224,6 +226,16 @@ export function createInMemoryRepositories(
       row.avatarUrl = null;
       row.status = 'deleted';
       row.deleteRequestedAt = null;
+      // v2.3 合规：注销即清除城市轨迹。
+      row.lastRegion = null;
+      row.lastRegionUpdatedAt = null;
+      row.updatedAt = now();
+    },
+    async updateLastRegion(id, input) {
+      const row = state.users.find((u) => u.id === id);
+      if (!row) return;
+      row.lastRegion = input.lastRegion;
+      row.lastRegionUpdatedAt = input.lastRegionUpdatedAt;
       row.updatedAt = now();
     },
     async listDueForPurge(cutoff) {
@@ -401,6 +413,7 @@ export function createInMemoryRepositories(
         status: 'active',
         joinedAt: at,
         leftAt: null,
+        awaySince: null,
       });
       return clone(family);
     },
@@ -478,6 +491,7 @@ export function createInMemoryRepositories(
         nickname: user?.nickname ?? '未知用户',
         avatarUrl: user?.avatarUrl ?? null,
         status: user?.status ?? 'active',
+        lastRegion: user?.lastRegion ?? null,
       },
     };
   };
@@ -510,6 +524,8 @@ export function createInMemoryRepositories(
         existing.status = 'active';
         existing.leftAt = null;
         existing.joinedAt = now();
+        // 重新加入 = 新的异地区间起点，交由 RegionService 重算。
+        existing.awaySince = null;
         return clone(existing);
       }
       const row: FamilyMemberRecord = {
@@ -520,6 +536,7 @@ export function createInMemoryRepositories(
         status: 'active',
         joinedAt: now(),
         leftAt: null,
+        awaySince: null,
       };
       state.familyMembers.push(row);
       return clone(row);
@@ -560,6 +577,13 @@ export function createInMemoryRepositories(
     async findActiveChef(familyId) {
       const row = findActiveChefRecord(familyId);
       return row ? toMemberWithUser(row) : null;
+    },
+    async setAwaySince(familyId, userId, awaySince) {
+      const row = state.familyMembers.find(
+        (m) => m.familyId === familyId && m.userId === userId,
+      );
+      if (!row) return;
+      row.awaySince = awaySince ? new Date(awaySince.getTime()) : null;
     },
     async lockActiveChefForShare(familyId) {
       // 内存实现：无真实行锁，语义等价于「读当前活跃厨师」。

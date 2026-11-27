@@ -28,6 +28,8 @@ import { DishesService } from '../dishes/dishes.service';
 import { OrdersService } from '../orders/orders.service';
 import { MealAttendanceService } from '../orders/meal-attendance.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { RegionService } from '../common/region.service';
+import type { RegionResolver } from '../common/region-resolver';
 
 export class FakeClock implements Clock {
   constructor(private current = new Date('2026-01-01T00:00:00.000Z')) {}
@@ -80,6 +82,27 @@ export class CapturingMailer implements MailerService {
   }
 }
 
+/**
+ * 确定性的城市解析假实现：按 IP 前缀表命中，未命中返回 null。
+ * 单测用它替代 11MB 离线库，既快又不受数据版本影响。
+ */
+export class FakeRegionResolver implements RegionResolver {
+  private readonly table = new Map<string, string>();
+  /** 记录被查询过的 IP，仅用于断言「私网 IP 根本没被送去解析」。 */
+  readonly queried: string[] = [];
+
+  /** 注册一条映射：`ip` 精确匹配。 */
+  set(ip: string, city: string): this {
+    this.table.set(ip, city);
+    return this;
+  }
+
+  async lookupCity(ip: string): Promise<string | null> {
+    this.queried.push(ip);
+    return this.table.get(ip) ?? null;
+  }
+}
+
 export interface TestHarness {
   repos: Repositories & { _state: unknown };
   config: AppConfig;
@@ -99,6 +122,9 @@ export interface TestHarness {
   orders: OrdersService;
   attendance: MealAttendanceService;
   notifications: NotificationsService;
+  /** v2.3：真实 RegionService + 可编程假 resolver（单测确定性控制城市）。 */
+  regions: RegionService;
+  regionResolver: FakeRegionResolver;
 }
 
 export function createHarness(overrides?: {
@@ -120,7 +146,10 @@ export function createHarness(overrides?: {
   const hasher = new FastHasher();
   const apple = new StubAppleVerifier();
   const mailer = new CapturingMailer();
-  const continuity = new ChefContinuityService(repos, clock);
+  // v2.3：真实 RegionService + 可编程假 resolver，规避 11MB 离线库依赖。
+  const regionResolver = new FakeRegionResolver();
+  const regions = new RegionService(repos, regionResolver, clock, config);
+  const continuity = new ChefContinuityService(repos, clock, regions);
   const auth = new AuthService(
     repos,
     config,
@@ -141,6 +170,7 @@ export function createHarness(overrides?: {
     continuity,
     realtime,
     notifications,
+    regions,
   );
   const purge = new AccountPurgeService(repos, config, clock, continuity);
   const handovers = new ChefHandoverService(
@@ -149,6 +179,7 @@ export function createHarness(overrides?: {
     realtime,
     push,
     notifications,
+    regions,
   );
   const dishes = new DishesService(repos, clock, merge, realtime);
   const orders = new OrdersService(repos, clock, merge, realtime, push, notifications);
@@ -173,6 +204,8 @@ export function createHarness(overrides?: {
     orders,
     attendance,
     notifications,
+    regions,
+    regionResolver,
   };
 }
 

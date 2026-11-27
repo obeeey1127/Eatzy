@@ -94,16 +94,32 @@ export const handoverStatusEnum = pgEnum('handover_status', [
 ]);
 
 // ============ 账号域 ============
-export const users = pgTable('users', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  email: citext('email').notNull().unique(),
-  nickname: text('nickname').notNull().default('新朋友'),
-  avatarUrl: text('avatar_url'),
-  status: userStatusEnum('status').notNull().default('active'),
-  deleteRequestedAt: timestamp('delete_requested_at', { withTimezone: true }),
-  createdAt: createdAt(),
-  updatedAt: updatedAt(),
-});
+export const users = pgTable(
+  'users',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    email: citext('email').notNull().unique(),
+    nickname: text('nickname').notNull().default('新朋友'),
+    avatarUrl: text('avatar_url'),
+    status: userStatusEnum('status').notNull().default('active'),
+    deleteRequestedAt: timestamp('delete_requested_at', { withTimezone: true }),
+    /**
+     * v2.3 脱敏后的最近活跃城市名（如 '沈阳市'），**绝不**存储裸 IP。
+     * null = 未采集（内网/回环/解析失败），按「同城」处理，避免误判异地。
+     */
+    lastRegion: text('last_region'),
+    lastRegionUpdatedAt: timestamp('last_region_updated_at', {
+      withTimezone: true,
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('idx_users_last_region')
+      .on(t.lastRegion)
+      .where(sql`last_region IS NOT NULL`),
+  ],
+);
 
 export const credentials = pgTable('credentials', {
   userId: uuid('user_id')
@@ -186,6 +202,11 @@ export const familyMembers = pgTable(
       .notNull()
       .defaultNow(),
     leftAt: timestamp('left_at', { withTimezone: true }),
+    /**
+     * v2.3 连续与本家庭大厨异地的起始时间；null = 同城或尚未采集到城市。
+     * 由 `RegionService.syncFamilyAwaySince` 在大厨交接/成员加入/地区变化时重算。
+     */
+    awaySince: timestamp('away_since', { withTimezone: true }),
   },
   (t) => [
     unique('uq_family_member').on(t.familyId, t.userId),
@@ -199,6 +220,9 @@ export const familyMembers = pgTable(
     index('idx_members_family')
       .on(t.familyId)
       .where(sql`status = 'active'`),
+    index('idx_members_away_since')
+      .on(t.familyId)
+      .where(sql`away_since IS NOT NULL AND status = 'active'`),
   ],
 );
 

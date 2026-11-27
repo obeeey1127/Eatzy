@@ -65,6 +65,7 @@ import {
   buildServeTimePlanForSlot,
   countDiningMembers,
 } from './meal-attendance.service';
+import { computeDishCapForSlot } from './dish-cap';
 
 const CATEGORY_ORDER = ['MAIN', 'AUXILIARY', 'SEASONING'] as const;
 
@@ -341,6 +342,18 @@ export class OrdersService {
           body.mealDate,
           body.mealType,
         );
+        // v2.3：本餐整单正式菜品道数上限（E4016；心愿菜不占名额）。
+        // 新建单没有既有明细，现有道数恒为 0。
+        if (dishSnapshots.length > 0) {
+          await this.assertDishCap(tx, {
+            familyId,
+            userId,
+            mealDate: body.mealDate,
+            mealType: body.mealType,
+            existingActiveCount: 0,
+            incomingCount: dishSnapshots.length,
+          });
+        }
         const order = await tx.mealOrders.create({
           familyId,
           mealDate: body.mealDate,
@@ -517,6 +530,27 @@ export class OrdersService {
         fresh.mealDate,
         fresh.mealType,
       );
+
+      // v2.3：本餐整单正式菜品道数上限（E4016）。
+      // 统计「本单当前有效正式菜品数」时排除已 REJECTED 的明细（驳回即释放名额）；
+      // 心愿菜（wishes）绝不占名额，因此只按 dishSnapshots.length 计新增。
+      // CANCELLED 旧单的明细属于已作废的一单，落到新单时不计入（从 0 起算）。
+      if (dishSnapshots.length > 0) {
+        const existingActiveCount =
+          fresh.status === 'OPEN'
+            ? (await tx.orderItems.listForOrder(fresh.id)).filter(
+                (i) => i.status !== 'REJECTED',
+              ).length
+            : 0;
+        await this.assertDishCap(tx, {
+          familyId,
+          userId,
+          mealDate: fresh.mealDate,
+          mealType: fresh.mealType,
+          existingActiveCount,
+          incomingCount: dishSnapshots.length,
+        });
+      }
 
       let targetOrder: MealOrderRecord;
       if (fresh.status === 'CANCELLED') {
@@ -742,6 +776,58 @@ export class OrdersService {
       this.repos.mealAttendances.listBySlot(familyId, mealDate, mealType),
     ]);
     return countDiningMembers(members, records);
+  }
+
+  /**
+   * v2.3 家庭常住道数上限校验（E4016）。
+   *
+   * 依据「家庭活跃成员 + 本餐考勤」算出 `dishLimit`：
+   * - 同城长期常住成员（含大厨）计数；
+   * - 长期异地（连续 ≥7 天异地）成员默认移出，本餐确认 `DINING` 才临时 +1；
+   * - 下单者本人视为 `DINING`（见 `computeDishCapForSlot.vouchAsDining`），
+   *   保证长期异地成员回家下单时不会因「自己还没落考勤」而被自锁。
+   *
+   * 仅当本次提交了正式菜品（`incomingCount > 0`）时才校验；纯心愿菜不受限。
+   */
+  private async assertDishCap(
+    tx: Repositories,
+    input: {
+      familyId: string;
+      userId: string;
+      mealDate: string;
+      mealType: MealType;
+      existingActiveCount: number;
+      incomingCount: number;
+    },
+  ): Promise<void> {
+    const [members, records] = await Promise.all([
+      tx.familyMembers.listActive(input.familyId),
+      tx.mealAttendances.listBySlot(
+        input.familyId,
+        input.mealDate,
+        input.mealType,
+      ),
+    ]);
+    const { cap } = computeDishCapForSlot({
+      members,
+      records,
+      nowMs: this.clock.now().getTime(),
+      vouchAsDining: [input.userId],
+    });
+    const total = input.existingActiveCount + input.incomingCount;
+    if (total > cap.dishLimit) {
+      throw new AppException(
+        ERROR_CODES.ORDER_DISH_LIMIT_EXCEEDED,
+        undefined,
+        {
+          dishLimit: cap.dishLimit,
+          residentCount: cap.residentCount,
+          returningAwayCount: cap.returningAwayCount,
+          currentCount: input.existingActiveCount,
+          incomingCount: input.incomingCount,
+        },
+      );
+    }
   }
 
   /** 事务内锁定当前活跃厨师；无厨师 → E2011。 */

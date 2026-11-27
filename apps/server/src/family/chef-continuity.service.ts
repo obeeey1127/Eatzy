@@ -1,7 +1,8 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ERROR_CODES, type MemberRole } from '@eatzy/shared';
 import { AppException } from '../common/app-exception';
 import { CLOCK, type Clock } from '../common/clock';
+import type { RegionService } from '../common/region.service';
 import {
   REPOSITORIES,
   type MemberWithUser,
@@ -59,6 +60,8 @@ export class ChefContinuityService {
   constructor(
     @Inject(REPOSITORIES) private readonly repos: Repositories,
     @Inject(CLOCK) private readonly clock: Clock,
+    /** v2.3 可选地区服务：注销强制退出触发大厨继任后重算 away_since。 */
+    @Optional() private readonly regions?: RegionService,
   ) {}
 
   /** 评估「某人离开家庭」的后果，不产生任何写入。 */
@@ -183,7 +186,7 @@ export class ChefContinuityService {
     familyId: string;
     userId: string;
   }): Promise<ContinuityOutcome> {
-    return this.repos.transaction(async (tx) => {
+    const outcome = await this.repos.transaction(async (tx) => {
       const membership = await tx.familyMembers.findMembership(
         input.familyId,
         input.userId,
@@ -238,6 +241,9 @@ export class ChefContinuityService {
         assessment,
       );
     });
+    // v2.3：注销强制退出可能触发大厨继任 → 重算剩余成员的 away_since。
+    await this.regions?.syncFamilyAwaySince(input.familyId);
+    return outcome;
   }
 
   private assertChefContinuity(

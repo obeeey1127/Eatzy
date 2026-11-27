@@ -21,6 +21,11 @@ import { RealtimeGateway } from './realtime/realtime.gateway';
 import { RealtimeService } from './realtime/realtime.service';
 import { PushDispatcherService } from './realtime/push-dispatcher.service';
 import { ImageProcessingService } from './uploads/storage.service';
+import { RegionService } from './common/region.service';
+import {
+  REGION_RESOLVER,
+  Ip2RegionResolver,
+} from './common/region-resolver';
 
 /**
  * 依赖注入装配冒烟测试：确保生产模块图能真实实例化
@@ -60,5 +65,8 @@ describe('AppModule wiring', () => {
     expect(app.get(RealtimeService)).toBeInstanceOf(RealtimeService);
     expect(app.get(RealtimeGateway)).toBeInstanceOf(RealtimeGateway);
     expect(app.get(PushDispatcherService)).toBeInstanceOf(PushDispatcherService);
+    // v2.3：地区解析服务与离线纯 JS 解析器可被 DI 图解析。
+    expect(app.get(RegionService)).toBeInstanceOf(RegionService);
+    expect(app.get(REGION_RESOLVER)).toBeInstanceOf(Ip2RegionResolver);
   });
 });

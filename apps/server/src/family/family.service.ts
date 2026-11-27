@@ -16,6 +16,11 @@ import { AppException } from '../common/app-exception';
 import { APP_CONFIG, type AppConfig } from '../common/config/app-config';
 import { CLOCK, type Clock } from '../common/clock';
 import {
+  describeFamilyAway,
+  type MemberAwayStatus,
+  type RegionService,
+} from '../common/region.service';
+import {
   REPOSITORIES,
   type FamilyRecord,
   type MemberWithUser,
@@ -51,6 +56,8 @@ export class FamilyService {
     @Optional() private readonly realtime?: RealtimeService,
     /** v2.0 可选站内通知：成员变动写入接收人的通知中心。 */
     @Optional() private readonly notifications?: NotificationsService,
+    /** v2.3 可选地区服务：成员变动后重算全家庭 away_since。 */
+    @Optional() private readonly regions?: RegionService,
   ) {}
 
   // ============ F1 创建家庭 ============
@@ -142,6 +149,8 @@ export class FamilyService {
     });
 
     const joiner = await this.repos.users.findById(input.userId);
+    // v2.3：新成员加入后重算全家庭 away_since（相对当前大厨建立异地区间起点）。
+    await this.regions?.syncFamilyAwaySince(invite.familyId);
     await this.notifyMemberChanged({
       familyId: invite.familyId,
       actorId: input.userId,
@@ -194,11 +203,18 @@ export class FamilyService {
   }
 
   // ============ F5 成员列表 ============
+  // ============ F5 成员列表 ============
   async listMembers(familyId: string): Promise<FamilyMembersResponse> {
     const family = await this.repos.families.findById(familyId);
     const ownerId = family?.createdBy ?? null;
     const members = await this.repos.familyMembers.listActive(familyId);
-    return { members: members.map((m) => toFamilyMember(m, ownerId)) };
+    // v2.3：为每位成员计算脱敏城市 + 异地/长期异地状态（大厨恒为不异地）。
+    const away = describeFamilyAway(members, this.clock.now().getTime());
+    return {
+      members: members.map((m) =>
+        toFamilyMember(m, ownerId, away.get(m.membership.userId)),
+      ),
+    };
   }
 
   // ============ F6 变更角色（CHEF） ============
@@ -222,7 +238,8 @@ export class FamilyService {
       type: 'role',
       userName: target.user.nickname,
     });
-    return toFamilyMember(target, family?.createdBy ?? null);
+    const away = describeFamilyAway(members, this.clock.now().getTime());
+    return toFamilyMember(target, family?.createdBy ?? null, away.get(input.targetUserId));
   }
 
   // ============ F7 移除成员（CHEF） ============
@@ -341,7 +358,11 @@ export function generateInviteCode(): string {
   return out;
 }
 
-function toFamilyMember(member: MemberWithUser, ownerId: string | null): FamilyMember {
+function toFamilyMember(
+  member: MemberWithUser,
+  ownerId: string | null,
+  away?: MemberAwayStatus,
+): FamilyMember {
   return {
     id: member.membership.id,
     familyId: member.membership.familyId,
@@ -352,5 +373,10 @@ function toFamilyMember(member: MemberWithUser, ownerId: string | null): FamilyM
     status: member.membership.status,
     isOwner: ownerId === member.membership.userId,
     joinedAt: member.membership.joinedAt.toISOString(),
+    // v2.3 异地展示（脱敏城市，绝不包含 IP）
+    lastRegion: away?.lastRegion ?? null,
+    isAwayFromChef: away?.isAwayFromChef ?? false,
+    isLongTermAway: away?.isLongTermAway ?? false,
+    awaySince: away?.awaySince ?? null,
   };
 }

@@ -97,6 +97,8 @@ function toUserRecord(row: typeof users.$inferSelect): UserRecord {
     avatarUrl: row.avatarUrl ?? null,
     status: row.status,
     deleteRequestedAt: row.deleteRequestedAt ?? null,
+    lastRegion: row.lastRegion ?? null,
+    lastRegionUpdatedAt: row.lastRegionUpdatedAt ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -150,6 +152,7 @@ function toMemberRecord(
     status: row.status,
     joinedAt: row.joinedAt,
     leftAt: row.leftAt ?? null,
+    awaySince: row.awaySince ?? null,
   };
 }
 
@@ -495,6 +498,19 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           avatarUrl: null,
           status: 'deleted',
           deleteRequestedAt: null,
+          // v2.3 合规：注销即清除城市轨迹，不留任何位置残留。
+          lastRegion: null,
+          lastRegionUpdatedAt: null,
+          updatedAt: now(),
+        })
+        .where(eq(users.id, id));
+    },
+    async updateLastRegion(id, input) {
+      await db
+        .update(users)
+        .set({
+          lastRegion: input.lastRegion,
+          lastRegionUpdatedAt: input.lastRegionUpdatedAt,
           updatedAt: now(),
         })
         .where(eq(users.id, id));
@@ -807,6 +823,7 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
             nickname: users.nickname,
             avatarUrl: users.avatarUrl,
             status: users.status,
+            lastRegion: users.lastRegion,
           },
         })
         .from(familyMembers)
@@ -825,6 +842,7 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           nickname: r.user.nickname,
           avatarUrl: r.user.avatarUrl ?? null,
           status: r.user.status,
+          lastRegion: r.user.lastRegion ?? null,
         },
       }));
     },
@@ -856,6 +874,8 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
             status: 'active',
             leftAt: null,
             joinedAt: now(),
+            // 重新加入 = 新的异地区间起点，交由 RegionService 重算。
+            awaySince: null,
           },
         })
         .returning();
@@ -928,6 +948,7 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
             nickname: users.nickname,
             avatarUrl: users.avatarUrl,
             status: users.status,
+            lastRegion: users.lastRegion,
           },
         })
         .from(familyMembers)
@@ -948,8 +969,20 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           nickname: row.user.nickname,
           avatarUrl: row.user.avatarUrl ?? null,
           status: row.user.status,
+          lastRegion: row.user.lastRegion ?? null,
         },
       };
+    },
+    async setAwaySince(familyId, userId, awaySince) {
+      await db
+        .update(familyMembers)
+        .set({ awaySince })
+        .where(
+          and(
+            eq(familyMembers.familyId, familyId),
+            eq(familyMembers.userId, userId),
+          ),
+        );
     },
     async lockActiveChefForShare(familyId) {
       const rows = await db.execute<{
@@ -960,12 +993,15 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
         status: 'active' | 'left';
         joined_at: Date;
         left_at: Date | null;
+        away_since: Date | null;
         nickname: string;
         avatar_url: string | null;
         user_status: 'active' | 'deleted';
+        last_region: string | null;
       }>(sql`
         SELECT m.id AS member_id, m.family_id, m.user_id, m.role, m.status,
-               m.joined_at, m.left_at, u.nickname, u.avatar_url,
+               m.joined_at, m.left_at, m.away_since,
+               u.nickname, u.avatar_url, u.last_region,
                u.status AS user_status
           FROM ${familyMembers} m
           JOIN ${users} u ON u.id = m.user_id
@@ -984,12 +1020,14 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           status: row.status,
           joinedAt: new Date(row.joined_at),
           leftAt: row.left_at ? new Date(row.left_at) : null,
+          awaySince: row.away_since ? new Date(row.away_since) : null,
         },
         user: {
           id: row.user_id,
           nickname: row.nickname,
           avatarUrl: row.avatar_url,
           status: row.user_status,
+          lastRegion: row.last_region ?? null,
         },
       };
     },

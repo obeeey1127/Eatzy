@@ -21,6 +21,7 @@
     "@nestjs/websockets": "^10.4.15",
     "argon2": "^0.41.1",
     "drizzle-orm": "^0.38.4",
+    "ip2region-ts": "2.0.1",
     "jsonwebtoken": "^9.0.2",
     "multer": "^1.4.5-lts.1",
     "pg": "^8.13.3",

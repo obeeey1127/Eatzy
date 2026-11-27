@@ -20,6 +20,10 @@ import {
 } from '@eatzy/shared';
 import { AppException } from '../common/app-exception';
 import { CLOCK, type Clock } from '../common/clock';
+import {
+  describeFamilyAway,
+  type MemberAwayStatus,
+} from '../common/region.service';
 import { isMealSlotEnded, toShanghaiSnapshot } from '../common/shanghai-time';
 import {
   REPOSITORIES,
@@ -30,6 +34,7 @@ import {
 } from '../db/repositories/ports';
 import { RealtimeService } from '../realtime/realtime.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { computeDishCapForSlot } from './dish-cap';
 
 /** 会同步 `dinersCount` 的「未完结订单」状态。 */
 const UNFINISHED_ORDER_STATUSES = new Set(['OPEN', 'LOCKED', 'APPROVED']);
@@ -174,6 +179,13 @@ export class MealAttendanceService {
     const isChef = membership.role === 'CHEF';
     // 大厨默认吃饭：忽略降级请求，恒 DINING。
     const effectiveStatus: AttendanceStatus = isChef ? 'DINING' : body.status;
+
+    // v2.3 异地拦截（E4017）：食客当前与大厨异地时只允许「我回家吃」（DINING），
+    // 不允许选「这顿不回」——否则长期异地成员会长期占着「不回」把常住额度锁死。
+    if (!isChef && body.status === 'NOT_DINING') {
+      await this.assertNotAwayWhenDeclining(familyId, userId);
+    }
+
     // 期望时间窗口校验（非 null 才校验）。
     if (effectiveStatus === 'DINING') {
       assertServeTimeWithinWindow(body.mealType, body.expectedServeTime);
@@ -643,6 +655,24 @@ export class MealAttendanceService {
   }
 
   // ============ 内部 ============
+  /**
+   * v2.3：异地食客不能选「这顿不回」（E4017）。
+   *
+   * 读取家庭当前大厨城市，与本成员城市比对：
+   * - 任一方未采集到城市 → 不判异地（放行，绝不误杀）；
+   * - 明确异地 → 抛 `MEAL_ATTENDANCE_AWAY_ONLY_DINING`。
+   */
+  private async assertNotAwayWhenDeclining(
+    familyId: string,
+    userId: string,
+  ): Promise<void> {
+    const members = await this.repos.familyMembers.listActive(familyId);
+    const away = describeFamilyAway(members, this.clock.now().getTime());
+    if (away.get(userId)?.isAwayFromChef) {
+      throw new AppException(ERROR_CODES.MEAL_ATTENDANCE_AWAY_ONLY_DINING);
+    }
+  }
+
   private async chefRecipient(
     tx: Repositories,
     familyId: string,
@@ -702,10 +732,13 @@ export class MealAttendanceService {
         .map((r) => [r.userId, r] as const),
     );
 
+    const nowMs = this.clock.now().getTime();
+    const away = describeFamilyAway(members, nowMs);
     const entries: MealAttendanceEntry[] = members.map((member) => {
       const { userId, role } = member.membership;
       const record = byUser.get(userId);
       const status = membershipStatus(role as MemberRole, record);
+      const awayState = away.get(userId);
       return {
         userId,
         nickname: member.user.nickname,
@@ -715,6 +748,10 @@ export class MealAttendanceService {
         // 大厨也可有期望时间；NOT_DINING 恒 null。
         expectedServeTime:
           status === 'DINING' ? (record?.expectedServeTime ?? null) : null,
+        // v2.3 异地展示态（脱敏城市，不含 IP）
+        lastRegion: awayState?.lastRegion ?? null,
+        isAwayFromChef: awayState?.isAwayFromChef ?? false,
+        isLongTermAway: awayState?.isLongTermAway ?? false,
         updatedAt:
           role === 'CHEF' || !record ? null : record.updatedAt.toISOString(),
       };
@@ -727,11 +764,18 @@ export class MealAttendanceService {
     const mine = entries.find((e) => e.userId === viewerId);
     const plan = buildServeTimePlanForSlot(members, records, mealType);
 
+    // v2.3：本餐整单道数上限（常住人数 + 临时回家异地人数；心愿菜不占名额）。
+    const { cap } = computeDishCapForSlot({ members, records, nowMs });
+    const myAway = away.get(viewerId);
+
     return {
       mealDate,
       mealType,
       diningCount,
       myStatus: mine?.status ?? 'UNCONFIRMED',
+      myIsAwayFromChef: myAway?.isAwayFromChef ?? false,
+      residentCount: cap.residentCount,
+      dishLimit: cap.dishLimit,
       suggestedServeTime: plan.suggestedServeTime,
       serveTimePlan: plan,
       members: entries,

@@ -8,6 +8,8 @@ allowBuilds:
   '@nestjs/core': true
   argon2: true
   esbuild: true
+  # 纯 JS 离线 IP 库，无需 native 编译/postinstall（仅打包仓库自带的 xdb 数据）。
+  ip2region-ts: false
   sharp: true
 
 overrides:

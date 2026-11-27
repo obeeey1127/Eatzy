@@ -37,6 +37,12 @@ export interface UserRecord {
   avatarUrl: string | null;
   status: UserStatus;
   deleteRequestedAt: Date | null;
+  /**
+   * v2.3 脱敏后的最近活跃城市名（如 '沈阳市'）。
+   * 绝不存储裸 IP；null = 未采集（内网/回环/解析失败）。
+   */
+  lastRegion: string | null;
+  lastRegionUpdatedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -85,12 +91,23 @@ export interface FamilyMemberRecord {
   status: MemberStatus;
   joinedAt: Date;
   leftAt: Date | null;
+  /**
+   * v2.3 连续与本家庭大厨异地的起始时间；null = 同城或未采集城市。
+   * 由 `RegionService` 在大厨交接 / 成员加入 / 地区变化时重算。
+   */
+  awaySince: Date | null;
 }
 
 /** 成员 + 用户公开资料（昵称/头像），用于成员列表与候选升级名单。 */
 export interface MemberWithUser {
   membership: FamilyMemberRecord;
-  user: Pick<UserRecord, 'id' | 'nickname' | 'avatarUrl' | 'status'>;
+  user: Pick<
+    UserRecord,
+    'id' | 'nickname' | 'avatarUrl' | 'status'
+  > & {
+    /** v2.3 该成员最近活跃城市（来自 users.last_region），仅成员可见。 */
+    lastRegion?: string | null;
+  };
 }
 
 export interface FamilyMembershipSummary {
@@ -417,6 +434,14 @@ export interface UserRepository {
     id: string,
     input: { email: string; nickname: string },
   ): Promise<void>;
+  /**
+   * v2.3：写入脱敏城市名与采集时间（由 `RegionService` 节流后调用）。
+   * 只接受城市级字符串，绝不接受裸 IP。
+   */
+  updateLastRegion(
+    id: string,
+    input: { lastRegion: string | null; lastRegionUpdatedAt: Date | null },
+  ): Promise<void>;
   /** 冷静期已到期（delete_requested_at <= cutoff）且尚未注销的账号。 */
   listDueForPurge?(cutoff: Date): Promise<UserRecord[]>;
 }
@@ -525,6 +550,15 @@ export interface FamilyMemberRepository {
   promoteToChef(familyId: string, userId: string): Promise<boolean>;
   /** 家庭当前唯一活跃厨师（含用户昵称）；无则 null。 */
   findActiveChef(familyId: string): Promise<MemberWithUser | null>;
+  /**
+   * v2.3：写入成员的连续异地起始时间（null = 同城/未采集）。
+   * 语义幂等：相同值重复写入不产生副作用。
+   */
+  setAwaySince(
+    familyId: string,
+    userId: string,
+    awaySince: Date | null,
+  ): Promise<void>;
   /**
    * 事务内对「当前活跃厨师」成员行加 `FOR SHARE`，与交接的 `UPDATE` 互斥。
    * 谓词必须带 `role='CHEF' AND status='active'`（见 docs/05 §3.1.4）。

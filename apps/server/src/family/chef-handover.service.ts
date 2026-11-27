@@ -25,6 +25,7 @@ import { isUniqueViolationOf } from '../db/repositories/drizzle-repositories';
 import { RealtimeService } from '../realtime/realtime.service';
 import { PushDispatcherService } from '../realtime/push-dispatcher.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import type { RegionService } from '../common/region.service';
 
 /** 交接申请默认有效期：24h（docs/05 决策 D-3）。 */
 export const HANDOVER_TTL_MS = 24 * 60 * 60 * 1000;
@@ -61,6 +62,8 @@ export class ChefHandoverService {
     private readonly push: PushDispatcherService,
     /** v2.0 可选站内通知（§7.2 CHEF_HANDOVER_CHANGED）。 */
     @Optional() private readonly notifications?: NotificationsService,
+    /** v2.3 可选地区服务：交接成功后重算全家庭 away_since。 */
+    @Optional() private readonly regions?: RegionService,
   ) {}
 
   // ============ F9 列表 ============
@@ -309,6 +312,10 @@ export class ChefHandoverService {
         notices,
       };
     });
+
+    // v2.3：切大厨后必须相对**新**大厨重算所有成员的连续异地区间，
+    // 放在事务提交之后执行（重算本身可在失败时降级，不影响交接结果）。
+    await this.regions?.syncFamilyAwaySince(input.familyId);
 
     // ⚠️ 事务提交后才广播
     await this.emitChanged(
