@@ -42,6 +42,8 @@ export interface BlindboxContentProps {
   onApply: (plan: BlindboxPlan) => void;
   /** 拿手菜不够时跳菜库 */
   onGoToDishes?: () => void;
+  /** v2.3：名额已满时的出口——切到「✨ 许愿」视图（心愿菜不占名额） */
+  onGoToWish?: () => void;
   /** 收起当前浮层（返回菜单 / 关闭整张 Sheet 由调用方决定） */
   onClose: () => void;
   /** 从购物车带进来的用餐人数，避免用户重复填 */
@@ -54,15 +56,22 @@ export interface BlindboxContentProps {
    * 否则早餐会摇出“可乐鸡翅 + 蒜薹西兰花”这种根本没人早上想吃的套餐。
    */
   mealType?: MealType;
+  /**
+   * v2.3：本餐还剩下的点菜名额（已扣掉家人已点 + 我待选）。
+   * 摇出来的套餐道数不会超过它；为 0 时直接禁用抽取，并指向「✨ 许愿」。
+   */
+  maxDishes?: number;
 }
 
 export function BlindboxContent({
   onApply,
   onGoToDishes,
+  onGoToWish,
   onClose,
   initialHeadcount,
   excludeDishIds,
   mealType,
+  maxDishes,
 }: BlindboxContentProps) {
   // 盲盒只能从「当前厨师的菜单」里摇：摇出别人的菜下单会被后端 E3004 拦（v1.1 单厨师制）
   const menu = useAppStore(selectChefMenu);
@@ -83,6 +92,9 @@ export function BlindboxContent({
 
   const cookableCount = dishes.filter((dish) => dish.status === 'CAN_COOK').length;
   const notEnough = cookableCount < 2;
+  /** v2.3：名额上限（未传就是无上限）。名额为 0 时连摇都不让摇 */
+  const quota = typeof maxDishes === 'number' ? Math.max(0, Math.floor(maxDishes)) : null;
+  const quotaExhausted = quota !== null && quota <= 0;
   /** 空态文案带上餐次：“早餐的拿手菜不够”比笼统一句“拿手菜太少”管用得多 */
   const slotLabel = mealType ? MEAL_TYPE_LABELS[mealType] : '';
 
@@ -98,15 +110,19 @@ export function BlindboxContent({
   );
 
   const rollOptions = useMemo(
-    () => ({ preset, excludeDishIds: excludeIds }),
-    [preset, excludeIds],
+    () => ({
+      preset,
+      excludeDishIds: excludeIds,
+      ...(quota !== null ? { maxDishes: quota } : {}),
+    }),
+    [preset, excludeIds, quota],
   );
 
   /** AUTO 档位在 UI 上要显示成「按人数配 → 三菜一汤」，否则用户不知道会摇几道 */
   const effectivePreset = resolveBlindboxPreset(preset, headcount);
 
   function roll() {
-    if (rollingRef.current || notEnough) {
+    if (rollingRef.current || notEnough || quotaExhausted) {
       return;
     }
     rollingRef.current = true;
@@ -128,7 +144,7 @@ export function BlindboxContent({
 
   // 每次挂载 / 重新进入 BLINDBOX 都重摇一次，避免看到上次的旧结果
   useEffect(() => {
-    if (notEnough) {
+    if (notEnough || quotaExhausted) {
       return;
     }
     // 把人数同步成购物车里的用餐人数（用户可能刚在购物车里改过）
@@ -140,6 +156,7 @@ export function BlindboxContent({
       rollBlindbox(dishes, nextHeadcount, preference, Math.random(), {
         preset,
         excludeDishIds: excludeIds,
+        ...(quota !== null ? { maxDishes: quota } : {}),
       }),
     );
     // 只在「打开」这一刻重置，不跟着人数/口味联动——用户点「摇一摇」时才换牌
@@ -174,6 +191,36 @@ export function BlindboxContent({
     );
   }
 
+  /**
+   * v2.3：名额已满。不硬摇一桌放不进去的菜，直接说清楚出路：
+   * 「✨ 许愿」不占名额，是这种时候唯一该被引导的动作。
+   */
+  if (quotaExhausted) {
+    return (
+      <View style={styles.emptyWrap}>
+        <View style={styles.emptyBox}>
+          <Text style={styles.emptyTitle}>本餐已满，可点 ✨ 许愿</Text>
+          <Text style={[typography.body, styles.emptyBody]}>
+            本餐正式的菜品名额已经用完。心愿菜不占名额——想吃就许一个。
+          </Text>
+        </View>
+        <Button
+          label="去许愿 ✨"
+          size="lg"
+          fullWidth
+          onPress={() => {
+            if (onGoToWish) {
+              onGoToWish();
+              return;
+            }
+            onClose();
+          }}
+        />
+        <Button label="先不摇" variant="ghost" size="sm" onPress={onClose} />
+      </View>
+    );
+  }
+
   return (
     <>
       {/* 套餐：一键摇几菜一汤 */}
@@ -197,11 +244,12 @@ export function BlindboxContent({
                 onPress={() => {
                   setPreset(item);
                   // 换套餐立刻重摇：不重摇的话结果卡还是上一档的配比，看起来像没生效
-                  if (!rollingRef.current) {
+                  if (!rollingRef.current && !quotaExhausted) {
                     setPlan(
                       rollBlindbox(dishes, headcount, preference, Math.random(), {
                         preset: item,
                         excludeDishIds: excludeIds,
+                        ...(quota !== null ? { maxDishes: quota } : {}),
                       }),
                     );
                   }

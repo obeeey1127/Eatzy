@@ -37,6 +37,7 @@ import {
   WsShoppingItemBoughtPayloadSchema,
   isServeTimeWithinMealWindow,
   normalizeDishMealTypes,
+  ERROR_CODES,
 } from '@eatzy/shared';
 import type {
   AppleLoginRequest,
@@ -88,7 +89,10 @@ import {
   countDiningMembers,
   DEFAULT_CHEF_SERVE_TIME,
   describeAttendanceImpact,
+  householdDishCap,
+  memberRegionFields,
   myExpectedServeTime,
+  resolveDishLimit,
   serveTimePlanChanged,
   syncOrderWithPlan,
   withdrawMemberFromOrder,
@@ -116,6 +120,7 @@ import {
   isMealSlotEnded,
   mealSlotLabel,
   getOrderAnchorTimestamp,
+  seedOrderedDinerIds,
   todayCalendarDate,
   toOrderDishReview,
   type BlindboxPlan,
@@ -250,6 +255,11 @@ export interface AuthResult {
   id?: string;
   /** O2 createOrAppend 是否为追加到已有拼单（供页面准确区分支线 Toast，T-039B P3-3） */
   appendedToExisting?: boolean;
+  /**
+   * v2.3：失败时的业务错误码（如 E4016 点菜超上限）。
+   * 只有需要页面做差异化处理时才带——光靠中文文案去 match 是迟早出事的做法。
+   */
+  code?: string;
 }
 
 /**
@@ -537,7 +547,7 @@ export interface AppActions {
   ) => void;
   setCartNote: (note: string) => void;
   clearCart: () => void;
-  applyBlindbox: (plan: BlindboxPlan) => void;
+  applyBlindbox: (plan: BlindboxPlan, maxAdded?: number) => void;
   /** v1.2 用餐人数（1~12，null = 还没填） */
   setCartDinersCount: (count: number | null) => void;
   /** v1.2 预计开饭时间；传 null 或同一个值表示取消选中 */
@@ -914,6 +924,7 @@ interface BuildAttendanceDayInput {
  * Mock 模式下生成某一天三顿饭的出勤表。
  * 大厨恒为 DINING（他做的饭自己总要吃，也保证 diningCount >= 1）；
  * 食客初始为 UNCONFIRMED，让「先确认回家吃饭再点菜」的引导真的能跑通。
+ * 例外：种子订单里已经点过菜的食客直接落 DINING（v2.3 需求 1 的状态一致性）。
  */
 function buildMockAttendanceDay({
   members,
@@ -927,10 +938,14 @@ function buildMockAttendanceDay({
     const key = attendanceKey(date, mealType);
     const prev = previous?.[key];
     const prevByUser = new Map((prev?.members ?? []).map((entry) => [entry.userId, entry]));
+    const seededDiners = seedOrderedDinerIds(date, mealType);
     const entries: MealAttendanceEntry[] = activeMembers.map((member) => {
       const prevEntry = prevByUser.get(member.userId);
       const status: AttendanceDisplayStatus =
-        member.role === CHEF_ROLE ? 'DINING' : prevEntry?.status ?? 'UNCONFIRMED';
+        member.role === CHEF_ROLE
+          ? 'DINING'
+          : prevEntry?.status ??
+            (seededDiners.includes(member.userId) ? 'DINING' : 'UNCONFIRMED');
       return {
         userId: member.userId,
         nickname: member.nickname,
@@ -944,15 +959,25 @@ function buildMockAttendanceDay({
             ? null
             : prevEntry?.expectedServeTime ??
               (member.role === CHEF_ROLE ? DEFAULT_CHEF_SERVE_TIME[mealType] : null),
+        // v2.3：异地字段跟着成员走，前端不自己推算（与真接口下发的完全同形）
+        ...memberRegionFields(member),
         updatedAt: prevEntry?.updatedAt ?? null,
       };
     });
     const plan = buildServeTimePlan(mealType, entries);
+    // v2.3：点菜上限只认「这一餐谁真的在家」——常住人数 + 临时回家的异地家人
+    const cap = householdDishCap(entries, (memberId) =>
+      entries.find((entry) => entry.userId === memberId)?.status ?? 'UNCONFIRMED',
+    );
+    const myEntry = entries.find((entry) => entry.userId === userId);
     day[key] = {
       mealDate: date,
       mealType,
       diningCount: countDiningMembers(entries),
-      myStatus: entries.find((entry) => entry.userId === userId)?.status ?? 'UNCONFIRMED',
+      myStatus: myEntry?.status ?? 'UNCONFIRMED',
+      myIsAwayFromChef: myEntry?.isAwayFromChef === true,
+      residentCount: cap.residentCount,
+      dishLimit: cap.dishLimit,
       suggestedServeTime: plan.suggestedServeTime,
       serveTimePlan: plan,
       members: entries,
@@ -2897,19 +2922,43 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     }));
   },
 
-  applyBlindbox(plan) {
+  applyBlindbox(plan, maxAdded) {
     const state = get();
     // 只能加当前厨师菜单里的菜：盲盒 UI 已经从 selectChefMenu 摇，这里再兜一层
     const dishes = selectChefMenu(state);
     // v1.4：本餐已经有人点过的菜不能再摇进来（后端 E4009），先把它们排除掉
     const familyId = state.activeFamilyId;
+    const familyOrders = familyId ? (state.ordersByFamily[familyId] ?? []) : [];
     const taken = takenDishesInSlot(
-      familyId ? (state.ordersByFamily[familyId] ?? []) : [],
+      familyOrders,
       state.cartMealDate,
       state.cartMealType,
     );
+    // T-049 P1-1：盲盒入车前按本餐剩余名额兜底截断，杜绝任何路径突破点菜上限
+    const remainingBudget = (() => {
+      if (typeof maxAdded === 'number') {
+        return Math.max(0, Math.floor(maxAdded));
+      }
+      if (!familyId) {
+        return Number.POSITIVE_INFINITY;
+      }
+      const existing = activeOrderInSlot(familyOrders, state.cartMealDate, state.cartMealType);
+      const existingActive = (existing?.items ?? []).filter(
+        (item) => item.status !== 'REJECTED',
+      ).length;
+      const limit = mockDishLimitOf(
+        state,
+        familyId,
+        state.cartMealDate,
+        state.cartMealType,
+        state.user?.id ?? null,
+      );
+      return Math.max(0, limit - existingActive - state.cart.length);
+    })();
+
     let added = 0;
     let skipped = 0;
+    let capped = 0;
     for (const dishId of plan.dishIds) {
       const dish = dishes.find((candidate) => candidate.id === dishId);
       if (!dish) {
@@ -2919,18 +2968,30 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         skipped += 1;
         continue;
       }
+      if (added >= remainingBudget) {
+        capped += 1;
+        continue;
+      }
       get().addToCart(dish);
       added += 1;
     }
     if (added === 0) {
       get().showToast(
-        skipped > 0 ? '摇出来的都被家人点过了，再摇一次 🎲' : '拿手菜太少了，盲盒不够摇 🎲',
+        capped > 0
+          ? '本餐菜品数已达上限，想加可以点「✨ 许愿」'
+          : skipped > 0
+            ? '摇出来的都被家人点过了，再摇一次 🎲'
+            : '拿手菜太少了，盲盒不够摇 🎲',
         'warn',
       );
       return;
     }
     get().showToast(
-      skipped > 0 ? `摇出 ${added} 道（${skipped} 道已被家人点过），可以再摇一次` : `摇出 ${added} 道，可以再摇一次`,
+      capped > 0
+        ? `摇出 ${added} 道（已达本餐上限，想加可点「✨ 许愿」）`
+        : skipped > 0
+          ? `摇出 ${added} 道（${skipped} 道已被家人点过），可以再摇一次`
+          : `摇出 ${added} 道，可以再摇一次`,
       'success',
     );
   },
@@ -3092,7 +3153,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           appendedToExisting: result.appendedToExisting,
         };
       } catch (error) {
-        return { ok: false, message: errorMessage(error, '提交没成功，稍后再试') };
+        return failure(error, '提交没成功，稍后再试');
       }
     }
 
@@ -3122,6 +3183,22 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     if (existing && existing.status !== 'OPEN' && existing.status !== 'LOCKED') {
       // v2.0 A3：已开火单独一句（E4014），不能和锁单特别混为一谈
       return { ok: false, message: ERROR_MESSAGES.E4014 };
+    }
+
+    /**
+     * v2.3 E4016：本餐正式菜品数上限 = 同城常住人数（+ 本餐回家团聚的异地家人）。
+     * 心愿菜不占名额，所以只数购物车里的真菜；被驳回的菜也不再占位。
+     */
+    const dishLimit = mockDishLimitOf(state, familyId, cartMealDate, cartMealType, user.id);
+    const existingActiveCount = existing
+      ? existing.items.filter((item) => item.status !== 'REJECTED').length
+      : 0;
+    if (state.cart.length > 0 && existingActiveCount + state.cart.length > dishLimit) {
+      return {
+        ok: false,
+        code: ERROR_CODES.ORDER_DISH_LIMIT_EXCEEDED,
+        message: `本餐最多点 ${dishLimit} 道菜，想加可以点「✨ 许愿」`,
+      };
     }
 
     const stamp = nowIso();
@@ -4786,7 +4863,7 @@ async setMealAttendance(mealDate, mealType, status, expectedServeTime) {
           ...(result.impact ? { impact: result.impact } : {}),
         };
       } catch (error) {
-        return { ok: false, message: errorMessage(error, '出勤没更新成功，稍后再试') };
+        return failure(error, '出勤没更新成功，稍后再试');
       }
     }
 
@@ -4798,6 +4875,17 @@ async setMealAttendance(mealDate, mealType, status, expectedServeTime) {
 
     const key = attendanceKey(mealDate, mealType);
     const previous = state.attendanceByFamily[familyId]?.[key] ?? null;
+    /**
+     * v2.3 E4017：与后端同一道门——异地家人只能「回家吃」。
+     * 异地的人说“这顿不回”在业务上是无意义的（他本来就不在家），
+     * 而一旦允许，点菜上限里的团聚 +1 会被反复抖动。
+     */
+    if (status === 'NOT_DINING' && state.membersByFamily[familyId]?.some(
+      (member) =>
+        member.userId === user.id && memberRegionFields(member).isAwayFromChef,
+    )) {
+      return { ok: false, message: ERROR_MESSAGES.E4017 };
+    }
     const stamp = nowIso();
     const base =
       previous ??
@@ -4833,11 +4921,19 @@ async setMealAttendance(mealDate, mealType, status, expectedServeTime) {
     );
     const plan = buildServeTimePlan(mealType, members);
     const diningCount = countDiningMembers(members);
+    // v2.3：表态一改，点菜上限跟着重算（异地家人回家 → 团聚 +1）
+    const cap = householdDishCap(members, (memberId) =>
+      members.find((entry) => entry.userId === memberId)?.status ?? 'UNCONFIRMED',
+    );
+    const myEntry = members.find((entry) => entry.userId === user.id);
     const slot: MealSlotAttendance = {
       mealDate,
       mealType,
       diningCount,
       myStatus: status,
+      myIsAwayFromChef: myEntry?.isAwayFromChef === true,
+      residentCount: cap.residentCount,
+      dishLimit: cap.dishLimit,
       suggestedServeTime: plan.suggestedServeTime,
       serveTimePlan: plan,
       members,
@@ -4995,6 +5091,7 @@ async setMealAttendance(mealDate, mealType, status, expectedServeTime) {
     const plan = buildServeTimePlan(mealType, members);
     const diningCount = countDiningMembers(members);
     const slot: MealSlotAttendance = {
+      ...(base ?? {}),
       mealDate,
       mealType,
       members,
@@ -5897,6 +5994,37 @@ function errorMessage(error: unknown, fallback: string): string {
     return error.message;
   }
   return fallback;
+}
+
+/** 失败结果的统一出口：文案 + 业务码一次性带走，页面不必再去解析中文 */
+function failure(error: unknown, fallback: string): AuthResult {
+  return {
+    ok: false,
+    message: errorMessage(error, fallback),
+    ...(error instanceof ApiError ? { code: error.code } : {}),
+  };
+}
+
+/**
+ * 本餐点菜道数上限（Mock 侧）。
+ * 已落库的 slot 就是唯一真相；没有 slot 时才现算，且「长期异地 + 尚未表态」按
+ * DINING 计（团聚 +1）——否则刚按下「我回家吃」的家人第一次点菜就会被自己的上限拦住。
+ */
+function mockDishLimitOf(
+  state: AppState,
+  familyId: string,
+  mealDate: string,
+  mealType: MealType,
+  requesterId: string | null,
+): number {
+  const slot = state.attendanceByFamily[familyId]?.[attendanceKey(mealDate, mealType)] ?? null;
+  const members = state.membersByFamily[familyId] ?? [];
+  return resolveDishLimit({
+    members,
+    slot,
+    requesterId,
+    vouchRequesterAsDining: true,
+  });
 }
 
 /** 登录/me 回来的是 AuthFamilySummary（家庭摘要），store 统一存 Family */

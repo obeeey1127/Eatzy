@@ -54,23 +54,32 @@ export const MOCK_INVITE_CODE = 'WJ7K2M9X';
 const CHEF_ID = '77777777-7777-4777-8777-000000000001';
 const DINER_WIFE_ID = '77777777-7777-4777-8777-000000000002';
 const DINER_KID_ID = '77777777-7777-4777-8777-000000000003';
+/** v2.3：长期异地（上海）的家人，用来开箱即测「异地只能选回家吃」与点菜上限 */
+const DINER_AWAY_ID = '77777777-7777-4777-8777-000000000004';
 
-/** 三位演示成员的 userId：Mock 单机体验靠它切换登录身份（v1.1 WP-M3） */
+/** 演示家庭的常驻地（大厨所在地）；异地判定以它为基准 */
+export const MOCK_CHEF_REGION = '沈阳市';
+
+/** 四位演示成员的 userId：Mock 单机体验靠它切换登录身份（v1.1 WP-M3） */
 export const MOCK_MEMBER_IDS = {
   chef: CHEF_ID,
   wife: DINER_WIFE_ID,
   kid: DINER_KID_ID,
+  /** v2.3：异地·上海的大伯，切过去就能看到异地视角 */
+  awayMember: DINER_AWAY_ID,
 } as const;
 
 const DEMO_EMAIL: Record<string, string> = {
   [CHEF_ID]: MOCK_DEMO_ACCOUNT.email,
   [DINER_WIFE_ID]: 'demo+lihui@eatzy.app',
   [DINER_KID_ID]: 'demo+wangxiaobao@eatzy.app',
+  [DINER_AWAY_ID]: 'demo+wangdaming@eatzy.app',
 };
 
 const MEMBER_CHEF_ID = '66666666-6666-4666-8666-000000000001';
 const MEMBER_WIFE_ID = '66666666-6666-4666-8666-000000000002';
 const MEMBER_KID_ID = '66666666-6666-4666-8666-000000000003';
+const MEMBER_AWAY_ID = '66666666-6666-4666-9666-000000000004';
 
 const ORDER_OPEN_ID = '33333333-3333-4333-8333-000000000001';
 const ORDER_APPROVED_ID = '33333333-3333-4333-8333-000000000002';
@@ -353,6 +362,11 @@ export function createMockMembers(): FamilyMember[] {
       status: 'active',
       isOwner: true,
       joinedAt: iso(1, 9),
+      // v2.3：大厨恒为常驻地基准，异地判定以他为准
+      lastRegion: MOCK_CHEF_REGION,
+      isAwayFromChef: false,
+      isLongTermAway: false,
+      awaySince: null,
     },
     {
       id: MEMBER_WIFE_ID,
@@ -364,6 +378,10 @@ export function createMockMembers(): FamilyMember[] {
       status: 'active',
       isOwner: false,
       joinedAt: iso(2, 20),
+      lastRegion: MOCK_CHEF_REGION,
+      isAwayFromChef: false,
+      isLongTermAway: false,
+      awaySince: null,
     },
     {
       id: MEMBER_KID_ID,
@@ -375,6 +393,26 @@ export function createMockMembers(): FamilyMember[] {
       status: 'active',
       isOwner: false,
       joinedAt: iso(3, 21),
+      lastRegion: MOCK_CHEF_REGION,
+      isAwayFromChef: false,
+      isLongTermAway: false,
+      awaySince: null,
+    },
+    {
+      // v2.3：14 天前起常居上海，早已超过 7 天阈值 → 移出常住人口，点菜上限只剩 3 道
+      id: MEMBER_AWAY_ID,
+      familyId: MOCK_FAMILY_ID,
+      userId: DINER_AWAY_ID,
+      nickname: '王大明',
+      avatarUrl: null,
+      role: 'DINER',
+      status: 'active',
+      isOwner: false,
+      joinedAt: iso(4, 19),
+      lastRegion: '上海市',
+      isAwayFromChef: true,
+      isLongTermAway: true,
+      awaySince: new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString(),
     },
   ];
 }
@@ -385,7 +423,7 @@ export function createMockFamily(): Family {
     name: '王家小馆',
     createdBy: CHEF_ID,
     role: 'CHEF',
-    memberCount: 3,
+    memberCount: 4,
     currentChefUserId: CHEF_ID,
     currentChefNickname: '王建国',
     createdAt: iso(1, 9),
@@ -398,7 +436,7 @@ export function createMockSession(): AuthSessionResponse {
     name: '王家小馆',
     role: 'CHEF',
     status: 'active',
-    memberCount: 3,
+    memberCount: 4,
     joinedAt: iso(1, 9),
   };
   return {
@@ -1341,6 +1379,57 @@ export function createMockOrders(): MealOrder[] {
 // ---------------------------------------------------------------- 站内通知（v2.0）
 
 /**
+ * v2.3 需求 1：种子订单里「已经点过菜」的食客，初始考勤必须是 DINING。
+ *
+ * 为什么必须由种子订单反推而不是手写一份名单：开单餐次是按「此刻还能不能点」
+ * 动态选的（`defaultMealSlot()`），写死的日期一会儿就不对了。这里只缓存推导结果，
+ * 且用「当前默认餐次的签名」做失效判断——跨过餐次后自动重算。
+ */
+let seedDiningMemo: { signature: string; bySlot: Map<string, Set<string>> } | null = null;
+
+function buildSeedDiningMap(): Map<string, Set<string>> {
+  const bySlot = new Map<string, Set<string>>();
+  for (const order of createMockOrders()) {
+    if (order.status === 'CANCELLED') {
+      continue;
+    }
+    const key = `${order.mealDate}#${order.mealType}`;
+    let diners = bySlot.get(key);
+    if (!diners) {
+      diners = new Set<string>();
+      bySlot.set(key, diners);
+    }
+    // 只算「有效菜 / 有效心愿菜」：被驳回、被拒的心愿都不代表他真的会回来吃饭
+    for (const item of order.items) {
+      if (item.status !== 'REJECTED') {
+        diners.add(item.requesterId);
+      }
+    }
+    for (const wish of order.wishRequests ?? []) {
+      if (wish.status !== 'DECLINED') {
+        diners.add(wish.requesterId);
+      }
+    }
+  }
+  return bySlot;
+}
+
+/**
+ * 种子订单里该餐次已经点过菜的食客 userId。
+ * 出勤表初始化时用它兑现「已点菜的人一定在家」——否则一进 App 就是
+ * 「李慧的排骨躺在拼单里、看板却还在问她本餐回不回家吃饭」的状态割裂。
+ */
+export function seedOrderedDinerIds(mealDate: string, mealType: MealType): readonly string[] {
+  const slot = defaultMealSlot();
+  const signature = `${slot.mealDate}#${slot.mealType}`;
+  if (!seedDiningMemo || seedDiningMemo.signature !== signature) {
+    seedDiningMemo = { signature, bySlot: buildSeedDiningMap() };
+  }
+  const diners = seedDiningMemo.bySlot.get(`${mealDate}#${mealType}`);
+  return diners ? Array.from(diners) : [];
+}
+
+/**
  * 演示用通知种子（3 条家庭内 + 1 条跟家庭无关的跨家庭消息）。
  *
  * 设计意图：一进通知中心就要能同时看到「未读 / 已读 / 跨家庭」三种形态，
@@ -1565,7 +1654,7 @@ export function rollBlindbox(
   headcount: number,
   preference: BlindboxPreference,
   seed = Math.random(),
-  options: { preset?: BlindboxPreset; excludeDishIds?: string[] } = {},
+  options: { preset?: BlindboxPreset; excludeDishIds?: string[]; maxDishes?: number } = {},
 ): BlindboxPlan {
   const cookable = dishes.filter((dish) => dish.status === 'CAN_COOK');
   const excluded = new Set(options.excludeDishIds ?? []);
@@ -1579,7 +1668,11 @@ export function rollBlindbox(
   } else if (preference === 'LIGHT') {
     meatTarget = Math.max(1, meatTarget - 1);
   }
-  const desiredTotal = meatTarget + target.vegetable + target.soup;
+  // v2.3：剩余点菜名额不够时先砍套餐道数——摇出一桌子菜却被上限拦住，比少两道更难受
+  const desiredTotal =
+    typeof options.maxDishes === 'number'
+      ? Math.max(0, Math.min(meatTarget + target.vegetable + target.soup, Math.floor(options.maxDishes)))
+      : meatTarget + target.vegetable + target.soup;
 
   // 未点过的菜排在前面：这是「防撞菜」的实现方式——不硬排除，只是优先级更低
   const byCategory = (category: DishSummary['category']): DishSummary[] => {
@@ -1615,6 +1708,15 @@ export function rollBlindbox(
   take(byCategory('MEAT'), meatTarget);
   take(byCategory('VEGETABLE'), target.vegetable);
   take(byCategory('SOUP'), target.soup);
+
+  // v2.3：套餐道数可能大于本餐剩余名额，先按「荤 → 素 → 汤」的顺序砍到上限
+  if (chosen.length > desiredTotal) {
+    chosen.splice(desiredTotal);
+    chosenIds.clear();
+    for (const dish of chosen) {
+      chosenIds.add(dish.id);
+    }
+  }
 
   // 优雅降级：某个分类不够（例如大厨没录汤）就从其余拿手菜里补，
   // 优先补未点过的，避免摇出来一桌全是家人已经点过的菜。

@@ -7,15 +7,18 @@
  *     区间查询在这里是纯噪音，还多占一行首屏；
  *  ② 中间日期胶囊仍然可点，但浮层只剩**单日**日历：点哪天查哪天，没有起止两步；
  *  ③ 「下一天」在已回到今天时置灰，避免一路翻进永远不会有记录的未来日期；
- *  ④ 不在今天时多一颗紧凑「今天」回跳，翻了好几天后一键回来；
- *  ⑤ 内部改用 `useTodayCalendarDate()`，App 常驻跨过 0 点后「今天」判定不会过期。
+ *  ④ 内部改用 `useTodayCalendarDate()`，App 常驻跨过 0 点后「今天」判定不会过期。
+ *
+ * v2.3 需求 2：控制条下方那颗「今天」小胶囊、以及日历页底的「回到今天」按钮全部删除。
+ *  理由：「今天」已经写在中间那枚日期胶囊上（`📅 今天 · MM/DD`），再摆两颗回跳入口
+ *  就是同一个动作三个入口；真要从历史猛翻回来时，“上一天”旁边本身就是今天的边界。
  */
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useTodayCalendarDate } from '../hooks/useTodayCalendarDate';
 import { addDaysToCalendarDate } from '../services/mock-data';
-import { colors, fonts, hairline, radius, space, typography } from '../theme/tokens';
+import { colors, fonts, hairline, radius, space } from '../theme/tokens';
 import { BottomSheet } from './BottomSheet';
 
 export interface DateRangeFilterBarProps {
@@ -157,21 +160,6 @@ export function DateRangeFilterBar({ date, onChange }: DateRangeFilterBarProps) 
         </Pressable>
       </View>
 
-      {/* 翻到历史某天时才出现：一行 26pt 的小胶囊，配纵向 10pt hitSlop 达 ≥44pt 热区（T-046 P2-6） */}
-      {isToday ? null : (
-        <View style={styles.jumpRow}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="回到今天"
-            hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-            onPress={() => onChange(today)}
-            style={styles.jumpBtn}
-          >
-            <Text style={styles.jumpBtnText}>今天</Text>
-          </Pressable>
-        </View>
-      )}
-
       <BottomSheet
         visible={pickerOpen}
         onClose={() => setPickerOpen(false)}
@@ -253,21 +241,6 @@ export function DateRangeFilterBar({ date, onChange }: DateRangeFilterBarProps) 
             );
           })}
         </View>
-
-        {isToday ? null : (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="回到今天"
-            hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-            onPress={() => {
-              setPickerOpen(false);
-              onChange(today);
-            }}
-            style={styles.pickerTodayBtn}
-          >
-            <Text style={styles.pickerTodayText}>回到今天（{formatMd(today)}）</Text>
-          </Pressable>
-        )}
       </BottomSheet>
     </View>
   );
@@ -326,25 +299,6 @@ const styles = StyleSheet.create({
     color: colors.ink,
   },
   dateDisplayTextActive: {
-    color: colors.cinnabar,
-  },
-  jumpRow: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-  },
-  jumpBtn: {
-    minHeight: 26,
-    justifyContent: 'center',
-    paddingHorizontal: space.sm,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.cinnabar,
-    backgroundColor: colors.cinnabarWash,
-  },
-  jumpBtnText: {
-    fontFamily: fonts.body,
-    fontSize: 11,
-    fontWeight: '700',
     color: colors.cinnabar,
   },
   monthBar: {
@@ -420,20 +374,5 @@ const styles = StyleSheet.create({
   dayTextDisabled: {
     color: colors.inkMuted,
     opacity: 0.45,
-  },
-  pickerTodayBtn: {
-    alignSelf: 'center',
-    minHeight: 34,
-    justifyContent: 'center',
-    paddingHorizontal: space.md,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    backgroundColor: colors.bgSunken,
-  },
-  pickerTodayText: {
-    ...typography.caption,
-    color: colors.inkSoft,
-    fontWeight: '600',
   },
 });

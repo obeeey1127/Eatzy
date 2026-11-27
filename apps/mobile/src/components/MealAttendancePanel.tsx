@@ -39,6 +39,18 @@ export interface MealAttendancePanelProps {
    * 只展示一行人数信息，任何「我回家吃 / 这顿不回」都不出现。
    */
   readOnly?: boolean;
+  /**
+   * v2.3 需求 1：当前食客本餐已经点了菜（有效菜或有效心愿菜）。
+   * 已经点菜的人显然就是回家吃，再问他一句只是噪音；
+   * 所以整块询问卡与「改不回」都收掉，只留人数 + 开饭时间。
+   * 与 `readOnly` 故意解耦：开饭时间仍然可改（没开火、没锁单就该能改）。
+   */
+  alreadyOrdered?: boolean;
+  /**
+   * v2.3 需求 3：我与大厨异地（来自 `slot.myIsAwayFromChef`）。
+   * 异地的人「这顿不回」是无意义的，所以只给他「我回家吃」。
+   */
+  awayFromChef?: boolean;
   busy?: boolean;
   /** v2.0：我自己的期望开饭时间（HH:mm）；null = 还没定 */
   myServeTime?: string | null;
@@ -65,6 +77,8 @@ export function MealAttendancePanel({
   myStatus,
   isChef,
   readOnly = false,
+  alreadyOrdered = false,
+  awayFromChef = false,
   busy = false,
   myServeTime,
   suggestedServeTime,
@@ -157,13 +171,24 @@ export function MealAttendancePanel({
     </View>
   ) : null;
 
-  // 只读（大厨 / 餐次已结束）：一行说清人数与名单，不带任何切换按钮
-  if (readOnly || isChef) {
+  /**
+   * 紧凑只读条：
+   *  - 大厨 / 餐次已结束：展示「本餐 N 人用餐」；
+   *  - v2.3 需求 1：食客在本餐已点菜且当前非 NOT_DINING → 不再问「回不回家」，
+   *    只留「本餐 N 人回家」＋ 开饭时间胶囊（锁单后改为 NOT_DINING 时不走此早退，
+   *    避免食客失去「改回回家吃」的入口，见 T-049 P0-1）。
+   */
+  const compactOnly = readOnly || isChef || (alreadyOrdered && effectiveStatus !== 'NOT_DINING');
+  if (compactOnly) {
+    const compactLabel =
+      readOnly || isChef
+        ? `🏠 本餐 ${diningCount} 人用餐`
+        : `🏠 本餐 ${diningCount} 人回家`;
     return (
       <View style={[styles.root, style]}>
         <View style={styles.bar}>
           <Text style={styles.barMain} numberOfLines={1}>
-            🏠 本餐 {diningCount} 人用餐
+            {compactLabel}
             {diningNames.length > 0 ? (
               <Text style={styles.barSub}>（{diningNames}）</Text>
             ) : null}
@@ -184,25 +209,28 @@ export function MealAttendancePanel({
             🏠 本餐回家吃饭吗？
           </Text>
           <Text style={styles.promptCount} numberOfLines={1}>
-            已有 {diningCount} 人
+            {awayFromChef ? '异地 · 回家再点' : `已有 ${diningCount} 人`}
           </Text>
         </View>
         <View style={styles.promptActions}>
           <Button
             label="🏠 我回家吃"
             size="sm"
-            style={styles.promptButton}
+            style={awayFromChef ? styles.promptButtonWide : styles.promptButton}
             loading={busy}
             onPress={() => onSetStatus('DINING')}
           />
-          <Button
-            label="🚶 这顿不回"
-            variant="secondary"
-            size="sm"
-            style={styles.promptButton}
-            disabled={busy}
-            onPress={() => onSetStatus('NOT_DINING')}
-          />
+          {/* v2.3：异地家人只能「回家吃」——「这顿不回」在这里既无意义也会抖动点菜上限 */}
+          {awayFromChef ? null : (
+            <Button
+              label="🚶 这顿不回"
+              variant="secondary"
+              size="sm"
+              style={styles.promptButton}
+              disabled={busy}
+              onPress={() => onSetStatus('NOT_DINING')}
+            />
+          )}
         </View>
       </View>
     );
@@ -225,24 +253,27 @@ export function MealAttendancePanel({
           </Text>
         </Text>
         {dining ? timeChip : null}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={dining ? '改成这顿不回家吃' : '改成回家吃'}
-          accessibilityState={{ disabled: busy, busy }}
-          disabled={busy}
-          // 28pt 高 + 8pt hitSlop = 44pt 热区，既保住紧凑高度又不丢触控规范
-          hitSlop={8}
-          onPress={() => onSetStatus(dining ? 'NOT_DINING' : 'DINING')}
-          style={({ pressed }) => [
-            styles.switchChip,
-            pressed ? styles.switchChipPressed : null,
-            busy ? styles.switchChipBusy : null,
-          ]}
-        >
-          <Text style={styles.switchChipText}>
-            {busy ? '切换中…' : dining ? '改不回' : '改回家'}
-          </Text>
-        </Pressable>
+        {/* v2.3：异地家人已确认回家后不再给「改不回」（与后端 E4017 一致） */}
+        {awayFromChef && dining ? null : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={dining ? '改成这顿不回家吃' : '改成回家吃'}
+            accessibilityState={{ disabled: busy, busy }}
+            disabled={busy}
+            // 28pt 高 + 8pt hitSlop = 44pt 热区，既保住紧凑高度又不丢触控规范
+            hitSlop={8}
+            onPress={() => onSetStatus(dining ? 'NOT_DINING' : 'DINING')}
+            style={({ pressed }) => [
+              styles.switchChip,
+              pressed ? styles.switchChipPressed : null,
+              busy ? styles.switchChipBusy : null,
+            ]}
+          >
+            <Text style={styles.switchChipText}>
+              {busy ? '切换中…' : dining ? '改不回' : '改回家'}
+            </Text>
+          </Pressable>
+        )}
       </View>
       {timeRow}
     </View>
@@ -408,6 +439,11 @@ const styles = StyleSheet.create({
   },
   promptButton: {
     flex: 1,
+  },
+  /** 异地：只剩一颗主按钮，就给它整行宽度 —— 单独孤零零的半行按钮看着像残缺 */
+  promptButtonWide: {
+    flex: 1,
+    minHeight: 44,
   },
 });
 

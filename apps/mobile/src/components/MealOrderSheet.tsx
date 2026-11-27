@@ -76,6 +76,13 @@ export interface MealOrderSheetProps {
    * 仅用于把第 1 步的人数徐章预览成「含我」的真实人数，不涉及任何写入。
    */
   pendingSelfDining?: boolean;
+  /**
+   * v2.3：本餐正式菜品数上限（含异地家人回家的团聚 +1，已由页面算好）。
+   * 组件只负责「把剩余名额说清楚、到顶就拦」，不重复推算上限。
+   */
+  effectiveDishLimit?: number;
+  /** 本餐单子里已被家人点上的有效菜数（被驳回的不算，它们不占名额） */
+  existingActiveDishCount?: number;
 }
 
 /** 「＋」当前操作的菜：ADD = 还没进待选，EDIT = 已在待选改口味 */
@@ -96,6 +103,8 @@ export function MealOrderSheet({
   initialView = 'MENU',
   onBeforeSubmit,
   pendingSelfDining = false,
+  effectiveDishLimit = 1,
+  existingActiveDishCount = 0,
 }: MealOrderSheetProps) {
   const chefMenu = useAppStore(selectChefMenu);
   /**
@@ -147,6 +156,21 @@ export function MealOrderSheet({
    * 后续随时能在三餐卡片里直接改（O21）。
    */
   const isAppend = existingOrder?.status === 'OPEN';
+
+  /**
+   * v2.3 名额：已点上（家人）+ 我待选 = 本餐占位。
+   * 心愿菜不占名额，所以全程只数真菜。
+   */
+  const dishLimit = Math.max(1, Math.round(effectiveDishLimit));
+  const mySelectedCount = onThisSlot ? cart.length : 0;
+  const takenDishCount = Math.max(0, existingActiveDishCount) + mySelectedCount;
+  const dishQuotaReached = takenDishCount >= dishLimit;
+  const remainingDishQuota = Math.max(0, dishLimit - Math.max(0, existingActiveDishCount));
+  /**
+   * 盲盒能摇的道数：本餐剩余名额再扣掉我待选里已经挑好的菜。
+   * 直接用 `remainingDishQuota` 去摇，会在「待选已经有 2 道」时把总数撑破上限。
+   */
+  const blindboxQuota = Math.max(0, remainingDishQuota - mySelectedCount);
 
   // 每次打开：按入口视图初始化，并清掉上一次的临时草稿态
   useEffect(() => {
@@ -202,6 +226,12 @@ export function MealOrderSheet({
       return;
     }
     ensureSlot();
+    // v2.3：口味页停着时名额可能已被限额改变 / 已到顶，最后一道门留在此处
+    if (dishQuotaReached) {
+      showToast(`本餐最多点 ${dishLimit} 道菜，想加可以点「✨ 许愿」`, 'warn');
+      setView('MENU');
+      return;
+    }
     const before = useAppStore.getState().cart.length;
     addToCart(dish, { remarkTags: tasteTags, remark: tasteNote.trim() });
     const added = useAppStore.getState().cart.length > before;
@@ -302,6 +332,19 @@ export function MealOrderSheet({
 
   const menuBody = (
     <>
+      {/*
+        v2.3 名额计数：克制的一行小字，不做常驻警告横幅。
+        满额时只把颜色换成朱砂，多出来的字只是 “满了可以许愿”，不吓人。
+      */}
+      <View style={styles.quotaRow} accessibilityLiveRegion="polite">
+        <Text style={[styles.quotaText, dishQuotaReached ? styles.quotaTextFull : null]}>
+          已选 {takenDishCount}/{dishLimit} 道
+        </Text>
+        {dishQuotaReached ? (
+          <Text style={styles.quotaHint}>本餐已满，可点 ✨ 许愿</Text>
+        ) : null}
+      </View>
+
       <View style={styles.toolRow}>
         <TextInput
           value={keyword}
@@ -472,6 +515,14 @@ export function MealOrderSheet({
                     if (takenBy) {
                       return;
                     }
+                    // v2.3：改口味不受限；新加菜必须先过名额关（否则这里会绕过「＋」的拦截）
+                    if (!inCart && dishQuotaReached) {
+                      showToast(
+                        `本餐最多点 ${dishLimit} 道菜，想加可以点「✨ 许愿」`,
+                        'warn',
+                      );
+                      return;
+                    }
                     openTaste(dish, inCart ? 'EDIT' : 'ADD');
                   }}
                 >
@@ -535,16 +586,28 @@ export function MealOrderSheet({
                       removeFromCart(dish.id);
                       return;
                     }
+                    // v2.3：名额已满就拦在加菜前，并明确给出“许愿”这条出路
+                    if (dishQuotaReached) {
+                      showToast(
+                        `本餐最多点 ${dishLimit} 道菜，想加可以点「✨ 许愿」`,
+                        'warn',
+                      );
+                      return;
+                    }
                     // T-042 提效：直接一键加入待选，不再跳 TASTE 打断连着点菜；
                     // 需要口味时再点一下菜图 / 行内「口味」进去调。
                     ensureSlot();
                     addToCart(dish);
                     lastQuickAddRef.current = { dishId: dish.id, at: Date.now() };
                   }}
+                  accessibilityState={{
+                    disabled: Boolean(takenBy) || (!inCart && dishQuotaReached),
+                  }}
                   style={[
                     styles.addButton,
                     takenBy ? styles.addButtonDone : null,
                     inCart ? styles.addButtonOn : null,
+                    !takenBy && !inCart && dishQuotaReached ? styles.addButtonFull : null,
                   ]}
                 >
                   <Text
@@ -552,6 +615,7 @@ export function MealOrderSheet({
                       styles.addButtonText,
                       takenBy ? styles.addButtonTextDone : null,
                       inCart ? styles.addButtonTextOn : null,
+                      !takenBy && !inCart && dishQuotaReached ? styles.addButtonTextFull : null,
                     ]}
                   >
                     {takenBy ? '已点' : inCart ? '✓' : '＋'}
@@ -623,9 +687,12 @@ export function MealOrderSheet({
           <BlindboxContent
             // v2.2：早餐只从早餐菜里摇，午/晚餐从正餐菜里摇（菜池与阈值同源）
             mealType={mealType}
+            // v2.3：盲盒最多只能占满剩余名额，摇出放不进去的一桌没意义
+            maxDishes={blindboxQuota}
+            onGoToWish={() => setView('WISH')}
             onApply={(plan) => {
               ensureSlot();
-              applyBlindbox(plan);
+              applyBlindbox(plan, blindboxQuota);
             }}
             onGoToDishes={onGoToDishes}
             onClose={() => setView('MENU')}
@@ -643,6 +710,7 @@ export function MealOrderSheet({
             onSubmitted={onSubmitted}
             onBeforeSubmit={onBeforeSubmit}
             pendingSelfDining={pendingSelfDining}
+            effectiveDishLimit={dishLimit}
             hideHeader
           />
         );
@@ -791,6 +859,28 @@ const styles = StyleSheet.create({
     fontFamily: fonts.body,
     fontSize: 12,
     fontWeight: '700',
+    color: colors.cinnabar,
+  },
+  // v2.3 名额计数：一行极简小字，不抢搜索框的视线
+  quotaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
+    paddingHorizontal: 2,
+  },
+  quotaText: {
+    fontFamily: fonts.num,
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.inkMuted,
+  },
+  quotaTextFull: {
+    color: colors.cinnabar,
+  },
+  quotaHint: {
+    fontFamily: fonts.body,
+    fontSize: 11,
     color: colors.cinnabar,
   },
   toolRow: {
@@ -965,6 +1055,12 @@ const styles = StyleSheet.create({
     borderWidth: hairline,
     borderColor: colors.line,
   },
+  addButtonFull: {
+    backgroundColor: colors.bgSunken,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    opacity: 0.7,
+  },
   addButtonText: {
     fontFamily: fonts.num,
     fontSize: 15,
@@ -976,6 +1072,9 @@ const styles = StyleSheet.create({
   },
   addButtonTextDone: {
     fontSize: 11,
+    color: colors.inkMuted,
+  },
+  addButtonTextFull: {
     color: colors.inkMuted,
   },
   wishForm: {

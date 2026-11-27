@@ -55,8 +55,13 @@ import {
   mealSlotLabel,
 } from '../../src/services/mock-data';
 import { useTodayCalendarDate } from '../../src/hooks/useTodayCalendarDate';
-import { myExpectedServeTime } from '../../src/services/meal-plan';
 import {
+  memberRegionFields,
+  myExpectedServeTime,
+  resolveDishLimit,
+} from '../../src/services/meal-plan';
+import {
+  selectActiveMembersStable,
   selectChefMenu,
   selectCurrentChef,
   selectMyAttendanceStatus,
@@ -239,6 +244,11 @@ export default function OrdersScreen() {
     void loadMealAttendance(selectedDate);
   }, [loadMealAttendance, selectedDate]);
 
+  // 切登录账号 / Mock 切成员时清掉暂行回家态，避免把上一位成员的暂行态带给新成员（T-049 P2-2）
+  useEffect(() => {
+    setPendingSelfDining(null);
+  }, [userId]);
+
   /**
    * 切餐次 = 切「我要点的这一餐」。
    * 购物车是单一草稿且绑定餐次，跨餐次搬运会造成「在早餐里看到晚餐的菜」，
@@ -265,6 +275,44 @@ export default function OrdersScreen() {
   const myStatus = useAppStore((state) =>
     selectMyAttendanceStatus(state, selectedDate, selectedMeal),
   );
+  const selectedSlot = useAppStore((state) =>
+    selectSlotAttendance(state, selectedDate, selectedMeal),
+  );
+  const activeMembers = useAppStore(selectActiveMembersStable);
+
+  /** 我自己是不是长期异地成员（决定「暂行回家」要不要提前 +1 道菜） */
+  const myIsLongTermAway = useMemo(() => {
+    const mine = activeMembers.find((member) => member.userId === userId);
+    return mine ? memberRegionFields(mine).isLongTermAway : false;
+  }, [activeMembers, userId]);
+
+  /**
+   * v2.3：本餐点菜上限。
+   * 以服务端下发的 `slot.dishLimit` 为准；slot 还没拉到时按成员与表态现算，
+   * 与 Mock / 真后端调用的是同一份 `computeHouseholdDishCap`。
+   */
+  const baseDishLimit = useMemo(
+    () =>
+      resolveDishLimit({
+        members: activeMembers,
+        slot: selectedSlot,
+      }),
+    [selectedSlot, activeMembers],
+  );
+
+  const pendingSelfDiningHere =
+    pendingSelfDining !== null &&
+    pendingSelfDining.mealDate === selectedDate &&
+    pendingSelfDining.mealType === selectedMeal;
+
+  /**
+   * v2.3 + v2.2 联动：长期异地家人按下「我回家吃」的**暂行态**下，
+   * 预览上限提前 +1。提交时 `onBeforeSubmit` 会先落库 O19(DINING) 再发 O2，
+   * 所以这里的预览与后端最终算出的上限完全一致，不会“先拦住、提交后又变宽”。
+   */
+  const effectiveDishLimit =
+    baseDishLimit +
+    (pendingSelfDiningHere && myIsLongTermAway && myStatus !== 'DINING' ? 1 : 0);
 
   const mealOptions = useMemo<SegmentedOption<MealType>[]>(
     () =>
@@ -686,6 +734,12 @@ export default function OrdersScreen() {
           pendingSelfDining.mealDate === selectedDate &&
           pendingSelfDining.mealType === selectedMeal
         }
+        effectiveDishLimit={effectiveDishLimit}
+        existingActiveDishCount={
+          selectedOrder
+            ? selectedOrder.items.filter((item) => item.status !== 'REJECTED').length
+            : 0
+        }
         onSubmitted={(_orderId, meta) => {
           // 需求 5：关 Sheet 留在三餐页，直接看到刚更新 / 刚创建的当前餐次卡片；
           // 优先取真实提交时的餐次槽位与服务端/store 返回的 appendedToExisting（T-039B P3-2/P3-3）
@@ -766,6 +820,25 @@ function MealBoard({
 
   const myServeTime = myExpectedServeTime(slot?.members ?? [], userId);
   const suggestedServeTime = slot?.serveTimePlan?.suggestedServeTime ?? slot?.suggestedServeTime ?? null;
+  /**
+   * v2.3：异地判定以「我自己的成员行」为准。
+   * 不直接读 `slot.myIsAwayFromChef`：Mock 切成员后 slot 是切之前生成的（与 myStatus 同一个坑）。
+   */
+  const mySlotEntry = slot?.members.find((entry) => entry.userId === userId) ?? null;
+  const awayFromChef = mySlotEntry?.isAwayFromChef ?? slot?.myIsAwayFromChef === true;
+  /**
+   * v2.3 需求 1：本餐我已经点了菜（有效菜 / 未拒的心愿菜）。
+   * 已经点了菜的人一定是在家吃的，再问他「本餐回家吃饭吗」只会制造重复感。
+   */
+  const myOrderedInSlot = Boolean(
+    order &&
+      (order.items.some(
+        (item) => item.requesterId === userId && item.status !== 'REJECTED',
+      ) ||
+        (order.wishRequests ?? []).some(
+          (wish) => wish.requesterId === userId && wish.status !== 'DECLINED',
+        )),
+  );
 
   return (
     <View style={styles.board}>
@@ -781,6 +854,10 @@ function MealBoard({
           myStatus={myStatus}
           isChef={false}
           readOnly={slotEnded}
+          // T-049 P0-1：仅在「未改为不回」时折叠表态区；锁单后改了「这顿不回」菜仍保留，
+          // 必须保留「改回回家吃」入口，避免把食客永久困死在 NOT_DINING。
+          alreadyOrdered={myOrderedInSlot && myStatus !== 'NOT_DINING'}
+          awayFromChef={awayFromChef}
           busy={attendanceBusy}
           myServeTime={myServeTime}
           suggestedServeTime={suggestedServeTime}

@@ -10,10 +10,17 @@
  * 这里只做「出勤成员 → 算法入参」的投影与订单改写。
  */
 import {
+  computeHouseholdDishCap,
   computeServeTimePlan,
+  isDifferentRegion,
+  isLongTermAwayFromChef,
+  type AttendanceDisplayStatus,
+  type DishCapMemberInput,
+  type HouseholdDishCap,
   type MealAttendanceEntry,
   type MealOrder,
   type MealType,
+  type MemberRole,
   type ServeTime,
   type ServeTimePlan,
   type SetMealAttendanceImpact,
@@ -285,6 +292,129 @@ export function describeAttendanceImpact(impact: SetMealAttendanceImpact): strin
     return '已标记不回家：本餐没有你的菜，人数已更新';
   }
   return `已标记不回家：${parts.join('、')}，已通知大厨`;
+}
+
+// ---------------------------------------------------------------- v2.3 异地 / 点菜上限
+
+/**
+ * 只要「算得出异地」的最小成员形状。
+ * 故意不收窄成 `FamilyMember`：Mock 的 world、zustand 的 members、真机接口返回
+ * 都是同一批字段，用结构类型才不会为了一个纯函数去造三份适配层。
+ */
+export interface RegionMemberLike {
+  userId: string;
+  role: MemberRole;
+  lastRegion?: string | null;
+  isAwayFromChef?: boolean;
+  isLongTermAway?: boolean;
+  awaySince?: string | null;
+}
+
+/**
+ * 成员的三项异地字段（写进 `MealAttendanceEntry`）。
+ *
+ * `isLongTermAway` 优先用后端算好的值；缺失时按 shared 的 7 天阈值自行推算——
+ * 否则 Mock 里「连续异地 14 天」的家人会被当成常住人口，点菜上限直接算错。
+ * `isAwayFromChef` 同理：后端已下发就用它的，没有就拿两人城市交给 `isDifferentRegion` 比。
+ */
+export function memberRegionFields(
+  member: RegionMemberLike,
+  chefRegion?: string | null,
+): {
+  lastRegion: string | null;
+  isAwayFromChef: boolean;
+  isLongTermAway: boolean;
+} {
+  const isAwayFromChef =
+    typeof member.isAwayFromChef === 'boolean'
+      ? member.isAwayFromChef
+      : isDifferentRegion(member.lastRegion, chefRegion);
+  return {
+    lastRegion: member.lastRegion ?? null,
+    isAwayFromChef,
+    isLongTermAway:
+      typeof member.isLongTermAway === 'boolean'
+        ? member.isLongTermAway
+        : isLongTermAwayFromChef({ isAwayFromChef, awaySince: member.awaySince }),
+  };
+}
+
+/**
+ * 本餐点菜道数上限：把「成员 + 本餐表态」投影成 shared 的入参再算。
+ * 前后端同一份 `computeHouseholdDishCap`，Mock 单机与线上不会出现两个上限。
+ */
+export function householdDishCap(
+  members: readonly RegionMemberLike[],
+  statusOf: (userId: string) => AttendanceDisplayStatus,
+  chefRegion?: string | null,
+): HouseholdDishCap {
+  const entries: DishCapMemberInput[] = members.map((member) => ({
+    userId: member.userId,
+    role: member.role,
+    status: statusOf(member.userId),
+    isLongTermAway: memberRegionFields(member, chefRegion).isLongTermAway,
+  }));
+  return computeHouseholdDishCap(entries);
+}
+
+/**
+ * 从已落库的出勤 slot 直接算上限（页面/组件最常用的一条路）。
+ * 只看 slot 自己的成员行：slot 就是「这一餐谁在家」的唯一真相。
+ */
+export function slotDishCap(slot: {
+  members: readonly (RegionMemberLike & { status: AttendanceDisplayStatus })[];
+}): HouseholdDishCap {
+  return householdDishCap(
+    slot.members,
+    (userId) => {
+      const entry = slot.members.find((member) => member.userId === userId);
+      return entry?.status ?? 'UNCONFIRMED';
+    },
+    slot.members.find((member) => member.role === 'CHEF')?.lastRegion ?? null,
+  );
+}
+
+/**
+ * 统一解析本餐点菜道数上限（store / mock-transport / 页面单源共用）。
+ * 优先以 slot 成员行计算并显式补齐大厨地区；当 `vouchRequesterAsDining` 为真时，
+ * 把下单者本人按 DINING 计（与后端 `computeDishCapForSlot.vouchAsDining` 完全对齐），
+ * 避免长期异地成员回家首次下单被自己的配额锁死。
+ */
+export function resolveDishLimit(params: {
+  members: readonly RegionMemberLike[];
+  slot?: {
+    dishLimit?: number;
+    members: readonly (RegionMemberLike & { status: AttendanceDisplayStatus })[];
+  } | null;
+  requesterId?: string | null;
+  vouchRequesterAsDining?: boolean;
+}): number {
+  const { members, slot, requesterId, vouchRequesterAsDining = false } = params;
+  if (!vouchRequesterAsDining && slot?.dishLimit !== undefined) {
+    return slot.dishLimit;
+  }
+  const sourceMembers = slot && slot.members.length > 0 ? slot.members : members;
+  const chefRegion =
+    sourceMembers.find((member) => member.role === 'CHEF')?.lastRegion ??
+    members.find((member) => member.role === 'CHEF')?.lastRegion ??
+    null;
+  return householdDishCap(
+    sourceMembers,
+    (memberId) => {
+      const entry = slot?.members.find((item) => item.userId === memberId);
+      const baseStatus = entry?.status ?? 'UNCONFIRMED';
+      if (
+        vouchRequesterAsDining &&
+        requesterId &&
+        memberId === requesterId &&
+        baseStatus !== 'DINING'
+      ) {
+        return 'DINING';
+      }
+      return baseStatus;
+    },
+    chefRegion,
+  ).dishLimit;
 }
 
 /** 「我」在这餐的期望时间是否还没定（面板胶囊要显示「定时间」而不是空白） */

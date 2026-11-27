@@ -6,7 +6,7 @@
  */
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   DISH_CATEGORIES,
   DISH_CATEGORY_LABELS,
@@ -43,6 +43,31 @@ const MEAL_FILTERS = [
   { key: 'MAIN_MEAL', label: '午/晚餐' },
 ] as const;
 type MealFilterKey = (typeof MEAL_FILTERS)[number]['key'];
+
+/**
+ * v2.3 需求 4：分类胶囊条。
+ * 图标写死在本地而不是进 `@eatzy/shared`：它是纯展示层决定，
+ * 后端永远不该知道我们的菜类画的是哪个 emoji。
+ */
+const CATEGORY_TABS: { key: DishCategory | 'ALL'; icon: string; label: string }[] = [
+  { key: 'ALL', icon: '', label: '全部' },
+  ...DISH_CATEGORIES.map((category) => ({
+    key: category,
+    icon:
+      category === 'MEAT'
+        ? '🥩'
+        : category === 'VEGETABLE'
+          ? '🥬'
+          : category === 'SOUP'
+            ? '🍲'
+            : category === 'STAPLE'
+              ? '🍚'
+              : category === 'DESSERT'
+                ? '🍮'
+                : '✨',
+    label: DISH_CATEGORY_LABELS[category],
+  })),
+];
 
 export default function DishesScreen() {
   const router = useRouter();
@@ -350,23 +375,44 @@ export default function DishesScreen() {
         })}
       </View>
 
-      <View style={styles.chipRow}>
-        <Button
-          label="全部分类"
-          size="sm"
-          variant={categoryFilter === 'ALL' ? 'primary' : 'ghost'}
-          onPress={() => setCategoryFilter('ALL')}
-        />
-        {DISH_CATEGORIES.map((item) => (
-          <Button
-            key={item}
-            label={DISH_CATEGORY_LABELS[item]}
-            size="sm"
-            variant={categoryFilter === item ? 'primary' : 'ghost'}
-            onPress={() => setCategoryFilter(item)}
-          />
-        ))}
-      </View>
+      {/*
+        v2.3 需求 4：横向可滚动的分类胶囊条。
+        以前是一行换行堆叠的 Button，7 颗挤成两三行、把菜品推下去半屏；
+        现在是单行滑动 + 选中态朱砂实底，与上面的餐次胶囊（更小、无阴影）拉开层级。
+      */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.categoryRow}
+        style={styles.categoryScroll}
+      >
+        {CATEGORY_TABS.map((tab) => {
+          const active = categoryFilter === tab.key;
+          return (
+            <Pressable
+              key={tab.key}
+              accessibilityRole="button"
+              accessibilityLabel={`${tab.label}分类`}
+              accessibilityState={{ selected: active }}
+              // 38pt 胶囊 + 上下 4pt hitSlop = 46pt 垂直热区（≥44pt 规范）
+              hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+              onPress={() => setCategoryFilter(tab.key)}
+              style={({ pressed }) => [
+                styles.categoryChip,
+                active ? styles.categoryChipActive : null,
+                pressed && !active ? styles.categoryChipPressed : null,
+              ]}
+            >
+              <Text
+                style={[styles.categoryChipText, active ? styles.categoryChipTextActive : null]}
+                numberOfLines={1}
+              >
+                {tab.icon ? `${tab.icon} ${tab.label}` : tab.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
 
       {/* 大胶囊滑块 + 左右滑动切换「我的菜库 / 家人的菜库」 */}
       <SegmentedSwipePager
@@ -407,12 +453,12 @@ const styles = StyleSheet.create({
   },
   memberChip: {
     paddingHorizontal: space.sm,
-    paddingVertical: 6,
+    paddingVertical: 5,
     borderRadius: radius.pill,
     borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgCard,
-    minHeight: 34,
+    minHeight: 32,
     justifyContent: 'center',
   },
   memberChipActive: {
@@ -427,6 +473,52 @@ const styles = StyleSheet.create({
   },
   memberChipTextActive: {
     color: colors.bgCard,
+  },
+  /**
+   * v2.3 分类胶囊条（横向滚动）。
+   * 滑到底不留白：右内边距给到 space.lg，否则最后一颗总是贴着屏幕边。
+   */
+  categoryScroll: {
+    marginTop: 2,
+  },
+  categoryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingRight: space.lg,
+  },
+  categoryChip: {
+    minHeight: 38,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    backgroundColor: colors.bgCard,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  categoryChipPressed: {
+    backgroundColor: colors.cinnabarWash,
+  },
+  /** 选中态：朱砂实底 + 柔和微投影，把「当前在看哪一类」变成一眼能看见的事 */
+  categoryChipActive: {
+    backgroundColor: colors.cinnabar,
+    borderColor: colors.cinnabar,
+    shadowColor: colors.cinnabar,
+    shadowOpacity: 0.26,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 2,
+  },
+  categoryChipText: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.inkMuted,
+  },
+  categoryChipTextActive: {
+    color: colors.onCinnabar,
+    fontWeight: '700',
   },
   searchWrap: {
     flexDirection: 'row',

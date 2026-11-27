@@ -16,6 +16,7 @@ import { HANDOVER_DIRECTION_LABELS } from '@eatzy/shared';
 
 import { Button, Card, TagBadge } from '../../src/components';
 import { isMockMode } from '../../src/services/api-client';
+import { householdDishCap, memberRegionFields } from '../../src/services/meal-plan';
 import {
   selectActiveFamily,
   selectActiveMembersStable,
@@ -53,6 +54,17 @@ export default function FamilyMembersScreen() {
   const others = useMemo(
     () => members.filter((member) => member.userId !== user?.id),
     [members, user?.id],
+  );
+
+  /**
+   * v2.3：家庭常住人数 / 默认点菜上限。
+   * 用 shared 的 `computeHouseholdDishCap` 算，而不是自己 filter——
+   * 否则这里写「常住 3 人」、三餐页写「最多 4 道」，用户就会怀疑到底哪个算数。
+   */
+  const household = useMemo(
+    () =>
+      householdDishCap(members, () => 'UNCONFIRMED' as const, currentChef?.lastRegion ?? null),
+    [members, currentChef],
   );
 
   const myPending = pending && pending.initiatorId === user?.id ? pending : null;
@@ -346,11 +358,28 @@ export default function FamilyMembersScreen() {
           </Card>
         ) : null}
 
+        {/*
+          v2.3：只有存在长期异地成员时才提示常住人数。
+          全员同城时这句话毫无信息量，只会变成又一行噪音。
+        */}
+        {household.residentCount < members.length ? (
+          <Text style={[typography.caption, styles.householdNote]}>
+            常住 {household.residentCount} 人 · 默认每餐最多 {household.dishLimit} 道菜
+          </Text>
+        ) : null}
+
         {members.map((member) => {
           const isMe = member.userId === user?.id;
           const isChefMember = member.role === 'CHEF';
           const canInvite = isChef && !isChefMember && !pending;
           const canApply = !isChef && isChefMember && !pending;
+          // v2.3：异地标签只展示脱敏后的城市名，绝不出现 IP
+          const region = memberRegionFields(member, currentChef?.lastRegion ?? null);
+          const awayLabel = region.isAwayFromChef
+            ? region.lastRegion
+              ? `${region.isLongTermAway ? '长期异地' : '异地'} · ${region.lastRegion}`
+              : '异地'
+            : null;
           return (
             <Card key={member.id} padding={space.md} style={styles.memberCard}>
               <View style={styles.memberRow}>
@@ -378,6 +407,9 @@ export default function FamilyMembersScreen() {
                   <Text style={[typography.caption, styles.meta]}>
                     {isChefMember ? '今日唯一大厨 · 审批点单、进厨房' : '食客 · 点菜、维护自己的私房菜'}
                   </Text>
+                  {awayLabel ? (
+                    <TagBadge label={awayLabel} tone="muted" style={styles.awayBadge} />
+                  ) : null}
                 </View>
                 {isChefMember ? (
                   <TagBadge label="今日唯一大厨" tone="cinnabar" solid />
@@ -577,6 +609,15 @@ const styles = StyleSheet.create({
   },
   meta: {
     color: colors.inkMuted,
+  },
+  /** v2.3 异地标签：淡雅到只是“说明”，不抢角色角标的注意力 */
+  awayBadge: {
+    alignSelf: 'flex-start',
+    marginTop: 2,
+  },
+  householdNote: {
+    color: colors.inkMuted,
+    paddingHorizontal: 2,
   },
   actions: {
     flexDirection: 'row',

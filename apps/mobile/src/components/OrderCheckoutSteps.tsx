@@ -17,6 +17,7 @@ import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Animated, Easing, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ChevronDown, ChevronUp, X } from 'lucide-react-native';
 import {
+  ERROR_CODES,
   MEAL_CUTOFF_TIMES,
   MEAL_TYPE_LABELS,
   QUICK_SERVE_TIMES_BY_MEAL,
@@ -73,6 +74,8 @@ export interface OrderCheckoutStepsProps {
   onBeforeSubmit?: () => Promise<boolean>;
   /** v2.2 需求 1：暂行回家态 → 人数徐章预览把「我」算进去 */
   pendingSelfDining?: boolean;
+  /** v2.3：本餐点菜上限，用于把 E4016 的拒绝话说成具体道数 */
+  effectiveDishLimit?: number;
 }
 
 export function OrderCheckoutSteps({
@@ -84,6 +87,7 @@ export function OrderCheckoutSteps({
   hideHeader = false,
   onBeforeSubmit,
   pendingSelfDining = false,
+  effectiveDishLimit,
 }: OrderCheckoutStepsProps) {
   const cart = useAppStore((state) => state.cart);
   const cartWishes = useAppStore((state) => state.cartWishes);
@@ -246,7 +250,16 @@ export function OrderCheckoutSteps({
       // silent: true 让页面统一弹一句准确 Toast，避免 store 先弹一条再被覆盖。
       const result = await submitOrder({ silent: true, omitNote: isAppend });
       if (!result.ok) {
-        showToast(result.message, 'warn');
+        /**
+         * v2.3 E4016：并发抢点（别人刚把最后一道菜占上）时服务端会拒。
+         * 此处只提示、**不清空购物车**——用户挑的菜还在，删一道就能重新提交。
+         */
+        showToast(
+          result.code === ERROR_CODES.ORDER_DISH_LIMIT_EXCEEDED && effectiveDishLimit
+            ? `本餐最多点 ${effectiveDishLimit} 道菜，想加可以点「✨ 许愿」`
+            : result.message,
+          'warn',
+        );
         return;
       }
       onSubmitted(result.id ?? useAppStore.getState().lastSubmittedOrderId ?? '', {

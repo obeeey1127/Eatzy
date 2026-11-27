@@ -13,6 +13,7 @@ import { HANDOVER_DIRECTION_LABELS } from '@eatzy/shared';
 
 import { Button, Card, TabScaffold, TagBadge } from '../../src/components';
 import { isMockMode } from '../../src/services/api-client';
+import { memberRegionFields } from '../../src/services/meal-plan';
 import { resolveImageUrl } from '../../src/services/remote';
 import {
   ACCOUNT_DELETION_COOLDOWN_DAYS,
@@ -171,22 +172,29 @@ export default function ProfileScreen() {
         />
       </Card>
 
-      {/* 仅 Mock：单机切换三人身份，把私房菜库 / 点餐 / 双向交接完整走一遍 */}
+      {/* 仅 Mock：单机切换家庭成员身份（含一位长期异地成员），把私房菜库 / 点餐 / 双向交接完整走一遍 */}
       {isMock ? (
         <Card padding={space.md} style={styles.demoCard}>
           <Text style={styles.demoTitle}>演示模式 · 切换家庭成员身份</Text>
           <Text style={[typography.caption, styles.demoHint]}>
-            单机体验三人各自的私房菜库与双向交接；真实模式不会出现这一块。
+            单机体验各位家人各自的私房菜库与双向交接；真实模式不会出现这一块。
           </Text>
           <View style={styles.demoMembers}>
             {members.map((member) => {
               const active = member.userId === user?.id;
+              /** v2.3：异地成员直接把城市写在小字里，切过去前就知道会看到异地视角 */
+              const region = memberRegionFields(member, currentChef?.lastRegion ?? null);
+              const roleLabel = member.role === 'CHEF' ? '大厨' : '食客';
               return (
                 <Pressable
                   key={member.id}
                   accessibilityRole="button"
                   accessibilityState={{ selected: active }}
-                  accessibilityLabel={`切换到 ${member.nickname}`}
+                  accessibilityLabel={
+                    region.isAwayFromChef
+                      ? `切换到 ${member.nickname}（异地${region.lastRegion ? `·${region.lastRegion}` : ''}）`
+                      : `切换到 ${member.nickname}`
+                  }
                   disabled={active || switching !== null}
                   onPress={() => {
                     void handleSwitchDemo(member.userId, member.nickname);
@@ -200,7 +208,9 @@ export default function ProfileScreen() {
                     {member.nickname}
                   </Text>
                   <Text style={[typography.caption, styles.demoChipRole]}>
-                    {member.role === 'CHEF' ? '大厨' : '食客'}
+                    {region.isAwayFromChef
+                      ? `异地${region.lastRegion ? `·${region.lastRegion}` : ''}`
+                      : roleLabel}
                   </Text>
                 </Pressable>
               );

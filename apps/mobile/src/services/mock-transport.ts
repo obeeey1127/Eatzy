@@ -40,6 +40,9 @@ import {
   countDiningMembers,
   DEFAULT_CHEF_SERVE_TIME,
   describeAttendanceImpact,
+  householdDishCap,
+  memberRegionFields,
+  resolveDishLimit,
   serveTimePlanChanged,
   syncOrderWithPlan,
   withdrawMemberFromOrder,
@@ -59,6 +62,7 @@ import {
   createMockTokens,
   createMockUser,
   isMealSlotEnded,
+  seedOrderedDinerIds,
   toOrderDishReview,
   todayCalendarDate,
 } from './mock-data';
@@ -175,10 +179,15 @@ function attendanceSlotOf(
   const existing = w.attendance[key];
   const activeMembers = w.members.filter((member) => member.status === 'active');
   const previousByUser = new Map((existing?.members ?? []).map((entry) => [entry.userId, entry]));
+  // v2.3 需求 1：种子订单里已经点过菜的食客直接落 DINING，避免「菜在单里、看板还问他回不回家」
+  const seededDiners = seedOrderedDinerIds(mealDate, mealType);
   const members = activeMembers.map((member): MealAttendanceEntry => {
     const previous = previousByUser.get(member.userId);
     const status: AttendanceDisplayStatus =
-      member.role === 'CHEF' ? 'DINING' : previous?.status ?? 'UNCONFIRMED';
+      member.role === 'CHEF'
+        ? 'DINING'
+        : previous?.status ??
+          (seededDiners.includes(member.userId) ? 'DINING' : 'UNCONFIRMED');
     return {
       userId: member.userId,
       nickname: member.nickname,
@@ -191,15 +200,25 @@ function attendanceSlotOf(
           ? null
           : previous?.expectedServeTime ??
             (member.role === 'CHEF' ? DEFAULT_CHEF_SERVE_TIME[mealType] : null),
+      // v2.3：异地字段由服务端下发，客户端不自己推算
+      ...memberRegionFields(member),
       updatedAt: previous?.updatedAt ?? null,
     };
   });
   const plan = buildServeTimePlan(mealType, members);
+  // v2.3：点菜上限 = 常住人数（+ 本餐回家团聚的异地家人）
+  const cap = householdDishCap(members, (memberId) =>
+    members.find((entry) => entry.userId === memberId)?.status ?? 'UNCONFIRMED',
+  );
+  const myEntry = members.find((entry) => entry.userId === userId);
   const slot: MealSlotAttendance = {
     mealDate,
     mealType,
     diningCount: countDiningMembers(members),
-    myStatus: members.find((entry) => entry.userId === userId)?.status ?? 'UNCONFIRMED',
+    myStatus: myEntry?.status ?? 'UNCONFIRMED',
+    myIsAwayFromChef: myEntry?.isAwayFromChef === true,
+    residentCount: cap.residentCount,
+    dishLimit: cap.dishLimit,
     suggestedServeTime: plan.suggestedServeTime,
     serveTimePlan: plan,
     members,
@@ -900,6 +919,20 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         return ok({ slot: attendanceSlotOf(w, user.id, date, typedMealType) });
       }
 
+      /**
+       * v2.3 E4017：异地家人只能「回家吃」。
+       * 「这顿不回」对一个本来就不在家的人是自相矛盾的，一旦放行，
+       * 点菜上限里的团聚 +1 会跟着反复抖动。
+       */
+      const myMember = w.members.find((member) => member.userId === user.id);
+      if (
+        status === 'NOT_DINING' &&
+        myMember &&
+        memberRegionFields(myMember).isAwayFromChef
+      ) {
+        fail('E4017', ERROR_MESSAGES.E4017);
+      }
+
       const previous = attendanceSlotOf(w, user.id, date, typedMealType);
       const members = previous.members.map((entry) =>
         entry.userId === user.id
@@ -926,11 +959,18 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
           : entry,
       );
       const plan = buildServeTimePlan(typedMealType, members);
+      // v2.3：态一变，点菜上限跟着重算（异地家人回家 → 团聚 +1）
+      const cap = householdDishCap(members, (memberId) =>
+        members.find((entry) => entry.userId === memberId)?.status ?? 'UNCONFIRMED',
+      );
       const slot: MealSlotAttendance = {
         ...previous,
         members,
         diningCount: countDiningMembers(members),
         myStatus: status,
+        myIsAwayFromChef: members.find((entry) => entry.userId === user.id)?.isAwayFromChef === true,
+        residentCount: cap.residentCount,
+        dishLimit: cap.dishLimit,
         suggestedServeTime: plan.suggestedServeTime,
         serveTimePlan: plan,
       };
@@ -1213,6 +1253,26 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
       }
       if (existing && existing.status !== 'OPEN') {
         fail('E4003', ERROR_MESSAGES.E4003);
+      }
+
+      /**
+       * v2.3 E4016：本餐正式菜品数上限 = 同城常住人数（+ 本餐回家团聚的异地家人）。
+       * 心愿菜不占名额；被驳回的明细也不再占位。
+       * 下单者本身若长期异地且本餐还没表态，先按 DINING 计团聚 +1——
+       * 否则他刚按下「我回家吃」的第一次点菜就会被自己的上限拦住。
+       */
+      const capSlot = attendanceSlotOf(w, user.id, mealDate, mealType);
+      const dishLimit = resolveDishLimit({
+        members: w.members,
+        slot: capSlot,
+        requesterId: user.id,
+        vouchRequesterAsDining: true,
+      });
+      const existingActive = (existing?.items ?? []).filter(
+        (item) => item.status !== 'REJECTED',
+      ).length;
+      if (items.length > 0 && existingActive + items.length > dishLimit) {
+        fail('E4016', `本餐最多点 ${dishLimit} 道菜，想加可以点「✨ 许愿」`);
       }
 
       // v1.4 O2：一顿饭里每样菜只能选一次。
