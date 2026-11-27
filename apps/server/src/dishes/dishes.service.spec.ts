@@ -431,3 +431,113 @@ describe('DishesService — v1.3 点赞统计与反馈映射', () => {
     expect(detail.likeCount).toBe(0);
   });
 });
+
+describe('DishesService — v2.2 菜品适用餐次 mealTypes', () => {
+  it("D2 不传 mealTypes 时默认落库为 ['LUNCH','DINNER']", async () => {
+    const { h, chef, family } = await seed();
+    const detail = await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨',
+      body: { ...baseDish, name: '未指定餐次的菜' },
+    });
+    expect(detail.mealTypes).toEqual(['LUNCH', 'DINNER']);
+
+    const stored = await h.repos.dishes.findByIdInFamily(family.id, detail.id);
+    expect(stored!.mealTypes).toEqual(['LUNCH', 'DINNER']);
+  });
+
+  it('D2 新建早餐菜与三餐通用菜，并归一化去重排序', async () => {
+    const { h, chef, family } = await seed();
+    const breakfast = await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨',
+      body: { ...baseDish, name: '小米粥', mealTypes: ['BREAKFAST'] },
+    });
+    expect(breakfast.mealTypes).toEqual(['BREAKFAST']);
+
+    const general = await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨',
+      body: {
+        ...baseDish,
+        name: '煎蛋',
+        // 乱序 + 重复，服务层归一化为早/午/晚固定顺序
+        mealTypes: ['DINNER', 'BREAKFAST', 'LUNCH', 'BREAKFAST'],
+      },
+    });
+    expect(general.mealTypes).toEqual(['BREAKFAST', 'LUNCH', 'DINNER']);
+
+    const stored = await h.repos.dishes.findByIdInFamily(family.id, general.id);
+    expect(stored!.mealTypes).toEqual(['BREAKFAST', 'LUNCH', 'DINNER']);
+  });
+
+  it('D4 编辑可切换适用餐次（正餐菜改成早餐菜）', async () => {
+    const { h, chef, family } = await seed();
+    const dish = await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨',
+      body: { ...baseDish, name: '红烧排骨' },
+    });
+    expect(dish.mealTypes).toEqual(['LUNCH', 'DINNER']);
+
+    const updated = await h.dishes.update({
+      familyId: family.id, userId: chef.user.id, userName: '大厨', dishId: dish.id,
+      body: { mealTypes: ['BREAKFAST'] },
+    });
+    expect(updated.mealTypes).toEqual(['BREAKFAST']);
+
+    const stored = await h.repos.dishes.findByIdInFamily(family.id, dish.id);
+    expect(stored!.mealTypes).toEqual(['BREAKFAST']);
+
+    // 不传 mealTypes 的更新不得覆盖原值
+    const untouched = await h.dishes.update({
+      familyId: family.id, userId: chef.user.id, userName: '大厨', dishId: dish.id,
+      body: { myNotes: '改成早餐小份' },
+    });
+    expect(untouched.mealTypes).toEqual(['BREAKFAST']);
+  });
+
+  it('D1 按 mealType 精准筛选：早餐仅命中早餐/通用菜，午晚命中正餐/通用菜', async () => {
+    const { h, chef, family } = await seed();
+    const breakfastOnly = await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨',
+      body: { ...baseDish, name: '小米粥', mealTypes: ['BREAKFAST'] },
+    });
+    const lunchDinner = await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨',
+      body: { ...baseDish, name: '红烧排骨' },
+    });
+    const general = await h.dishes.create({
+      familyId: family.id, userId: chef.user.id, userName: '大厨',
+      body: { ...baseDish, name: '煎蛋', mealTypes: ['BREAKFAST', 'LUNCH', 'DINNER'] },
+    });
+
+    const namesFor = async (mealType: 'BREAKFAST' | 'LUNCH' | 'DINNER') => {
+      const res = await h.dishes.list({
+        familyId: family.id, viewerId: chef.user.id,
+        query: { scope: 'ALL', mealType, page: 1, pageSize: 20 },
+      });
+      return res.items.map((i) => i.id).sort();
+    };
+
+    expect(await namesFor('BREAKFAST')).toEqual(
+      [breakfastOnly.id, general.id].sort(),
+    );
+    expect(await namesFor('LUNCH')).toEqual(
+      [lunchDinner.id, general.id].sort(),
+    );
+    expect(await namesFor('DINNER')).toEqual(
+      [lunchDinner.id, general.id].sort(),
+    );
+
+    // 汇总响应同样带上归一化后的 mealTypes
+    const all = await h.dishes.list({
+      familyId: family.id, viewerId: chef.user.id,
+      query: { scope: 'ALL', page: 1, pageSize: 20 },
+    });
+    expect(all.total).toBe(3);
+    expect(all.items.find((i) => i.id === breakfastOnly.id)!.mealTypes).toEqual([
+      'BREAKFAST',
+    ]);
+    expect(all.items.find((i) => i.id === lunchDinner.id)!.mealTypes).toEqual([
+      'LUNCH',
+      'DINNER',
+    ]);
+  });
+});

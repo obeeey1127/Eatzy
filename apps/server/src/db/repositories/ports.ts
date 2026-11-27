@@ -194,6 +194,8 @@ export interface DishRecord {
   status: DishStatus;
   prepTimeMinutes: number | null;
   myNotes: string | null;
+  /** v2.2 适用餐次（默认 ['LUNCH','DINNER']）。 */
+  mealTypes: MealType[];
   externalLinks: unknown;
   sourceType: string;
   successCookCount: number;
@@ -226,6 +228,8 @@ export interface DishWithAuthor {
 export interface DishListFilters {
   category?: DishCategory;
   status?: DishStatus;
+  /** v2.2：按适用餐次筛选（BREAKFAST 仅早餐/通用菜，LUNCH/DINNER 命中正餐菜）。 */
+  mealType?: MealType;
   /** 模糊匹配菜名 / 配料展示名 / 归一化名。 */
   q?: string;
   /** 仅返回该用户创建的菜（scope=MINE / CHEF_MENU 用）。 */
@@ -670,6 +674,8 @@ export interface DishRepository {
     status: DishStatus;
     prepTimeMinutes: number | null;
     myNotes: string | null;
+    /** v2.2：缺省由应用层归一化为 ['LUNCH','DINNER']。 */
+    mealTypes?: MealType[];
     externalLinks: unknown;
     createdBy: string;
   }): Promise<DishRecord>;
@@ -683,6 +689,8 @@ export interface DishRepository {
       status?: DishStatus;
       prepTimeMinutes?: number | null;
       myNotes?: string | null;
+      /** v2.2：未传则保持原值。 */
+      mealTypes?: MealType[];
       externalLinks?: unknown;
     },
   ): Promise<DishRecord | null>;

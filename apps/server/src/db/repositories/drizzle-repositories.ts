@@ -14,7 +14,13 @@ import {
   sql,
 } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import type { OrderWish, ReviewRating } from '@eatzy/shared';
+import {
+  MEAL_TYPES,
+  normalizeDishMealTypes,
+  type MealType,
+  type OrderWish,
+  type ReviewRating,
+} from '@eatzy/shared';
 import * as schema from '../schema';
 import {
   chefHandoverRequests,
@@ -246,6 +252,8 @@ function toDishRecord(row: typeof dishes.$inferSelect): DishRecord {
     status: row.status,
     prepTimeMinutes: row.prepTimeMinutes ?? null,
     myNotes: row.myNotes ?? null,
+    // v2.2：jsonb 历史脏数据统一收敛为合法餐次数组（空值回落午/晚餐）。
+    mealTypes: normalizeDishMealTypes(toMealTypesArray(row.mealTypes)),
     externalLinks: row.externalLinks,
     sourceType: row.sourceType,
     successCookCount: row.successCookCount,
@@ -325,6 +333,14 @@ function toStringArray(value: unknown): string[] {
 function toWishArray(value: unknown): OrderWish[] {
   if (!Array.isArray(value)) return [];
   return value as OrderWish[];
+}
+
+/** jsonb 列容错：适用餐次历史脏数据统一收敛为合法 MealType[]（未知值丢弃）。 */
+function toMealTypesArray(value: unknown): MealType[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((v): v is MealType =>
+    MEAL_TYPES.includes(v as MealType),
+  );
 }
 
 function toMealOrderRecord(
@@ -1200,6 +1216,12 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
       }
       if (filters.category) conditions.push(eq(dishes.category, filters.category));
       if (filters.status) conditions.push(eq(dishes.status, filters.status));
+      if (filters.mealType) {
+        // jsonb 数组包含：命中该餐次的菜品（早/午/晚各自独立筛选）。
+        conditions.push(
+          sql`${dishes.mealTypes} @> ${JSON.stringify([filters.mealType])}::jsonb`,
+        );
+      }
       const q = filters.q?.trim();
       if (q) {
         const like = `%${q.toLowerCase()}%`;
@@ -1244,6 +1266,7 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
           status: input.status,
           prepTimeMinutes: input.prepTimeMinutes,
           myNotes: input.myNotes,
+          mealTypes: normalizeDishMealTypes(input.mealTypes),
           externalLinks: input.externalLinks ?? [],
           createdBy: input.createdBy,
         })
@@ -1263,6 +1286,9 @@ export function createDrizzleRepositories(db: DrizzleDb): Repositories {
             ? { prepTimeMinutes: patch.prepTimeMinutes }
             : {}),
           ...(patch.myNotes !== undefined ? { myNotes: patch.myNotes } : {}),
+          ...(patch.mealTypes !== undefined
+            ? { mealTypes: normalizeDishMealTypes(patch.mealTypes) }
+            : {}),
           ...(patch.externalLinks !== undefined
             ? { externalLinks: patch.externalLinks }
             : {}),

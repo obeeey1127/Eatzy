@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { ReviewRating } from '@eatzy/shared';
+import {
+  dishMatchesMealType,
+  normalizeDishMealTypes,
+  type ReviewRating,
+} from '@eatzy/shared';
 import {
   UniqueConstraintError,
   UniqueSlotConflictError,
@@ -811,6 +815,10 @@ export function createInMemoryRepositories(
         rows = rows.filter((d) => d.category === filters.category);
       }
       if (filters.status) rows = rows.filter((d) => d.status === filters.status);
+      const mealType = filters.mealType;
+      if (mealType) {
+        rows = rows.filter((d) => dishMatchesMealType(d.mealTypes, mealType));
+      }
       const q = filters.q?.trim().toLowerCase();
       if (q) {
         const matchingDishIds = new Set(
@@ -848,6 +856,7 @@ export function createInMemoryRepositories(
         status: input.status,
         prepTimeMinutes: input.prepTimeMinutes,
         myNotes: input.myNotes,
+        mealTypes: normalizeDishMealTypes(input.mealTypes),
         externalLinks: input.externalLinks ?? [],
         sourceType: 'MANUAL',
         successCookCount: 0,
@@ -873,6 +882,9 @@ export function createInMemoryRepositories(
         row.prepTimeMinutes = patch.prepTimeMinutes;
       }
       if (patch.myNotes !== undefined) row.myNotes = patch.myNotes;
+      if (patch.mealTypes !== undefined) {
+        row.mealTypes = normalizeDishMealTypes(patch.mealTypes);
+      }
       if (patch.externalLinks !== undefined) {
         row.externalLinks = patch.externalLinks;
       }

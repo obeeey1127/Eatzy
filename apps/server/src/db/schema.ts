@@ -374,6 +374,10 @@ export const dishes = pgTable(
     status: dishStatusEnum('status').notNull().default('CAN_COOK'),
     prepTimeMinutes: integer('prep_time_minutes'),
     myNotes: text('my_notes'),
+    /** v2.2 适用餐次；缺失/空数组由应用层归一化为 ['LUNCH','DINNER']。 */
+    mealTypes: jsonb('meal_types')
+      .notNull()
+      .default(sql`'["LUNCH","DINNER"]'::jsonb`),
     externalLinks: jsonb('external_links').notNull().default(sql`'[]'::jsonb`),
     sourceType: text('source_type').notNull().default('MANUAL'),
     successCookCount: integer('success_cook_count').notNull().default(0),
@@ -389,6 +393,11 @@ export const dishes = pgTable(
     check(
       'dishes_prep_time_range',
       sql`${t.prepTimeMinutes} IS NULL OR ${t.prepTimeMinutes} BETWEEN 1 AND 600`,
+    ),
+    // v2.2：适用餐次必须是非空 JSON 数组（与 drizzle/0008 迁移一致）。
+    check(
+      'chk_dishes_meal_types_nonempty',
+      sql`jsonb_typeof(${t.mealTypes}) = 'array' AND jsonb_array_length(${t.mealTypes}) >= 1`,
     ),
     index('idx_dishes_family')
       .on(t.familyId)

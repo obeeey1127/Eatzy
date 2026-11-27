@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
   ERROR_CODES,
+  normalizeDishMealTypes,
   type CreateDishRequest,
   type CookingReviewItem,
   type DishDetail,
@@ -69,6 +70,7 @@ export class DishesService {
       ...(ownerFilter !== null ? { createdBy: ownerFilter } : {}),
       ...(query.category !== undefined ? { category: query.category } : {}),
       ...(query.status !== undefined ? { status: query.status } : {}),
+      ...(query.mealType !== undefined ? { mealType: query.mealType } : {}),
       ...(query.q !== undefined ? { q: query.q } : {}),
       page: query.page,
       pageSize: query.pageSize,
@@ -113,6 +115,7 @@ export class DishesService {
         status: input.body.status,
         prepTimeMinutes: input.body.prepTimeMinutes ?? null,
         myNotes: input.body.myNotes ?? null,
+        mealTypes: normalizeDishMealTypes(input.body.mealTypes),
         externalLinks: input.body.externalLinks ?? [],
         createdBy: input.userId,
       });
@@ -191,6 +194,9 @@ export class DishesService {
           : {}),
         ...(input.body.myNotes !== undefined
           ? { myNotes: input.body.myNotes }
+          : {}),
+        ...(input.body.mealTypes !== undefined
+          ? { mealTypes: normalizeDishMealTypes(input.body.mealTypes) }
           : {}),
         ...(input.body.externalLinks !== undefined
           ? { externalLinks: input.body.externalLinks }
@@ -296,6 +302,7 @@ export class DishesService {
       status: dish.status,
       prepTimeMinutes: dish.prepTimeMinutes,
       myNotes: dish.myNotes,
+      mealTypes: normalizeDishMealTypes(dish.mealTypes),
       externalLinks: (dish.externalLinks as ExternalLink[] | null) ?? [],
       sourceType: dish.sourceType as DishSummary['sourceType'],
       successCookCount: dish.successCookCount,
