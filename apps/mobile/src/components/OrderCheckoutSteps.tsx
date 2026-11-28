@@ -15,7 +15,18 @@
  */
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Animated, Easing, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { ChevronDown, ChevronUp, X } from 'lucide-react-native';
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Clock,
+  Plus,
+  Sparkles,
+  Users,
+  X,
+} from 'lucide-react-native';
 import {
   ERROR_CODES,
   MEAL_CUTOFF_TIMES,
@@ -186,16 +197,10 @@ export function OrderCheckoutSteps({
   const activeStep: WizardStep = isAppend ? 1 : step;
 
   /** 第 3 步的完整汇总：餐次 / 人数 / 时间 */
-  const summaryLines = useMemo(() => {
-    const lines: string[] = [
-      mealSlotLabel(cartMealDate, cartMealType),
-      `👥 ${previewDiningCount} 人回家吃饭`,
-    ];
-    if (cartExpectedServeTime) {
-      lines.push(`⏰ 我希望 ${cartExpectedServeTime} 开饭`);
-    }
-    return lines;
-  }, [cartExpectedServeTime, cartMealDate, cartMealType, previewDiningCount]);
+  const summarySlotLabel = useMemo(
+    () => mealSlotLabel(cartMealDate, cartMealType),
+    [cartMealDate, cartMealType],
+  );
 
   const blockedHint = slotEnded
     ? `这一餐已经结束（${
@@ -256,7 +261,7 @@ export function OrderCheckoutSteps({
          */
         showToast(
           result.code === ERROR_CODES.ORDER_DISH_LIMIT_EXCEEDED && effectiveDishLimit
-            ? `本餐最多点 ${effectiveDishLimit} 道菜，想加可以点「✨ 许愿」`
+            ? `本餐最多点 ${effectiveDishLimit} 道菜，想加可以点「许愿」`
             : result.message,
           'warn',
         );
@@ -281,24 +286,23 @@ export function OrderCheckoutSteps({
           ? '还没挑菜'
           : `确认加菜（共 ${cartTotalCount} 道）`
         : cart.length === 0
-          ? '把心愿菜发给大厨 ✓'
-          : '确认提交点单 ✓';
+          ? '把心愿菜发给大厨'
+          : '确认提交点单';
 
   return (
     <>
       {hideHeader ? null : (
         <View style={styles.sheetHeader}>
           <Text style={[typography.h2, styles.sheetTitle]} numberOfLines={1}>
-            {mealSlotLabel(cartMealDate, cartMealType)} · 共 {cartTotalCount} 道
+            {mealSlotLabel(cartMealDate, cartMealType)}（共 {cartTotalCount} 道）
           </Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="关闭"
             onPress={onClose}
-            hitSlop={8}
             style={styles.sheetCloseButton}
           >
-            <X size={18} strokeWidth={2.2} color={colors.inkSoft} />
+            <X size={18} strokeWidth={1.8} color={colors.inkSoft} />
           </Pressable>
         </View>
       )}
@@ -307,8 +311,9 @@ export function OrderCheckoutSteps({
           加菜时人数早已随首单定好，再挂一条“本餐共 N 人”只是重复信息（v2.0.2 需求 1）。 */}
       {isAppend ? null : (
         <View style={styles.dinerBadge}>
+          <Users size={14} strokeWidth={1.75} color={colors.moss} />
           <Text style={styles.dinerBadgeText}>
-            👥 本餐共 {previewDiningCount} 人回家吃饭（含大厨）
+            本餐共 {previewDiningCount} 人回家吃饭（含大厨）
           </Text>
         </View>
       )}
@@ -326,7 +331,6 @@ export function OrderCheckoutSteps({
                   accessibilityState={{ selected: active }}
                   accessibilityLabel={`第 ${item.key} 步 ${item.label}`}
                   onPress={() => goStep(item.key)}
-                  hitSlop={6}
                   style={styles.stepPressable}
                 >
                   <View
@@ -336,9 +340,13 @@ export function OrderCheckoutSteps({
                       active ? styles.stepDotActive : null,
                     ]}
                   >
-                    <Text style={[styles.stepDotText, done || active ? styles.stepDotTextOn : null]}>
-                      {done ? '✓' : item.key}
-                    </Text>
+                    {done ? (
+                      <Check size={11} strokeWidth={2.2} color={colors.onCinnabar} />
+                    ) : (
+                      <Text style={[styles.stepDotText, active ? styles.stepDotTextOn : null]}>
+                        {item.key}
+                      </Text>
+                    )}
                   </View>
                   <Text
                     style={[styles.stepLabel, active ? styles.stepLabelActive : null]}
@@ -347,7 +355,9 @@ export function OrderCheckoutSteps({
                     {item.label}
                   </Text>
                 </Pressable>
-                {index < STEPS.length - 1 ? <Text style={styles.stepArrow}>→</Text> : null}
+                {index < STEPS.length - 1 ? (
+                  <ChevronRight size={12} strokeWidth={1.75} color={colors.lineStrong} />
+                ) : null}
               </View>
             );
           })}
@@ -380,7 +390,8 @@ export function OrderCheckoutSteps({
                       </Text>
                       {onBackToMenu ? (
                         <Button
-                          label="← 回去再选"
+                          label="回去再选"
+                          leftIcon={<ChevronLeft size={15} strokeWidth={1.75} color={colors.ink} />}
                           variant="secondary"
                           size="sm"
                           onPress={onBackToMenu}
@@ -414,13 +425,13 @@ export function OrderCheckoutSteps({
                             {line.dishName}
                           </Text>
                           {/* 口味是「点菜当下」就选好的，这里只回显 + 微调；
-                              T-042 + T-043 P3-3：统一用 trimmedRemark 避免空白备注拼出尾随「·」 */}
+                              T-042 + T-043 P3-3：统一用 trimmedRemark 避免空白备注拼出尾随「，」 */}
                           {lineTags.length > 0 || trimmedRemark.length > 0 ? (
                             <Text style={[typography.caption, styles.cartLineHint]}>
                               {lineTags.length > 0 ? `已选口味：${lineTags.join('、')}` : ''}
                               {trimmedRemark.length > 0
                                 ? lineTags.length > 0
-                                  ? ` · ${trimmedRemark}`
+                                  ? `，${trimmedRemark}`
                                   : `口味：${trimmedRemark}`
                                 : ''}
                             </Text>
@@ -430,7 +441,6 @@ export function OrderCheckoutSteps({
                           accessibilityRole="button"
                           accessibilityLabel={`将 ${line.dishName} 移出待选`}
                           onPress={() => removeFromCart(line.dishId)}
-                          hitSlop={6}
                           style={styles.cartRemove}
                         >
                           <Text style={styles.cartRemoveText}>移除</Text>
@@ -442,16 +452,15 @@ export function OrderCheckoutSteps({
                         accessibilityState={{ expanded }}
                         accessibilityLabel={`${expanded ? '收起' : '展开'} ${line.dishName} 的口味微调`}
                         onPress={() => setExpandedRemarkId(expanded ? null : line.dishId)}
-                        hitSlop={6}
                         style={styles.remarkToggle}
                       >
                         <Text style={styles.remarkToggleText}>
                           {expanded ? '收起口味微调' : '微调口味'}
                         </Text>
                         {expanded ? (
-                          <ChevronUp size={12} strokeWidth={2.6} color={colors.cinnabar} />
+                          <ChevronUp size={13} strokeWidth={2} color={colors.cinnabar} />
                         ) : (
-                          <ChevronDown size={12} strokeWidth={2.6} color={colors.cinnabar} />
+                          <ChevronDown size={13} strokeWidth={2} color={colors.cinnabar} />
                         )}
                       </Pressable>
                       {expanded ? (
@@ -472,7 +481,10 @@ export function OrderCheckoutSteps({
               {isAppend ? (
                 cartWishes.length > 0 ? (
                   <View style={styles.wishBlock}>
-                    <Text style={styles.blockTitle}>✨ 本次加的心愿菜</Text>
+                    <View style={styles.blockTitleRow}>
+                      <Sparkles size={15} strokeWidth={1.75} color={colors.amber} />
+                      <Text style={styles.blockTitle}>本次加的心愿菜</Text>
+                    </View>
                     {cartWishes.map((wish, index) => (
                       <View key={`${wish.dishName}-${index}`} style={styles.wishRow}>
                         <Text style={styles.wishName} numberOfLines={1}>
@@ -482,7 +494,7 @@ export function OrderCheckoutSteps({
                           accessibilityRole="button"
                           accessibilityLabel={`删除心愿菜 ${wish.dishName}`}
                           onPress={() => removeCartWish(index)}
-                          hitSlop={8}
+                          style={styles.wishRemoveButton}
                         >
                           <Text style={styles.wishRemove}>删掉</Text>
                         </Pressable>
@@ -492,7 +504,10 @@ export function OrderCheckoutSteps({
                 ) : null
               ) : (
                 <View style={styles.wishBlock}>
-                  <Text style={styles.blockTitle}>✨ 顺手加一道心愿菜</Text>
+                  <View style={styles.blockTitleRow}>
+                    <Sparkles size={15} strokeWidth={1.75} color={colors.amber} />
+                    <Text style={styles.blockTitle}>顺手加一道心愿菜</Text>
+                  </View>
                   <View style={styles.wishInputRow}>
                     <TextInput
                       value={wishName}
@@ -504,7 +519,12 @@ export function OrderCheckoutSteps({
                       onSubmitEditing={addWish}
                       style={styles.wishInput}
                     />
-                    <Button label="＋ 加" size="sm" onPress={addWish} />
+                    <Button
+                      label="加"
+                      leftIcon={<Plus size={14} strokeWidth={2} color={colors.onCinnabar} />}
+                      size="sm"
+                      onPress={addWish}
+                    />
                   </View>
                   {cartWishes.map((wish, index) => (
                     <View key={`${wish.dishName}-${index}`} style={styles.wishRow}>
@@ -515,7 +535,7 @@ export function OrderCheckoutSteps({
                         accessibilityRole="button"
                         accessibilityLabel={`删除心愿菜 ${wish.dishName}`}
                         onPress={() => removeCartWish(index)}
-                        hitSlop={8}
+                        style={styles.wishRemoveButton}
                       >
                         <Text style={styles.wishRemove}>删掉</Text>
                       </Pressable>
@@ -528,7 +548,7 @@ export function OrderCheckoutSteps({
 
           {activeStep === 2 ? (
             <>
-              <View style={styles.stepCard}>
+              <View style={styles.stepSection}>
                 <Text style={styles.blockTitle}>我希望几点开饭？</Text>
                 <View style={styles.chipRow}>
                   {QUICK_SERVE_TIMES_BY_MEAL[cartMealType].map((time) => {
@@ -553,12 +573,12 @@ export function OrderCheckoutSteps({
                   <Text style={[typography.caption, styles.blockHint]}>
                     {cartServeTimeTouched
                       ? `已选 ${cartExpectedServeTime}`
-                      : `当前 ${cartExpectedServeTime} · 不动则保留`}
+                      : `当前 ${cartExpectedServeTime}，不动则保留`}
                   </Text>
                 ) : null}
               </View>
 
-              <View style={styles.stepCard}>
+              <View style={[styles.stepSection, styles.stepSectionDivided]}>
                 <Text style={styles.blockTitle}>整餐口味提醒（可选）</Text>
                 <View style={styles.chipRow}>
                   {QUICK_TASTE_TAGS.map((tag) => {
@@ -584,7 +604,7 @@ export function OrderCheckoutSteps({
 
           {activeStep === 3 ? (
             <>
-              <View style={styles.stepCard}>
+              <View style={styles.stepSection}>
                 <Text style={styles.blockTitle}>给大厨捎句话（可选）</Text>
                 <TextInput
                   value={cartNote}
@@ -597,10 +617,22 @@ export function OrderCheckoutSteps({
                 />
               </View>
 
-              {/* 最终确认：一屏看全这一单要提交什么 */}
-              <View style={styles.summaryCard}>
+              {/* 最终确认：无边框温润纸井，一屏看全这一单要提交什么 */}
+              <View style={styles.summaryWell}>
                 <Text style={styles.blockTitle}>这一单确认</Text>
-                <Text style={styles.summaryLine}>{summaryLines.join(' · ')}</Text>
+                <View style={styles.summaryMetaRow}>
+                  <Text style={styles.summaryLine}>{summarySlotLabel}</Text>
+                  <View style={styles.summaryMetaItem}>
+                    <Users size={13} strokeWidth={1.75} color={colors.inkSoft} />
+                    <Text style={styles.summaryLine}>{previewDiningCount} 人回家吃饭</Text>
+                  </View>
+                  {cartExpectedServeTime ? (
+                    <View style={styles.summaryMetaItem}>
+                      <Clock size={13} strokeWidth={1.75} color={colors.inkSoft} />
+                      <Text style={styles.summaryLine}>希望 {cartExpectedServeTime} 开饭</Text>
+                    </View>
+                  ) : null}
+                </View>
 
                 {cart.length > 0 ? (
                   <View style={styles.summaryDishes}>
@@ -636,9 +668,12 @@ export function OrderCheckoutSteps({
                 ) : null}
 
                 {cartWishes.length > 0 ? (
-                  <Text style={[typography.caption, styles.summaryWish]}>
-                    ✨ 心愿菜：{cartWishes.map((wish) => wish.dishName).join('、')}
-                  </Text>
+                  <View style={styles.summaryWishRow}>
+                    <Sparkles size={13} strokeWidth={1.75} color={colors.amber} />
+                    <Text style={[typography.caption, styles.summaryWish]}>
+                      心愿菜：{cartWishes.map((wish) => wish.dishName).join('、')}
+                    </Text>
+                  </View>
                 ) : null}
               </View>
             </>
@@ -669,7 +704,7 @@ export function OrderCheckoutSteps({
         ) : (
           <View style={styles.footer}>
             <Button
-              label="下一步：开饭时间与忌口 →"
+              label="下一步：开饭时间与忌口"
               size="lg"
               fullWidth
               disabled={!canSubmit}
@@ -693,14 +728,15 @@ export function OrderCheckoutSteps({
       {activeStep === 2 ? (
         <View style={styles.footerRow}>
           <Button
-            label="← 上一步"
+            label="上一步"
+            leftIcon={<ChevronLeft size={15} strokeWidth={1.75} color={colors.ink} />}
             variant="secondary"
             size="md"
             style={styles.footerButton}
             onPress={() => goStep(1)}
           />
           <Button
-            label="下一步：留言确认 →"
+            label="下一步：留言确认"
             size="md"
             style={styles.footerButton}
             onPress={() => goStep(3)}
@@ -711,7 +747,8 @@ export function OrderCheckoutSteps({
       {activeStep === 3 ? (
         <View style={styles.footerRow}>
           <Button
-            label="← 上一步"
+            label="上一步"
+            leftIcon={<ChevronLeft size={15} strokeWidth={1.75} color={colors.ink} />}
             variant="secondary"
             size="md"
             style={styles.footerButton}
@@ -744,21 +781,24 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   sheetCloseButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: touch.min,
+    height: touch.min,
+    borderRadius: radius.pill,
     backgroundColor: colors.bgSunken,
     alignItems: 'center',
     justifyContent: 'center',
   },
   dinerBadge: {
     alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     paddingHorizontal: space.sm,
     paddingVertical: 5,
-    borderRadius: radius.pill,
+    borderRadius: radius.xs,
     backgroundColor: colors.mossWash,
     borderWidth: hairline,
-    borderColor: colors.moss,
+    borderColor: colors.mossLine,
   },
   dinerBadgeText: {
     fontFamily: fonts.body,
@@ -782,12 +822,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    minHeight: touch.min - 8,
+    minHeight: touch.min,
   },
   stepDot: {
     width: 20,
     height: 20,
-    borderRadius: 10,
+    borderRadius: radius.pill,
     borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgSunken,
@@ -820,12 +860,6 @@ const styles = StyleSheet.create({
     color: colors.ink,
     fontWeight: '700',
   },
-  stepArrow: {
-    fontFamily: fonts.num,
-    fontSize: 12,
-    color: colors.line,
-    marginHorizontal: 2,
-  },
   stepBodyWrap: {
     flexShrink: 1,
   },
@@ -847,7 +881,7 @@ const styles = StyleSheet.create({
     paddingVertical: space.md,
   },
   cartLine: {
-    gap: 6,
+    gap: 4,
     borderTopWidth: hairline,
     borderTopColor: colors.line,
     paddingTop: space.sm,
@@ -871,12 +905,12 @@ const styles = StyleSheet.create({
     color: colors.inkMuted,
   },
   cartRemove: {
+    minHeight: touch.min,
     paddingHorizontal: space.sm,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgSunken,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   cartRemoveText: {
     fontFamily: fonts.body,
@@ -888,13 +922,13 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
-    paddingVertical: 2,
+    gap: 4,
+    minHeight: touch.min,
     paddingHorizontal: 2,
   },
   remarkToggleText: {
     fontFamily: fonts.body,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
     color: colors.cinnabar,
   },
@@ -903,6 +937,11 @@ const styles = StyleSheet.create({
     borderTopWidth: hairline,
     borderTopColor: colors.line,
     paddingTop: space.sm,
+  },
+  blockTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   wishInputRow: {
     flexDirection: 'row',
@@ -915,10 +954,10 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.sm,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.xs,
-    minHeight: 40,
+    minHeight: touch.min,
   },
   wishRow: {
     flexDirection: 'row',
@@ -926,8 +965,9 @@ const styles = StyleSheet.create({
     gap: space.xs,
     backgroundColor: colors.amberWash,
     borderRadius: radius.sm,
-    paddingHorizontal: space.sm,
-    paddingVertical: 6,
+    paddingLeft: space.sm,
+    paddingRight: space.xs,
+    minHeight: touch.min,
   },
   wishName: {
     flex: 1,
@@ -936,18 +976,23 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.ink,
   },
+  wishRemoveButton: {
+    minHeight: touch.min,
+    paddingHorizontal: space.xs,
+    justifyContent: 'center',
+  },
   wishRemove: {
     fontFamily: fonts.body,
     fontSize: 12,
     color: colors.cinnabar,
   },
-  stepCard: {
-    gap: 6,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    borderRadius: radius.md,
-    backgroundColor: colors.bgCard,
-    padding: space.sm,
+  stepSection: {
+    gap: 8,
+  },
+  stepSectionDivided: {
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.sm,
   },
   blockTitle: {
     fontFamily: fonts.brand,
@@ -968,16 +1013,13 @@ const styles = StyleSheet.create({
   chip: {
     paddingHorizontal: space.sm,
     paddingVertical: 6,
-    borderRadius: radius.pill,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgSunken,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    minHeight: 32,
+    minHeight: touch.min,
     justifyContent: 'center',
   },
   chipActive: {
     backgroundColor: colors.cinnabar,
-    borderColor: colors.cinnabar,
   },
   chipText: {
     fontFamily: fonts.body,
@@ -993,19 +1035,28 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.sm,
-    minHeight: 60,
+    minHeight: 64,
     textAlignVertical: 'top',
   },
-  summaryCard: {
-    gap: 6,
-    borderWidth: hairline,
-    borderColor: colors.cinnabar,
+  summaryWell: {
+    gap: 8,
     borderRadius: radius.md,
-    backgroundColor: colors.cinnabarWash,
+    backgroundColor: colors.bgSunken,
     padding: space.sm,
+  },
+  summaryMetaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: space.sm,
+  },
+  summaryMetaItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
   summaryLine: {
     fontFamily: fonts.body,
@@ -1014,7 +1065,10 @@ const styles = StyleSheet.create({
     color: colors.ink,
   },
   summaryDishes: {
-    gap: 4,
+    gap: 6,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.xs,
   },
   summaryDishRow: {
     flexDirection: 'row',
@@ -1032,8 +1086,14 @@ const styles = StyleSheet.create({
     marginLeft: 'auto',
     color: colors.inkSoft,
   },
+  summaryWishRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
   summaryWish: {
     color: colors.amber,
+    flexShrink: 1,
   },
   blockedHint: {
     color: colors.cinnabar,

@@ -1,9 +1,6 @@
 /**
- * v1.5 电商式三档餐品评价操作栏（优 / 良 / 中 + 可选快捷标签与评语）。
- *
- * 我的订单卡片（orders.tsx）和订单详情（order/[orderId].tsx）共用：
- *  - 未评：展示三档清晰按钮（🌟 优 / 👍 良 / 🤔 中），点击后弹出确认面板可一键提交或附带口味标签/评语；
- *  - 已评：展示已评档位（若由 15 天规则自动补评，标注「默认好评」），禁止重复评价。
+ * 三档餐品评价操作栏（v3.0 零 emoji + 端方印章档位）：
+ * 淘汰 🌟 / 👍 / 🤔 与圆药丸按钮，改用端方汉字品评档位 + lucide 细线图标 + 真实 44pt 热区。
  */
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -14,9 +11,10 @@ import {
   REVIEW_RATING_LABELS,
   type ReviewRating,
 } from '@eatzy/shared';
+import { Award, Minus, ThumbsUp } from 'lucide-react-native';
 
 import { selectDishDetail, selectOrderById, useAppStore } from '../store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../theme/tokens';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../theme/tokens';
 import { BottomSheet } from './BottomSheet';
 import { Button } from './Button';
 
@@ -27,16 +25,26 @@ export interface DishFeedbackBarProps {
 }
 
 const RATING_SHORT: Record<ReviewRating, string> = {
-  EXCELLENT: '🌟 优',
-  GOOD: '👍 良',
-  AVERAGE: '🤔 中',
+  EXCELLENT: '优',
+  GOOD: '良',
+  AVERAGE: '中',
 };
 
 const RATING_DETAIL: Record<ReviewRating, string> = {
-  EXCELLENT: '🌟 优 · 超赞',
-  GOOD: '👍 良 · 不错',
-  AVERAGE: '🤔 中 · 一般',
+  EXCELLENT: '优 · 超赞',
+  GOOD: '良 · 不错',
+  AVERAGE: '中 · 一般',
 };
+
+function RatingGlyph({ tier, color, size = 14 }: { tier: ReviewRating; color: string; size?: number }) {
+  if (tier === 'EXCELLENT') {
+    return <Award size={size} strokeWidth={1.9} color={color} />;
+  }
+  if (tier === 'GOOD') {
+    return <ThumbsUp size={size} strokeWidth={1.9} color={color} />;
+  }
+  return <Minus size={size} strokeWidth={1.9} color={color} />;
+}
 
 export function DishFeedbackBar({ orderId, dishId, dishName }: DishFeedbackBarProps) {
   const userId = useAppStore((state) => state.user?.id ?? null);
@@ -51,7 +59,6 @@ export function DishFeedbackBar({ orderId, dishId, dishName }: DishFeedbackBarPr
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [note, setNote] = useState('');
 
-  // 同时读取订单内嵌 reviews 与菜品详情 recentReviews，保证刷新前后都准确识别已评价状态
   const orderReview = (order?.reviews ?? []).find(
     (review) => review.dishId === dishId && review.authorId === userId,
   );
@@ -103,13 +110,12 @@ export function DishFeedbackBar({ orderId, dishId, dishName }: DishFeedbackBarPr
     return (
       <View style={styles.ratedBox}>
         <View style={styles.ratedHeader}>
-          <Text style={styles.ratedBadge}>
-            已评：{RATING_DETAIL[existingRating]}
-          </Text>
+          <RatingGlyph tier={existingRating} color={colors.moss} size={13} />
+          <Text style={styles.ratedBadge}>已评 {RATING_DETAIL[existingRating]}</Text>
           {isAuto ? <Text style={styles.autoTag}>系统默认好评</Text> : null}
         </View>
         {tags.length > 0 ? (
-          <Text style={styles.ratedMeta}>{tags.join(' · ')}</Text>
+          <Text style={styles.ratedMeta}>{tags.join('、')}</Text>
         ) : null}
         {snippet.length > 0 && !isAuto ? (
           <Text style={styles.ratedSnippet} numberOfLines={2}>
@@ -124,29 +130,28 @@ export function DishFeedbackBar({ orderId, dishId, dishName }: DishFeedbackBarPr
     <>
       <View style={styles.unratedWrap}>
         <View style={styles.tierRow}>
-          {REVIEW_RATINGS.map((tier) => (
-            <Pressable
-              key={tier}
-              accessibilityRole="button"
-              accessibilityLabel={`给${dishName}评${REVIEW_RATING_LABELS[tier]}`}
-              disabled={busy}
-              onPress={() => openWithRating(tier)}
-              style={({ pressed }) => [
-                styles.tierBtn,
-                tier === 'EXCELLENT' ? styles.tierBtnPrimary : null,
-                pressed ? styles.tierBtnPressed : null,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.tierBtnText,
-                  tier === 'EXCELLENT' ? styles.tierBtnTextPrimary : null,
+          {REVIEW_RATINGS.map((tier) => {
+            const isTop = tier === 'EXCELLENT';
+            return (
+              <Pressable
+                key={tier}
+                accessibilityRole="button"
+                accessibilityLabel={`给${dishName}评${REVIEW_RATING_LABELS[tier]}`}
+                disabled={busy}
+                onPress={() => openWithRating(tier)}
+                style={({ pressed }) => [
+                  styles.tierBtn,
+                  isTop ? styles.tierBtnPrimary : null,
+                  pressed ? styles.tierBtnPressed : null,
                 ]}
               >
-                {RATING_SHORT[tier]}
-              </Text>
-            </Pressable>
-          ))}
+                <RatingGlyph tier={tier} color={isTop ? colors.cinnabar : colors.inkSoft} />
+                <Text style={[styles.tierBtnText, isTop ? styles.tierBtnTextPrimary : null]}>
+                  {RATING_SHORT[tier]}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
       </View>
 
@@ -180,8 +185,9 @@ export function DishFeedbackBar({ orderId, dishId, dishName }: DishFeedbackBarPr
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
                 onPress={() => setSelectedRating(tier)}
-                style={[styles.sheetTierPill, active ? styles.sheetTierPillActive : null]}
+                style={[styles.sheetTierBox, active ? styles.sheetTierBoxActive : null]}
               >
+                <RatingGlyph tier={tier} color={active ? colors.onCinnabar : colors.inkSoft} />
                 <Text
                   style={[
                     styles.sheetTierText,
@@ -205,9 +211,11 @@ export function DishFeedbackBar({ orderId, dishId, dishName }: DishFeedbackBarPr
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
                 onPress={() => toggleTag(tag)}
-                style={[styles.chip, active ? styles.chipActive : null]}
+                style={styles.chipTouch}
               >
-                <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>{tag}</Text>
+                <View style={[styles.chip, active ? styles.chipActive : null]}>
+                  <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>{tag}</Text>
+                </View>
               </Pressable>
             );
           })}
@@ -230,19 +238,20 @@ export function DishFeedbackBar({ orderId, dishId, dishName }: DishFeedbackBarPr
 
 const styles = StyleSheet.create({
   unratedWrap: {
-    marginTop: 6,
+    marginTop: 8,
   },
   tierRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   tierBtn: {
     flex: 1,
-    minHeight: 36,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
+    flexDirection: 'row',
+    gap: 5,
+    minHeight: touch.min,
+    paddingHorizontal: 10,
+    borderRadius: radius.sm,
     borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgSunken,
@@ -251,7 +260,7 @@ const styles = StyleSheet.create({
   },
   tierBtnPrimary: {
     backgroundColor: colors.cinnabarWash,
-    borderColor: colors.cinnabar,
+    borderColor: colors.cinnabarLine,
   },
   tierBtnPressed: {
     opacity: 0.78,
@@ -267,12 +276,12 @@ const styles = StyleSheet.create({
     color: colors.cinnabar,
   },
   ratedBox: {
-    marginTop: 6,
+    marginTop: 8,
     paddingHorizontal: space.sm,
-    paddingVertical: 6,
+    paddingVertical: 8,
     borderRadius: radius.sm,
     backgroundColor: colors.bgSunken,
-    gap: 2,
+    gap: 3,
   },
   ratedHeader: {
     flexDirection: 'row',
@@ -310,17 +319,20 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 8,
   },
-  sheetTierPill: {
+  sheetTierBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     paddingHorizontal: space.sm,
     paddingVertical: 10,
-    borderRadius: radius.md,
-    borderWidth: 1,
+    borderRadius: radius.control,
+    borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgSunken,
-    minHeight: 42,
+    minHeight: touch.min,
     justifyContent: 'center',
   },
-  sheetTierPillActive: {
+  sheetTierBoxActive: {
     backgroundColor: colors.cinnabar,
     borderColor: colors.cinnabar,
   },
@@ -337,21 +349,24 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 8,
+  },
+  chipTouch: {
+    minHeight: touch.min,
+    justifyContent: 'center',
   },
   chip: {
     paddingHorizontal: space.sm,
-    paddingVertical: 7,
-    borderRadius: radius.pill,
+    paddingVertical: 8,
+    borderRadius: radius.sm,
     borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgSunken,
-    minHeight: 34,
     justifyContent: 'center',
   },
   chipActive: {
-    backgroundColor: colors.cinnabar,
-    borderColor: colors.cinnabar,
+    backgroundColor: colors.ink,
+    borderColor: colors.ink,
   },
   chipText: {
     fontFamily: fonts.body,
@@ -367,7 +382,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.sm,
     minHeight: 80,

@@ -8,7 +8,6 @@ import { useRef, useState } from 'react';
 import {
   FlatList,
   Image,
-  Modal,
   Pressable,
   StyleSheet,
   Text,
@@ -19,10 +18,15 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { Button, EatzyIllustration } from '../src/components';
-import { BRAND, NOTIFICATION_PITCH, ONBOARDING_SLIDES, type OnboardingSlide } from '../src/content/onboarding';
+import { BottomSheet, Button, EatzyIllustration } from '../src/components';
+import {
+  BRAND,
+  NOTIFICATION_PITCH,
+  ONBOARDING_SLIDES,
+  type OnboardingSlide,
+} from '../src/content/onboarding';
 import { useAppStore } from '../src/store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../src/theme/tokens';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../src/theme/tokens';
 
 export default function OnboardingScreen() {
   const router = useRouter();
@@ -57,19 +61,33 @@ export default function OnboardingScreen() {
     }
   }
 
+  const totalText = String(ONBOARDING_SLIDES.length).padStart(2, '0');
+
   return (
     <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
       <View style={styles.header}>
-        <Image
-          source={require('../assets/brand-logo.jpeg')}
-          style={styles.logo}
-          resizeMode="cover"
-          accessibilityLabel="易吃品牌标志"
-        />
-        <View>
-          <Text style={styles.brandName}>{BRAND.nameZh}</Text>
-          <Text style={[typography.caption, styles.brandTagline]}>{BRAND.nameEn}</Text>
+        <View style={styles.brandRow}>
+          <Image
+            source={require('../assets/brand-logo.jpeg')}
+            style={styles.logo}
+            resizeMode="cover"
+            accessibilityLabel="易吃品牌标志"
+          />
+          <View>
+            <Text style={styles.brandName}>{BRAND.nameZh}</Text>
+            <Text style={[typography.caption, styles.brandTagline]}>{BRAND.nameEn}</Text>
+          </View>
         </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="跳过引导，直接去登录"
+          onPress={() => {
+            void finish();
+          }}
+          style={({ pressed }) => [styles.skip, pressed ? styles.skipPressed : null]}
+        >
+          <Text style={[typography.caption, styles.skipText]}>跳过</Text>
+        </Pressable>
       </View>
 
       <FlatList
@@ -80,89 +98,84 @@ export default function OnboardingScreen() {
         pagingEnabled
         showsHorizontalScrollIndicator={false}
         onMomentumScrollEnd={handleScroll}
+        style={styles.pager}
+        contentContainerStyle={styles.pagerContent}
         getItemLayout={(_, itemIndex) => ({
           length: width,
           offset: width * itemIndex,
           index: itemIndex,
         })}
-        renderItem={({ item }) => (
+        renderItem={({ item, index: itemIndex }) => (
           <View style={[styles.slide, { width }]}>
-            <View style={styles.illustrationWrap}>
-              <EatzyIllustration
-                name={item.illustration}
-                width={232}
-                accessibilityLabel={item.illustrationAlt}
-              />
+            <View style={styles.ledgerSheet}>
+              <View style={styles.folioRow}>
+                <Text style={styles.folioNum}>
+                  {String(itemIndex + 1).padStart(2, '0')} / {totalText}
+                </Text>
+                <View style={styles.folioRule} />
+              </View>
+              <View style={styles.illustrationWell}>
+                <EatzyIllustration
+                  name={item.illustration}
+                  width={216}
+                  accessibilityLabel={item.illustrationAlt}
+                />
+              </View>
+              <View style={styles.copyBlock}>
+                <Text style={[typography.display, styles.slideTitle]}>{item.title}</Text>
+                <Text style={[typography.body, styles.slideSubtitle]}>{item.subtitle}</Text>
+              </View>
             </View>
-            <Text style={[typography.display, styles.slideTitle]}>{item.title}</Text>
-            <Text style={[typography.body, styles.slideSubtitle]}>{item.subtitle}</Text>
           </View>
         )}
       />
 
-      <View style={styles.dots}>
-        {ONBOARDING_SLIDES.map((slide, dotIndex) => (
-          <View
-            key={slide.id}
-            style={[
-              styles.dot,
-              dotIndex === index ? styles.dotActive : null,
-            ]}
-          />
-        ))}
-      </View>
-
       <View style={styles.footer}>
-        <Button label={isLast ? '开始用' : '下一步'} size="lg" fullWidth onPress={handleNext} />
-        <View style={styles.skipRow}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="跳过引导，直接去登录"
-            onPress={() => {
-              void finish();
-            }}
-            hitSlop={8}
-            style={styles.skip}
-          >
-            <Text style={[typography.caption, styles.skipText]}>跳过</Text>
-          </Pressable>
+        <View style={styles.indicators} accessibilityRole="adjustable">
+          {ONBOARDING_SLIDES.map((slide, dotIndex) => (
+            <View
+              key={slide.id}
+              style={[
+                styles.indicator,
+                dotIndex === index ? styles.indicatorActive : null,
+              ]}
+            />
+          ))}
         </View>
+        <Button label={isLast ? '开始用' : '下一步'} size="lg" fullWidth onPress={handleNext} />
       </View>
 
-      <Modal
+      <BottomSheet
         visible={pitchVisible}
-        transparent
-        animationType="fade"
-        statusBarTranslucent
-        onRequestClose={() => setPitchVisible(false)}
+        onClose={() => setPitchVisible(false)}
+        title={NOTIFICATION_PITCH.title}
+        scrollable={false}
+        footer={
+          <>
+            <Button
+              label={NOTIFICATION_PITCH.primaryLabel}
+              size="lg"
+              fullWidth
+              onPress={() => {
+                setPitchVisible(false);
+                void finish();
+              }}
+            />
+            <Button
+              label={NOTIFICATION_PITCH.secondaryLabel}
+              variant="ghost"
+              size="md"
+              fullWidth
+              onPress={() => {
+                setPitchVisible(false);
+                void finish();
+              }}
+            />
+          </>
+        }
       >
-        <View style={styles.pitchScrim}>
-          <View style={styles.pitchCard}>
-            <Text style={[typography.h1, styles.pitchTitle]}>{NOTIFICATION_PITCH.title}</Text>
-            <Text style={[typography.body, styles.pitchBody]}>{NOTIFICATION_PITCH.body}</Text>
-            <View style={styles.pitchActions}>
-              <Button
-                label={NOTIFICATION_PITCH.primaryLabel}
-                size="lg"
-                fullWidth
-                onPress={() => {
-                  setPitchVisible(false);
-                  void finish();
-                }}
-              />
-              <Button
-                label={NOTIFICATION_PITCH.secondaryLabel}
-                variant="ghost"
-                size="sm"
-                onPress={() => {
-                  setPitchVisible(false);
-                  void finish();
-                }}
-              />
-            </View>
-          </View>
-        </View>
-      </Modal>
+        <Text style={[typography.body, styles.pitchBody]}>{NOTIFICATION_PITCH.body}</Text>
+      </BottomSheet>
     </SafeAreaView>
   );
 }
@@ -175,19 +188,29 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.sm,
+    justifyContent: 'space-between',
     paddingHorizontal: space.xl,
-    paddingTop: space.sm,
+    paddingTop: space.xs,
+    paddingBottom: space.sm,
+    borderBottomWidth: hairline,
+    borderBottomColor: colors.line,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
   },
   logo: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
+    width: 40,
+    height: 40,
+    borderRadius: radius.sm,
+    borderWidth: hairline,
+    borderColor: colors.line,
   },
   brandName: {
     fontFamily: fonts.brand,
-    fontSize: 22,
-    lineHeight: 28,
+    fontSize: 20,
+    lineHeight: 26,
     fontWeight: '700',
     letterSpacing: 2,
     color: colors.ink,
@@ -195,82 +218,103 @@ const styles = StyleSheet.create({
   brandTagline: {
     letterSpacing: 1,
   },
-  slide: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: space.xl,
-    paddingBottom: space.lg,
-  },
-  illustrationWrap: {
-    marginBottom: space.xl,
-  },
-  slideTitle: {
-    textAlign: 'center',
-    marginBottom: space.sm,
-  },
-  slideSubtitle: {
-    textAlign: 'center',
-    color: colors.inkMuted,
-    maxWidth: 300,
-  },
-  dots: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: space.sm,
-  },
-  dot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: colors.line,
-  },
-  dotActive: {
-    width: 20,
-    backgroundColor: colors.cinnabar,
-  },
-  footer: {
-    paddingHorizontal: space.xl,
-    paddingBottom: space.md,
-    gap: space.xxs,
-  },
-  skipRow: {
-    alignItems: 'flex-end',
-  },
   skip: {
-    paddingHorizontal: space.xs,
-    paddingVertical: 6,
+    minHeight: touch.min,
+    minWidth: touch.min,
+    paddingHorizontal: space.sm,
+    borderRadius: radius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  skipPressed: {
+    backgroundColor: colors.bgSunken,
   },
   skipText: {
-    color: colors.inkMuted,
+    color: colors.inkSoft,
+    fontWeight: '600',
   },
-  pitchScrim: {
+  pager: {
     flex: 1,
-    backgroundColor: colors.scrim,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: space.xl,
   },
-  pitchCard: {
-    width: '100%',
+  pagerContent: {
+    alignItems: 'center',
+  },
+  slide: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: space.xl,
+    paddingVertical: space.lg,
+  },
+  ledgerSheet: {
     backgroundColor: colors.bgCard,
-    borderRadius: radius.lg,
+    borderRadius: radius.md,
     borderWidth: hairline,
     borderColor: colors.line,
     padding: space.lg,
+    gap: space.lg,
+  },
+  folioRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: space.sm,
   },
-  pitchTitle: {
-    fontFamily: fonts.brand,
+  folioNum: {
+    fontFamily: fonts.num,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.inkMuted,
+    fontVariant: ['tabular-nums'],
+  },
+  folioRule: {
+    flex: 1,
+    height: hairline,
+    backgroundColor: colors.line,
+  },
+  illustrationWell: {
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.sm,
+    paddingVertical: space.xl,
+    paddingHorizontal: space.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  copyBlock: {
+    gap: space.xs,
+    paddingHorizontal: space.xxs,
+  },
+  slideTitle: {
+    fontSize: 25,
+    lineHeight: 33,
+    textAlign: 'left',
+  },
+  slideSubtitle: {
+    textAlign: 'left',
+    color: colors.inkSoft,
+  },
+  footer: {
+    paddingHorizontal: space.xl,
+    paddingTop: space.xs,
+    paddingBottom: space.lg,
+    gap: space.md,
+  },
+  indicators: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: space.xs,
+  },
+  indicator: {
+    width: 8,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.lineStrong,
+  },
+  indicatorActive: {
+    width: 24,
+    backgroundColor: colors.cinnabar,
   },
   pitchBody: {
     color: colors.inkSoft,
-  },
-  pitchActions: {
-    marginTop: space.xs,
-    gap: space.xxs,
-    alignItems: 'center',
+    lineHeight: 23,
   },
 });

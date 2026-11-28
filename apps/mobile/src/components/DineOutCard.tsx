@@ -1,20 +1,15 @@
 /**
- * v2.4「🍜 本餐外出聚餐」卡片（三餐页 / 记录页共用）。
- *
- * 为什么要有这张卡：本餐 `dineOut === true` 时，原来的「🏠 本餐回家吃饭吗？」询问区
- * 和底部点菜按钮必须整块消失——饭都不在家吃，还问回不回家、还给点菜按钮，
- * 是这一版最不能出现的误导。
- *
- * 卡内自带的「补记一句」用**本组件自己的** `BottomSheet`（不是 Modal 套 Modal）：
- * 外出聚餐没有订单，任何人（而不只是大厨）都能随时补一句餐桌日记（O25）。
+ * 本餐外出聚餐卡片（v3.0 端方手账卡片，三餐页 / 记录页 / 厨房共用）：
+ * 淘汰 🍜 emoji 与圆药丸操作条，改用 lucide Utensils + 端方素笺与克制操作按钮。
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
 import { MEAL_SLOT_LIMITS, type MealType } from '@eatzy/shared';
+import { Utensils } from 'lucide-react-native';
 
 import { mealSlotLabel } from '../services/mock-data';
 import { useAppStore } from '../store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../theme/tokens';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../theme/tokens';
 import { BottomSheet } from './BottomSheet';
 import { Button } from './Button';
 
@@ -23,19 +18,9 @@ export interface DineOutCardProps {
   mealType: MealType;
   venueName: string | null;
   dineOutNote: string | null;
-  /**
-   * 是否能补记。记录页的历史餐次也允许（这正是「补记」的意义）；
-   * 只有明确不该编辑的场景（比如只读的历史快照）才传 false。
-   */
   editable?: boolean;
-  /** 大厨在厨房页可以直接撤销外出（三餐/记录页不传） */
   onRevoke?: () => void;
   revokeBusy?: boolean;
-  /**
-   * 卡片底部的可选内容（v2.4 Wave B 餐桌实拍条挂在这里）。
-   * 为什么用 children 而不是在卡片里直接写：外出卡片在记录页 / 三餐页 / 厨房都很常见，
-   * 但「能不能传照片」只有页面知道（进行中的餐次不行），卡片不替业务下判断。
-   */
   children?: ReactNode;
   style?: StyleProp<ViewStyle>;
 }
@@ -58,7 +43,6 @@ export function DineOutCard({
   const [draft, setDraft] = useState(dineOutNote ?? '');
   const [busy, setBusy] = useState(false);
 
-  // 外部数据（WS / 别人补记）变了就跟着走，避免打开时还显示旧文案
   useEffect(() => {
     if (!editing) {
       setDraft(dineOutNote ?? '');
@@ -88,12 +72,15 @@ export function DineOutCard({
     <>
       <View style={[styles.card, style]}>
         <View style={styles.header}>
-          <Text style={styles.title}>🍜 本餐外出聚餐</Text>
+          <View style={styles.titleRow}>
+            <Utensils size={16} strokeWidth={1.8} color={colors.cinnabar} />
+            <Text style={styles.title}>本餐外出聚餐</Text>
+          </View>
           <Text style={[typography.caption, styles.slot]}>{mealSlotLabel(mealDate, mealType)}</Text>
         </View>
         {venueName ? <Text style={styles.venue}>{venueName}</Text> : null}
         {dineOutNote ? (
-          <Text style={[typography.caption, styles.note]}>{dineOutNote}</Text>
+          <Text style={[typography.body, styles.note]}>{dineOutNote}</Text>
         ) : (
           <Text style={[typography.caption, styles.noteEmpty]}>
             {editable ? '吃完记得留一句，下次还能翻回来看看' : '这一餐没有留下备注'}
@@ -109,10 +96,9 @@ export function DineOutCard({
                   setDraft(dineOutNote ?? '');
                   setEditing(true);
                 }}
-                // 44pt 热区由 `editPill` 的 minHeight 保证（见样式注释）
-                style={({ pressed }) => [styles.editPill, pressed ? styles.editPillPressed : null]}
+                style={({ pressed }) => [styles.actionBtn, pressed ? styles.actionBtnPressed : null]}
               >
-                <Text style={styles.editPillText}>{dineOutNote ? '补记一句' : '记一句'}</Text>
+                <Text style={styles.actionBtnText}>{dineOutNote ? '补记一句' : '记一句'}</Text>
               </Pressable>
             ) : null}
             {onRevoke ? (
@@ -122,33 +108,26 @@ export function DineOutCard({
                 disabled={revokeBusy}
                 onPress={onRevoke}
                 style={({ pressed }) => [
-                  styles.editPill,
-                  styles.revokePill,
-                  pressed || revokeBusy ? styles.editPillPressed : null,
+                  styles.actionBtn,
+                  styles.revokeBtn,
+                  pressed || revokeBusy ? styles.revokeBtnPressed : null,
                 ]}
               >
-                <Text style={[styles.editPillText, styles.revokeText]}>
+                <Text style={[styles.actionBtnText, styles.revokeText]}>
                   {revokeBusy ? '撤销中…' : '撤销外出'}
                 </Text>
               </Pressable>
             ) : null}
           </View>
         ) : null}
-        {/*
-          v2.4 Wave B 餐桌实拍条挂在这里。
-          分隔线由 `MealPhotoStrip` 自己画（`withTopDivider`）：它没照片也不让拍时会
-          `return null`，连发丝线一起消失。以前由这张卡片包一层带 border 的 View 判断，
-          而 `children` 永远是一个元素（即使它渲染成 null），于是卡片底部会多出一条空的发丝线。
-        */}
         {children}
       </View>
 
-      {/* 单 Modal 原则：卡片自己只挂这一个浮层，编辑在浮层内联完成 */}
       <BottomSheet
         visible={editing}
         onClose={() => setEditing(false)}
         title="补记一句"
-        subtitle={`${mealSlotLabel(mealDate, mealType)} · 餐桌上的话，随时都能补`}
+        subtitle={`${mealSlotLabel(mealDate, mealType)} 餐桌记录`}
         scrollable={false}
         footer={
           <>
@@ -190,11 +169,11 @@ export function DineOutCard({
 const styles = StyleSheet.create({
   card: {
     backgroundColor: colors.bgCard,
-    borderRadius: radius.lg,
+    borderRadius: radius.md,
     borderWidth: hairline,
     borderColor: colors.line,
     padding: space.md,
-    gap: 4,
+    gap: 6,
   },
   header: {
     flexDirection: 'row',
@@ -202,9 +181,14 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: space.xs,
   },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   title: {
     fontFamily: fonts.brand,
-    fontSize: 17,
+    fontSize: 18,
     lineHeight: 24,
     fontWeight: '700',
     color: colors.ink,
@@ -220,6 +204,8 @@ const styles = StyleSheet.create({
     color: colors.cinnabar,
   },
   note: {
+    fontSize: 14,
+    lineHeight: 20,
     color: colors.inkSoft,
   },
   noteEmpty: {
@@ -231,30 +217,33 @@ const styles = StyleSheet.create({
     gap: space.xs,
     marginTop: space.xxs,
   },
-  editPill: {
-    // P2-7：真实 44pt 热区（不靠 hitSlop——卡片有 padding，父容器会把外扩的命中区裁掉）
-    minHeight: 44,
-    paddingHorizontal: space.sm,
-    borderRadius: radius.pill,
+  actionBtn: {
+    minHeight: touch.min,
+    paddingHorizontal: space.md,
+    borderRadius: radius.control,
     borderWidth: hairline,
-    borderColor: colors.line,
-    backgroundColor: colors.bgSunken,
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.bgCard,
     justifyContent: 'center',
   },
-  editPillPressed: {
+  actionBtnPressed: {
+    backgroundColor: colors.bgSunken,
+  },
+  revokeBtn: {
+    borderColor: colors.cinnabarLine,
     backgroundColor: colors.cinnabarWash,
   },
-  revokePill: {
-    borderColor: colors.cinnabar,
+  revokeBtnPressed: {
+    backgroundColor: colors.cinnabarWashPressed,
   },
   revokeText: {
     color: colors.cinnabar,
   },
-  editPillText: {
+  actionBtnText: {
     fontFamily: fonts.body,
     fontSize: 13,
     fontWeight: '600',
-    color: colors.inkSoft,
+    color: colors.ink,
   },
   input: {
     fontFamily: fonts.body,
@@ -262,7 +251,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.sm,
     minHeight: 90,

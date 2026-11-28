@@ -2,9 +2,9 @@
  * P22 厨房烹饪视图（严格按 docs/02 §6.4 厨房模式规范实现）。
  *
  * 这里的每个尺寸都是「灶台前看得清、手上有油也不会点错」换来的：
- *  - 屏幕常亮（expo-keep-awake）+ 顶部「☀ 屏幕常亮」徽标，让人知道屏幕不会自己黑；
+ *  - 屏幕常亮（expo-keep-awake）+ 顶部「屏幕常亮」徽标，让人知道屏幕不会自己黑；
  *  - 禁用手势返回，左上角自定义返回必须二次确认；安卓物理返回键同样拦截；
- *  - 正文 22pt / 行高 34，配料每行 28pt 勾选框，底部按钮 56pt；
+ *  - 正文 22pt / 行高 34，底部按钮 ≥56pt；
  *  - 历史踩坑置顶朱砂警示框，做法笔记 + 一键跳外部教学视频；
  *  - 「这道完成」→ P22-1 快捷复盘（可跳过）→ 复盘追加进时间线并刷新置顶心得。
  */
@@ -29,6 +29,29 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  AlertTriangle,
+  Camera,
+  Check,
+  ChefHat,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  FileText,
+  Flame,
+  PartyPopper,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Sun,
+  Timer,
+  Tv,
+  Undo2,
+  Utensils,
+  X,
+} from 'lucide-react-native';
 import {
   EXTERNAL_LINK_PLATFORM_LABELS,
   KITCHEN_TIMER_PRESET_MINUTES,
@@ -60,6 +83,7 @@ import {
   kitchenTypography,
   radius,
   space,
+  touch,
 } from '../../../src/theme/tokens';
 
 interface CookTimer {
@@ -370,8 +394,8 @@ export default function KitchenCookScreen() {
   });
 
   /**
-   * 「✓ 标为已出锅」：1 键标绿 + 自动跳到下一道还没出锅的菜。
-   * 写复盘走单独的「📝 顺手记心得」，两件事解耦——炖手菜出锅时绝不能被弹窗硬卡住。
+   * 「标为已出锅」：1 键标绿 + 自动跳到下一道还没出锅的菜。
+   * 写复盘走单独的「记心得」，两件事解耦——炖手菜出锅时绝不能被弹窗硬卡住。
    */
   const markDoneAndAdvance = (announce: boolean) => {
     if (!current || doneItemIds.includes(current.id)) {
@@ -380,7 +404,7 @@ export default function KitchenCookScreen() {
     const nextDone = [...doneItemIds, current.id];
     setDoneItemIds(nextDone);
     if (announce) {
-      showToast(`✓ 「${current.dishName}」已出锅`, 'success');
+      showToast(`「${current.dishName}」已出锅`, 'success');
     }
     // 优先往后找，到尾了再回头找前面漏掉的，最后一道也不强跳
     const nextUnfinished = cookItems.findIndex(
@@ -413,7 +437,7 @@ export default function KitchenCookScreen() {
       return;
     }
     if (content === null) {
-      // 跳过也要把这道理标为出锅：不能因为不想写字就卡住整餐
+      // 跳过也要把这道菜标为出锅：不能因为不想写字就卡住整餐
       markDoneAndAdvance(false);
       setReviewOpen(false);
       setReviewText('');
@@ -486,28 +510,31 @@ export default function KitchenCookScreen() {
       review.id !== pinnedReview?.id,
   );
   const finishedTimers = timers.filter((timer) => timer.finished);
+  const currentDone = current ? doneItemIds.includes(current.id) : false;
 
   return (
     <>
       {/* §6.4：厨房模式禁用手势返回，只走自定义按钮 */}
       <Stack.Screen options={{ gestureEnabled: false, headerShown: false }} />
       <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
-        {/* 顶部：返回 + 菜名 + 计时器 + 常亮徽标 */}
+        {/* 顶部：返回 + 菜名 + 计时器 */}
         <View style={styles.header}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="返回（会二次确认）"
             onPress={confirmLeave}
-            hitSlop={10}
-            style={styles.back}
+            style={({ pressed }) => [styles.back, pressed ? styles.controlPressed : null]}
           >
-            <Text style={styles.backText}>←</Text>
+            <ChevronLeft size={22} strokeWidth={1.9} color={colors.ink} />
           </Pressable>
           <View style={styles.headerText}>
-            <Text style={styles.headerTitle} numberOfLines={1}>
-              🔥 {current?.dishName ?? acceptedWishes[0]?.dishName ?? '准备开火'}
-              {current && current.quantity > 1 ? ` ×${current.quantity}` : ''}
-            </Text>
+            <View style={styles.headerTitleRow}>
+              <Flame size={19} strokeWidth={1.75} color={colors.cinnabar} />
+              <Text style={styles.headerTitle} numberOfLines={1}>
+                {current?.dishName ?? acceptedWishes[0]?.dishName ?? '准备开火'}
+                {current && current.quantity > 1 ? ` ×${current.quantity}` : ''}
+              </Text>
+            </View>
             <Text style={styles.headerMeta} numberOfLines={1}>
               {wishOnlyMode
                 ? `${mealSlotLabel(order.mealDate, order.mealType)} · ${acceptedWishes.length} 道心愿菜`
@@ -523,10 +550,13 @@ export default function KitchenCookScreen() {
                 accessibilityRole="button"
                 accessibilityLabel={running ? '暂停计时' : '开始计时'}
                 onPress={() => setRunning((value) => !value)}
-                hitSlop={8}
-                style={styles.timerButton}
+                style={({ pressed }) => [styles.timerButton, pressed ? styles.controlPressed : null]}
               >
-                <Text style={styles.timerButtonText}>{running ? '⏸' : '▶'}</Text>
+                {running ? (
+                  <Pause size={15} strokeWidth={1.75} color={colors.ink} />
+                ) : (
+                  <Play size={15} strokeWidth={1.75} color={colors.ink} />
+                )}
               </Pressable>
               <Pressable
                 accessibilityRole="button"
@@ -535,17 +565,19 @@ export default function KitchenCookScreen() {
                   setRunning(false);
                   setElapsed(0);
                 }}
-                hitSlop={8}
-                style={styles.timerButton}
+                style={({ pressed }) => [styles.timerButton, pressed ? styles.controlPressed : null]}
               >
-                <Text style={styles.timerButtonText}>↺</Text>
+                <RotateCcw size={15} strokeWidth={1.75} color={colors.inkSoft} />
               </Pressable>
             </View>
           </View>
         </View>
 
         <View style={styles.awakeBar}>
-          <Text style={styles.awakeText}>☀ 屏幕常亮</Text>
+          <View style={styles.awakeBadge}>
+            <Sun size={14} strokeWidth={1.75} color={colors.amber} />
+            <Text style={styles.awakeText}>屏幕常亮</Text>
+          </View>
           <Text style={styles.awakeHint}>做菜不熄屏 · 切菜不停倒计时</Text>
         </View>
 
@@ -559,8 +591,9 @@ export default function KitchenCookScreen() {
         {/* 到点高亮告警横幅：不依赖系统声音，看一眼就注意到 */}
         {finishedTimers.map((timer) => (
           <View key={timer.id} style={styles.timerAlert}>
+            <Clock size={17} strokeWidth={1.75} color={colors.onCinnabar} />
             <Text style={styles.timerAlertText}>
-              ⏰ 「{timer.label}」时间到！注意关火看锅
+              「{timer.label}」时间到！注意关火看锅
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -579,7 +612,10 @@ export default function KitchenCookScreen() {
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.countdownPresets}
           >
-            <Text style={styles.countdownTitle}>⏱ 倒计时：</Text>
+            <View style={styles.countdownTitleRow}>
+              <Timer size={14} strokeWidth={1.75} color={colors.inkMuted} />
+              <Text style={styles.countdownTitle}>倒计时</Text>
+            </View>
             {KITCHEN_TIMER_PRESET_MINUTES.map((min) => (
               <Pressable
                 key={min}
@@ -609,7 +645,8 @@ export default function KitchenCookScreen() {
               }}
               style={[styles.presetChip, styles.presetChipCustom]}
             >
-              <Text style={styles.presetChipText}>＋自定义</Text>
+              <Plus size={13} strokeWidth={2} color={colors.cinnabar} />
+              <Text style={[styles.presetChipText, styles.presetChipCustomText]}>自定义</Text>
             </Pressable>
           </ScrollView>
 
@@ -623,18 +660,18 @@ export default function KitchenCookScreen() {
                 <View
                   key={timer.id}
                   style={[
-                    styles.timerPill,
-                    timer.finished ? styles.timerPillFinished : null,
+                    styles.timerCard,
+                    timer.finished ? styles.timerCardFinished : null,
                   ]}
                 >
-                  <View style={styles.timerPillInfo}>
-                    <Text style={styles.timerPillLabel} numberOfLines={1}>
+                  <View style={styles.timerCardInfo}>
+                    <Text style={styles.timerCardLabel} numberOfLines={1}>
                       {timer.label}
                     </Text>
                     <Text
                       style={[
-                        styles.timerPillClock,
-                        timer.finished ? styles.timerPillClockDone : null,
+                        styles.timerCardClock,
+                        timer.finished ? styles.timerCardClockDone : null,
                       ]}
                     >
                       {timer.finished ? '00:00' : formatClock(timer.remainingSec)}
@@ -643,6 +680,7 @@ export default function KitchenCookScreen() {
                   {!timer.finished ? (
                     <Pressable
                       accessibilityRole="button"
+                      accessibilityLabel={timer.running ? '暂停倒计时' : '继续倒计时'}
                       onPress={() =>
                         setTimers((prev) =>
                           prev.map((item) =>
@@ -650,13 +688,18 @@ export default function KitchenCookScreen() {
                           ),
                         )
                       }
-                      style={styles.timerPillBtn}
+                      style={styles.timerCardBtn}
                     >
-                      <Text style={styles.timerPillBtnText}>{timer.running ? '⏸' : '▶'}</Text>
+                      {timer.running ? (
+                        <Pause size={14} strokeWidth={1.75} color={colors.ink} />
+                      ) : (
+                        <Play size={14} strokeWidth={1.75} color={colors.ink} />
+                      )}
                     </Pressable>
                   ) : null}
                   <Pressable
                     accessibilityRole="button"
+                    accessibilityLabel="增加 1 分钟"
                     onPress={() =>
                       setTimers((prev) =>
                         prev.map((item) =>
@@ -672,18 +715,19 @@ export default function KitchenCookScreen() {
                         ),
                       )
                     }
-                    style={styles.timerPillBtn}
+                    style={styles.timerCardBtn}
                   >
-                    <Text style={styles.timerPillBtnText}>+1分</Text>
+                    <Text style={styles.timerCardBtnText}>+1分</Text>
                   </Pressable>
                   <Pressable
                     accessibilityRole="button"
+                    accessibilityLabel="关闭倒计时"
                     onPress={() =>
                       setTimers((prev) => prev.filter((item) => item.id !== timer.id))
                     }
-                    style={styles.timerPillBtn}
+                    style={styles.timerCardBtn}
                   >
-                    <Text style={styles.timerPillBtnText}>×</Text>
+                    <X size={14} strokeWidth={1.75} color={colors.inkSoft} />
                   </Pressable>
                 </View>
               ))}
@@ -713,6 +757,13 @@ export default function KitchenCookScreen() {
                     active ? styles.switchChipActive : done ? styles.switchChipDone : null,
                   ]}
                 >
+                  {done ? (
+                    <Check
+                      size={14}
+                      strokeWidth={2.2}
+                      color={active ? colors.onCinnabar : colors.moss}
+                    />
+                  ) : null}
                   <Text
                     style={[
                       styles.switchText,
@@ -720,7 +771,6 @@ export default function KitchenCookScreen() {
                     ]}
                     numberOfLines={1}
                   >
-                    {done ? '✓ ' : ''}
                     {item.dishName}
                   </Text>
                 </Pressable>
@@ -730,128 +780,155 @@ export default function KitchenCookScreen() {
         ) : null}
 
         <View style={styles.bodyScroll} {...dishSwipeResponder.panHandlers}>
-        <ScrollView
-          style={styles.bodyScroll}
-          contentContainerStyle={styles.content}
-          showsVerticalScrollIndicator={false}
-        >
-          <Animated.View
-            style={[
-              styles.animatedDishBody,
-              { opacity: dishFade, transform: [{ translateX: dishSlide }] },
-            ]}
+          <ScrollView
+            style={styles.bodyScroll}
+            contentContainerStyle={styles.content}
+            showsVerticalScrollIndicator={false}
           >
-          <DiningMetaBar
-            dinersCount={order.dinersCount}
-            expectedServeTime={order.expectedServeTime}
-            tasteTags={order.tasteTags}
-          />
+            <Animated.View
+              style={[
+                styles.animatedDishBody,
+                { opacity: dishFade, transform: [{ translateX: dishSlide }] },
+              ]}
+            >
+              <DiningMetaBar
+                dinersCount={order.dinersCount}
+                expectedServeTime={order.expectedServeTime}
+                tasteTags={order.tasteTags}
+              />
 
-          {acceptedWishes.length > 0 ? (
-            <Card tone="wash" padding={space.md} style={styles.wishReminder}>
-              <Text style={styles.wishTitle}>✨ 已答应的心愿菜（别忘了顺手做上）</Text>
-              {acceptedWishes.map((wish) => (
-                <Text key={wish.id} style={kitchenTypography.body}>
-                  • {wish.dishName}（{wish.requesterName}）
-                  {wish.remark ? ` · ${wish.remark}` : ''}
-                </Text>
-              ))}
-            </Card>
-          ) : null}
-
-          {current ? (
-            <>
-              {/* 置顶朱砂警示框：上次踩坑 */}
-              {pinnedTip ? (
-                <View style={styles.warnBox}>
-                  <Text style={styles.warnLabel}>⚠ 上次踩坑 / 历史心得</Text>
-                  <Text style={styles.warnBody}>{pinnedTip}</Text>
-                </View>
-              ) : null}
-
-              {/* v1.5 需求 #5：做菜页无需配料打勾，只读展示清爽配料表 */}
-              {ingredients.length > 0 ? (
-                <Card padding={space.md} style={styles.section}>
-                  <Text style={styles.sectionTitle}>🥩 配料表</Text>
-                  {ingredients.map((ingredient) => (
-                    <View key={ingredient.id} style={styles.ingredientRow}>
-                      <Text style={[kitchenTypography.body, styles.ingredientName]}>
-                        {ingredient.displayName}
-                      </Text>
-                      <Text style={[kitchenTypography.body, styles.ingredientAmount]}>
-                        {formatAmount(ingredient.amount, ingredient.unit)}
-                      </Text>
-                    </View>
+              {acceptedWishes.length > 0 ? (
+                <Card tone="wash" padding={space.md} style={styles.wishReminder}>
+                  <View style={styles.sectionTitleRow}>
+                    <Sparkles size={17} strokeWidth={1.75} color={colors.cinnabar} />
+                    <Text style={styles.wishTitle}>已答应的心愿菜（别忘了顺手做上）</Text>
+                  </View>
+                  {acceptedWishes.map((wish) => (
+                    <Text key={wish.id} style={kitchenTypography.body}>
+                      · {wish.dishName}（{wish.requesterName}）
+                      {wish.remark ? ` · ${wish.remark}` : ''}
+                    </Text>
                   ))}
                 </Card>
               ) : null}
 
-          {current ? (
-            <Card padding={space.md} style={styles.section}>
-              <Text style={styles.sectionTitle}>👨‍🍳 做法</Text>
-              <Text style={kitchenTypography.body}>
-                {currentDetail?.myNotes?.trim().length
-                  ? currentDetail.myNotes
-                  : '这道菜还没写做法笔记。做完之后在复盘里写一句，下次就顺手了。'}
-              </Text>
-              {teachingLink ? (
-                <Button
-                  label={`📺 看${EXTERNAL_LINK_PLATFORM_LABELS[teachingLink.platform]}教学`}
-                  variant="secondary"
-                  size="lg"
-                  fullWidth
-                  onPress={() => {
-                    void Linking.openURL(teachingLink.url).catch(() =>
-                      showToast('没能打开链接，可以复制到浏览器试试', 'warn'),
-                    );
-                  }}
-                />
+              {current ? (
+                <>
+                  {/* 置顶朱砂警示框：上次踩坑 */}
+                  {pinnedTip ? (
+                    <View style={styles.warnBox}>
+                      <View style={styles.sectionTitleRow}>
+                        <AlertTriangle size={17} strokeWidth={1.75} color={colors.cinnabar} />
+                        <Text style={styles.warnLabel}>上次踩坑 / 历史心得</Text>
+                      </View>
+                      <Text style={styles.warnBody}>{pinnedTip}</Text>
+                    </View>
+                  ) : null}
+
+                  {/* v1.5 需求 #5：做菜页无需配料打勾，只读展示清爽配料表 */}
+                  {ingredients.length > 0 ? (
+                    <Card padding={space.md} style={styles.section}>
+                      <View style={styles.sectionTitleRow}>
+                        <Utensils size={17} strokeWidth={1.75} color={colors.ink} />
+                        <Text style={styles.sectionTitle}>配料表</Text>
+                      </View>
+                      {ingredients.map((ingredient, ingIndex) => (
+                        <View
+                          key={ingredient.id}
+                          style={[
+                            styles.ingredientRow,
+                            ingIndex === ingredients.length - 1 ? styles.rowLast : null,
+                          ]}
+                        >
+                          <Text style={[kitchenTypography.body, styles.ingredientName]}>
+                            {ingredient.displayName}
+                          </Text>
+                          <Text style={[kitchenTypography.body, styles.ingredientAmount]}>
+                            {formatAmount(ingredient.amount, ingredient.unit)}
+                          </Text>
+                        </View>
+                      ))}
+                    </Card>
+                  ) : null}
+
+                  <Card padding={space.md} style={styles.section}>
+                    <View style={styles.sectionTitleRow}>
+                      <ChefHat size={17} strokeWidth={1.75} color={colors.ink} />
+                      <Text style={styles.sectionTitle}>做法</Text>
+                    </View>
+                    <Text style={kitchenTypography.body}>
+                      {currentDetail?.myNotes?.trim().length
+                        ? currentDetail.myNotes
+                        : '这道菜还没写做法笔记。做完之后在复盘里写一句，下次就顺手了。'}
+                    </Text>
+                    {teachingLink ? (
+                      <Button
+                        label={`看${EXTERNAL_LINK_PLATFORM_LABELS[teachingLink.platform]}教学`}
+                        leftIcon={<Tv size={18} strokeWidth={1.75} color={colors.ink} />}
+                        variant="secondary"
+                        size="lg"
+                        fullWidth
+                        style={styles.kitchenButton}
+                        onPress={() => {
+                          void Linking.openURL(teachingLink.url).catch(() =>
+                            showToast('没能打开链接，可以复制到浏览器试试', 'warn'),
+                          );
+                        }}
+                      />
+                    ) : null}
+                  </Card>
+
+                  {noteHistory.length > 0 ? (
+                    <Card padding={space.md} style={styles.section}>
+                      <View style={styles.sectionTitleRow}>
+                        <FileText size={17} strokeWidth={1.75} color={colors.ink} />
+                        <Text style={styles.sectionTitle}>复盘时间线</Text>
+                      </View>
+                      {noteHistory.slice(0, 4).map((review) => (
+                        <View key={review.id} style={styles.reviewRow}>
+                          <Text style={kitchenTypography.caption}>
+                            {review.authorName} · {review.createdAt.slice(0, 10)}
+                          </Text>
+                          <Text style={kitchenTypography.body}>{review.content}</Text>
+                        </View>
+                      ))}
+                    </Card>
+                  ) : null}
+                </>
               ) : null}
-            </Card>
-          ) : null}
 
-          {current && noteHistory.length > 0 ? (
-            <Card padding={space.md} style={styles.section}>
-              <Text style={styles.sectionTitle}>📝 复盘时间线</Text>
-              {noteHistory.slice(0, 4).map((review) => (
-                <View key={review.id} style={styles.reviewRow}>
-                  <Text style={kitchenTypography.caption}>
-                    {review.authorName} · {review.createdAt.slice(0, 10)}
+              {allDone ? (
+                <Card tone="moss" padding={space.md} style={styles.section}>
+                  <View style={styles.sectionTitleRow}>
+                    <PartyPopper size={19} strokeWidth={1.75} color={colors.moss} />
+                    <Text style={styles.doneTitle}>本餐全部做完了</Text>
+                  </View>
+                  <Text style={kitchenTypography.body}>
+                    通知家人开饭吧。本餐卡片会在看板保留到今晚 24 点，次日 0 点后自动归档到餐次记录。
                   </Text>
-                  <Text style={kitchenTypography.body}>{review.content}</Text>
-                </View>
-              ))}
-            </Card>
-          ) : null}
-          </>
-          ) : null}
-
-          {allDone ? (
-            <Card tone="moss" padding={space.md} style={styles.section}>
-              <Text style={styles.doneTitle}>🎉 本餐全部做完了</Text>
-              <Text style={kitchenTypography.body}>
-                通知家人开饭吧。本餐卡片会在看板保留到今晚 24 点，次日 0 点后自动归档到餐次记录。
-              </Text>
-            </Card>
-          ) : null}
-          </Animated.View>
-        </ScrollView>
+                </Card>
+              ) : null}
+            </Animated.View>
+          </ScrollView>
         </View>
 
         {/* 底部防误触大按钮（≥56pt，间距 ≥12pt）；切菜绝不清零倒计时 */}
         {allDone ? (
           <View style={styles.actionBar}>
             <Button
-              label="🎉 通知家人开饭啦"
+              label="通知家人开饭啦"
+              leftIcon={<PartyPopper size={18} strokeWidth={1.75} color={colors.onCinnabar} />}
               size="lg"
               fullWidth
+              style={styles.kitchenButton}
               onPress={() => {
                 void finishMeal();
               }}
             />
             {cookItems.length > 0 ? (
               <Button
-                label="↩ 还有菜没出锅？回去继续"
+                label="还有菜没出锅？回去继续"
+                leftIcon={<Undo2 size={15} strokeWidth={1.75} color={colors.cinnabar} />}
                 variant="ghost"
                 size="sm"
                 onPress={() => {
@@ -869,40 +946,50 @@ export default function KitchenCookScreen() {
           <View style={styles.actionBar}>
             <View style={styles.actionRow}>
               <Button
-                label="← 上一道"
+                label="上一道"
+                leftIcon={<ChevronLeft size={18} strokeWidth={1.75} color={colors.ink} />}
                 variant="secondary"
                 size="md"
                 disabled={safeIndex === 0}
                 onPress={() => setIndex((value) => Math.max(0, value - 1))}
-                style={styles.actionSide}
+                style={[styles.actionSide, styles.kitchenButton]}
               />
               <Button
-                label="下一道 →"
                 variant="secondary"
                 size="md"
                 disabled={safeIndex >= cookItems.length - 1}
                 onPress={() => setIndex((value) => Math.min(cookItems.length - 1, value + 1))}
-                style={styles.actionSide}
-              />
+                style={[styles.actionSide, styles.kitchenButton]}
+                accessibilityLabel="下一道"
+              >
+                <View style={styles.nextBtnContent}>
+                  <Text style={styles.nextBtnLabel}>下一道</Text>
+                  <ChevronRight size={18} strokeWidth={1.75} color={colors.ink} />
+                </View>
+              </Button>
             </View>
             <View style={styles.actionRow}>
               <Button
-                label="📝 记心得"
+                label="记心得"
+                leftIcon={<FileText size={17} strokeWidth={1.75} color={colors.ink} />}
                 variant="secondary"
                 size="lg"
                 onPress={() => setReviewOpen(true)}
-                style={styles.actionSide}
+                style={[styles.actionSide, styles.kitchenButton]}
               />
               <Button
-                label={
-                  doneItemIds.includes(current.id)
-                    ? '✓ 已出锅（撤回）'
-                    : '✓ 标为已出锅'
+                label={currentDone ? '已出锅（撤回）' : '标为已出锅'}
+                leftIcon={
+                  <Check
+                    size={18}
+                    strokeWidth={2}
+                    color={currentDone ? colors.ink : colors.onCinnabar}
+                  />
                 }
-                variant={doneItemIds.includes(current.id) ? 'secondary' : 'primary'}
+                variant={currentDone ? 'secondary' : 'primary'}
                 size="lg"
                 onPress={toggleDoneCurrent}
-                style={styles.actionPrimary}
+                style={[styles.actionPrimary, styles.kitchenButton]}
               />
             </View>
           </View>
@@ -1022,7 +1109,7 @@ export default function KitchenCookScreen() {
               ? '把刚做完的心愿菜收入菜库？'
               : postCookStep === 'PHOTO'
                 ? '拍一张出锅实拍'
-                : '🎉 出餐完成！'
+                : '出餐完成'
           }
           subtitle={
             postCookStep === 'WISHES'
@@ -1048,7 +1135,8 @@ export default function KitchenCookScreen() {
             ) : postCookStep === 'DONE_PROMPT' ? (
               <>
                 <Button
-                  label="📷 拍一张成品照"
+                  label="拍一张成品照"
+                  leftIcon={<Camera size={18} strokeWidth={1.75} color={colors.onCinnabar} />}
                   size="lg"
                   fullWidth
                   onPress={() => {
@@ -1073,11 +1161,15 @@ export default function KitchenCookScreen() {
           {postCookStep === 'WISHES'
             ? wishPromptNames.map((dishName) => (
                 <View key={dishName} style={styles.wishCollectRow}>
-                  <Text style={styles.wishCollectName} numberOfLines={1}>
-                    ✨ {dishName}
-                  </Text>
+                  <View style={styles.wishCollectNameRow}>
+                    <Sparkles size={15} strokeWidth={1.75} color={colors.amber} />
+                    <Text style={styles.wishCollectName} numberOfLines={1}>
+                      {dishName}
+                    </Text>
+                  </View>
                   <Button
-                    label="＋ 收入我的菜库"
+                    label="收入我的菜库"
+                    leftIcon={<Plus size={14} strokeWidth={2} color={colors.onCinnabar} />}
                     size="sm"
                     onPress={() => {
                       setWishPromptNames([]);
@@ -1144,28 +1236,32 @@ const styles = StyleSheet.create({
     paddingBottom: space.xs,
   },
   back: {
-    width: 44,
-    height: 44,
-    borderRadius: radius.pill,
+    width: touch.min,
+    height: touch.min,
+    borderRadius: radius.sm,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.bgCard,
     borderWidth: hairline,
     borderColor: colors.line,
   },
-  backText: {
-    fontFamily: fonts.num,
-    fontSize: 20,
-    color: colors.ink,
+  controlPressed: {
+    backgroundColor: colors.bgSunken,
   },
   headerText: {
     flex: 1,
     gap: 1,
   },
+  headerTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   headerTitle: {
     ...kitchenTypography.title,
     fontSize: 22,
     lineHeight: 28,
+    flex: 1,
   },
   headerMeta: {
     fontFamily: fonts.body,
@@ -1175,7 +1271,7 @@ const styles = StyleSheet.create({
   },
   timerBox: {
     alignItems: 'flex-end',
-    gap: 2,
+    gap: 4,
   },
   timerValue: {
     fontFamily: fonts.num,
@@ -1190,19 +1286,14 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   timerButton: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    minWidth: touch.min,
+    minHeight: touch.min,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgCard,
     borderWidth: hairline,
     borderColor: colors.line,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  timerButtonText: {
-    fontFamily: fonts.num,
-    fontSize: 13,
-    color: colors.inkSoft,
   },
   awakeBar: {
     flexShrink: 0,
@@ -1212,6 +1303,11 @@ const styles = StyleSheet.create({
     gap: space.xs,
     paddingHorizontal: space.md,
     paddingBottom: space.xs,
+  },
+  awakeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
   awakeText: {
     fontFamily: fonts.body,
@@ -1228,7 +1324,6 @@ const styles = StyleSheet.create({
     flexGrow: 0,
     flexShrink: 0,
     zIndex: 2,
-    elevation: 2,
     borderTopWidth: hairline,
     borderBottomWidth: hairline,
     borderColor: colors.line,
@@ -1248,15 +1343,18 @@ const styles = StyleSheet.create({
     paddingVertical: space.xs,
   },
   switchChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     paddingHorizontal: space.sm,
     paddingVertical: 8,
-    borderRadius: radius.pill,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgSunken,
     borderWidth: hairline,
     borderColor: colors.line,
-    minHeight: 36,
+    minHeight: touch.min,
     justifyContent: 'center',
-    maxWidth: 160,
+    maxWidth: 180,
   },
   switchChipActive: {
     backgroundColor: colors.cinnabar,
@@ -1264,12 +1362,13 @@ const styles = StyleSheet.create({
   },
   switchChipDone: {
     backgroundColor: colors.mossWash,
-    borderColor: colors.moss,
+    borderColor: colors.mossLine,
   },
   switchText: {
     fontFamily: fonts.body,
     fontSize: 14,
     color: colors.inkSoft,
+    flexShrink: 1,
   },
   switchTextActive: {
     color: colors.onCinnabar,
@@ -1283,7 +1382,7 @@ const styles = StyleSheet.create({
     marginHorizontal: space.md,
     marginBottom: space.xs,
     paddingHorizontal: space.md,
-    paddingVertical: space.sm,
+    paddingVertical: space.xs,
     borderRadius: radius.md,
     backgroundColor: colors.cinnabar,
     flexDirection: 'row',
@@ -1299,10 +1398,12 @@ const styles = StyleSheet.create({
     color: colors.onCinnabar,
   },
   timerAlertBtn: {
+    minHeight: touch.min,
     paddingHorizontal: space.sm,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgCard,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   timerAlertBtnText: {
     fontFamily: fonts.body,
@@ -1323,21 +1424,32 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: space.md,
   },
+  countdownTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginRight: 2,
+  },
   countdownTitle: {
     fontFamily: fonts.body,
     fontSize: 12,
     color: colors.inkMuted,
   },
   presetChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    minHeight: touch.min,
+    paddingHorizontal: 12,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgCard,
     borderWidth: hairline,
     borderColor: colors.line,
+    justifyContent: 'center',
   },
   presetChipCustom: {
-    borderColor: colors.cinnabar,
+    borderColor: colors.cinnabarLine,
+    backgroundColor: colors.cinnabarWash,
   },
   /** 已开满 3 路时剩余的预设变灰：不靠 toast 才知道点不动 */
   presetChipDisabled: {
@@ -1345,9 +1457,12 @@ const styles = StyleSheet.create({
   },
   presetChipText: {
     fontFamily: fonts.num,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
     color: colors.ink,
+  },
+  presetChipCustomText: {
+    color: colors.cinnabar,
   },
   presetChipTextDisabled: {
     color: colors.inkMuted,
@@ -1356,49 +1471,52 @@ const styles = StyleSheet.create({
     gap: space.xs,
     paddingHorizontal: space.md,
   },
-  timerPill: {
+  timerCard: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: radius.md,
+    borderRadius: radius.sm,
     backgroundColor: colors.amberWash,
     borderWidth: hairline,
-    borderColor: colors.amber,
+    borderColor: colors.amberLine,
   },
-  timerPillFinished: {
+  timerCardFinished: {
     backgroundColor: colors.cinnabarWash,
-    borderColor: colors.cinnabar,
+    borderColor: colors.cinnabarLine,
   },
-  timerPillInfo: {
+  timerCardInfo: {
     gap: 1,
     maxWidth: 110,
   },
-  timerPillLabel: {
+  timerCardLabel: {
     fontFamily: fonts.body,
     fontSize: 11,
     color: colors.inkSoft,
   },
-  timerPillClock: {
+  timerCardClock: {
     fontFamily: fonts.num,
     fontSize: 16,
     fontWeight: '700',
     color: colors.ink,
     fontVariant: ['tabular-nums'],
   },
-  timerPillClockDone: {
+  timerCardClockDone: {
     color: colors.cinnabar,
   },
-  timerPillBtn: {
-    paddingHorizontal: 6,
-    paddingVertical: 4,
+  timerCardBtn: {
+    minHeight: touch.min,
+    minWidth: 38,
+    paddingHorizontal: 8,
     borderRadius: radius.sm,
     backgroundColor: colors.bgCard,
     borderWidth: hairline,
     borderColor: colors.line,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  timerPillBtnText: {
+  timerCardBtnText: {
     fontFamily: fonts.num,
     fontSize: 12,
     fontWeight: '600',
@@ -1412,19 +1530,14 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: '700',
     color: colors.ink,
-  },
-  praiseHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: space.xs,
+    flex: 1,
   },
   customInput: {
     fontFamily: fonts.num,
     fontSize: 20,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
     minHeight: 52,
@@ -1438,10 +1551,10 @@ const styles = StyleSheet.create({
   warnBox: {
     backgroundColor: colors.cinnabarWash,
     borderRadius: radius.md,
-    borderWidth: 1.5,
-    borderColor: colors.cinnabar,
+    borderWidth: hairline,
+    borderColor: colors.cinnabarLine,
     padding: space.md,
-    gap: 4,
+    gap: 6,
   },
   warnLabel: {
     fontFamily: fonts.body,
@@ -1458,6 +1571,11 @@ const styles = StyleSheet.create({
   },
   section: {
     gap: space.xs,
+  },
+  sectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   sectionTitle: {
     fontFamily: fonts.brand,
@@ -1476,36 +1594,14 @@ const styles = StyleSheet.create({
     borderBottomWidth: hairline,
     borderBottomColor: colors.line,
   },
-  checkBox: {
-    width: kitchen.checkBox,
-    height: kitchen.checkBox,
-    borderRadius: 8,
-    borderWidth: 2,
-    borderColor: colors.inkMuted,
-    backgroundColor: colors.bgCard,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkBoxDone: {
-    backgroundColor: colors.moss,
-    borderColor: colors.moss,
-  },
-  checkMark: {
-    fontFamily: fonts.num,
-    fontSize: 16,
-    lineHeight: 20,
-    fontWeight: '700',
-    color: colors.bgCard,
+  rowLast: {
+    borderBottomWidth: 0,
   },
   ingredientName: {
     flex: 1,
   },
   ingredientAmount: {
     color: colors.inkSoft,
-  },
-  ingredientDone: {
-    textDecorationLine: 'line-through',
-    color: colors.inkMuted,
   },
   reviewRow: {
     gap: 2,
@@ -1543,6 +1639,21 @@ const styles = StyleSheet.create({
   actionPrimary: {
     flex: 1.4,
   },
+  kitchenButton: {
+    minHeight: kitchen.touchMin,
+  },
+  nextBtnContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  nextBtnLabel: {
+    fontFamily: fonts.body,
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.ink,
+  },
   wishCollectRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1551,6 +1662,12 @@ const styles = StyleSheet.create({
     paddingVertical: space.xs,
     borderBottomWidth: hairline,
     borderBottomColor: colors.line,
+  },
+  wishCollectNameRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   wishCollectName: {
     flex: 1,
@@ -1565,7 +1682,7 @@ const styles = StyleSheet.create({
     lineHeight: 26,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.sm,
     minHeight: 96,

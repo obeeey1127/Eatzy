@@ -602,7 +602,7 @@ const REVIEW_RIBS_LIKE_WIFE: CookingReviewItem = {
   // v1.5 三档评价：李慧给红烧排骨打了「优」，做菜页与订单页都按 rating 渲染已评徽标
   rating: 'EXCELLENT',
   quickTags: ['超下饭', '咸淡刚好'],
-  content: '👍 好吃再做',
+  content: '好吃再做',
   createdAt: iso(22, 19, 20),
 };
 

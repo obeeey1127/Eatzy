@@ -1,17 +1,14 @@
 /**
- * 菜品缩略图（v1.8 图文菜单的基础件）。
- *
- * 两种形态，绝不留白块：
- *  - 有封面图 → 圆角 `<Image>` 实拍图；
- *  - 没封面图 → 「新中式瓷盘 + 菜名首字」占位（和菜库卡片同一套笔感）。
- *
- * 加载失败也回落到占位：远端图片 404 / 断网时露出一个灰框比露出首字更难看。
+ * 菜品缩略图（v3.0 宣纸方印字笺）：
+ *  - 有封面图 → 端方温角实拍图；
+ *  - 无封面图 → 「生宣方印 + 极细内框 + 宋体首字」名牌，呼应品牌 Logo 书法气韵，
+ *    取代乏味的灰圆盘占位。
  */
 import { useState } from 'react';
 import { Image, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { dishInitial } from '../services/dish-image';
-import { colors, fonts, hairline } from '../theme/tokens';
+import { colors, fonts, hairline, radius as themeRadius } from '../theme/tokens';
 
 export interface DishThumbProps {
   /** 菜名：无图时取首字做占位 */
@@ -20,15 +17,16 @@ export interface DishThumbProps {
   uri?: string | null;
   /** 边长（正方形），默认 52 */
   size?: number;
-  /** 圆角，默认按边长自适应 */
+  /** 圆角，默认 8pt 端方温角 */
   radius?: number;
   style?: StyleProp<ViewStyle>;
 }
 
 export function DishThumb({ name, uri, size = 52, radius, style }: DishThumbProps) {
   const [failed, setFailed] = useState(false);
-  const corner = radius ?? Math.max(10, Math.round(size * 0.22));
+  const corner = radius ?? themeRadius.sm;
   const showImage = Boolean(uri) && !failed;
+  const inset = size >= 56 ? 5 : 4;
 
   return (
     <View
@@ -48,19 +46,20 @@ export function DishThumb({ name, uri, size = 52, radius, style }: DishThumbProp
           accessibilityLabel={`${name}的图片`}
         />
       ) : (
-        <View style={styles.plateWrap}>
-          {/* 瓷盘留白：一圈细描边 + 居首字，像一张手写菜单 */}
+        <View style={styles.sealWrap}>
           <View
             style={[
-              styles.plate,
+              styles.innerFrame,
               {
-                width: size * 0.74,
-                height: size * 0.74,
-                borderRadius: (size * 0.74) / 2,
+                top: inset,
+                right: inset,
+                bottom: inset,
+                left: inset,
+                borderRadius: Math.max(2, corner - 3),
               },
             ]}
           />
-          <Text style={[styles.char, { fontSize: Math.round(size * 0.4) }]} numberOfLines={1}>
+          <Text style={[styles.char, { fontSize: Math.round(size * 0.42) }]} numberOfLines={1}>
             {dishInitial(name)}
           </Text>
         </View>
@@ -82,19 +81,22 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
   },
-  plateWrap: {
+  sealWrap: {
+    width: '100%',
+    height: '100%',
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: colors.bg,
   },
-  plate: {
+  innerFrame: {
     position: 'absolute',
-    borderWidth: 1,
-    borderColor: colors.line,
+    borderWidth: hairline,
+    borderColor: colors.lineStrong,
+    opacity: 0.75,
   },
   char: {
     fontFamily: fonts.brand,
     color: colors.ink,
-    opacity: 0.82,
     fontWeight: '700',
   },
 });

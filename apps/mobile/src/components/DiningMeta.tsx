@@ -1,20 +1,17 @@
 /**
- * v1.2 用餐信息条 —— 「👥 3人 · ⏰ 18:30开饭 · 少辣 不要香菜」。
- *
- * 为什么抽成组件：食客点餐页的「本餐家人已点」汇总卡、大厨厨房看板、订单详情、
- * 我的订单四处都要展示同一份信息。抄四遍必然出现「有的地方显示人数、有的不显示」。
- * 三个字段全部可空：没填就整条不渲染，不留一行空白占位。
+ * 用餐信息条（v3.0 零 emoji 图标）：
+ * 用 lucide Users / Clock 与自然间距取代 👥 / ⏰ / 中点拼接。
  */
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Clock, Users } from 'lucide-react-native';
 
-import { colors, fonts, hairline, radius, space, typography } from '../theme/tokens';
+import { colors, fonts } from '../theme/tokens';
 import { TagBadge } from './TagBadge';
 
 export interface DiningMetaBarProps {
   dinersCount?: number | null;
   expectedServeTime?: string | null;
   tasteTags?: string[] | null;
-  /** 紧凑模式：不换行、标签更小（点餐页汇总卡里用） */
   compact?: boolean;
   style?: StyleProp<ViewStyle>;
 }
@@ -30,23 +27,29 @@ export function DiningMetaBar({
   const hasCount = typeof dinersCount === 'number' && dinersCount > 0;
   const hasTime = Boolean(expectedServeTime && expectedServeTime.trim().length > 0);
 
-  // 三项都没有就别渲染：空白行会让卡片看起来「少了一块」
   if (!hasCount && !hasTime && tags.length === 0) {
     return null;
   }
 
+  const iconSize = compact ? 12 : 13;
+
   return (
     <View style={[styles.root, compact ? styles.rootCompact : null, style]}>
       {hasCount ? (
-        <Text style={[styles.text, compact ? styles.textCompact : null]}>
-          👥 {dinersCount}人
-        </Text>
+        <View style={styles.metaItem}>
+          <Users size={iconSize} strokeWidth={1.8} color={colors.inkMuted} />
+          <Text style={[styles.text, compact ? styles.textCompact : null]}>
+            {dinersCount} 人
+          </Text>
+        </View>
       ) : null}
-      {hasCount && (hasTime || tags.length > 0) ? <Text style={styles.dot}>·</Text> : null}
       {hasTime ? (
-        <Text style={[styles.text, compact ? styles.textCompact : null]}>
-          ⏰ {expectedServeTime}开饭
-        </Text>
+        <View style={styles.metaItem}>
+          <Clock size={iconSize} strokeWidth={1.8} color={colors.inkMuted} />
+          <Text style={[styles.text, compact ? styles.textCompact : null]}>
+            {expectedServeTime} 开饭
+          </Text>
+        </View>
       ) : null}
       {tags.map((tag) => (
         <View key={tag} style={styles.tagWrap}>
@@ -57,10 +60,6 @@ export function DiningMetaBar({
   );
 }
 
-/**
- * 「本餐家人已点」的荤素汤统计：`2荤 1素 1汤`。
- * 按菜库里对应菜的 category 统计——订单明细本身只存 dishId，分类得回菜库查。
- */
 export function summarizeCategories(
   counts: { MEAT: number; VEGETABLE: number; SOUP: number },
 ): string {
@@ -82,9 +81,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 10,
   },
   rootCompact: {
+    gap: 8,
+  },
+  metaItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 4,
   },
   text: {
@@ -97,36 +101,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
   },
-  dot: {
-    fontFamily: fonts.num,
-    fontSize: 12,
-    color: colors.inkMuted,
-  },
   tagWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-  },
-  // 预留：汇总卡里的心愿行与点菜摘要芯片共用同一套细边框语言
-  pill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: space.xs,
-    paddingVertical: 3,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    backgroundColor: colors.bgCard,
-  },
-  pillText: {
-    fontFamily: fonts.body,
-    fontSize: 11,
-    lineHeight: 16,
-    color: colors.inkSoft,
-  },
-  hintText: {
-    ...typography.caption,
-    color: colors.inkMuted,
   },
 });
 

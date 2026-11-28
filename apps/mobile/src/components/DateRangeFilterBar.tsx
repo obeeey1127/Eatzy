@@ -1,24 +1,15 @@
 /**
- * 单日日期控制条（餐次记录页专用）。
- *
- * v2.2 需求 3：记录页只保留「今天 + 上一天 / 下一天」。
- *  ① 顶部「今天 / 近 7 天 / 自选区间」三段胶囊、以及浮层里的全部快捷区间
- *     （近 3 天 / 近 7 天 / 近 30 天 / 本月）整块删除——家庭记录一屏就是一顿饭的事，
- *     区间查询在这里是纯噪音，还多占一行首屏；
- *  ② 中间日期胶囊仍然可点，但浮层只剩**单日**日历：点哪天查哪天，没有起止两步；
- *  ③ 「下一天」在已回到今天时置灰，避免一路翻进永远不会有记录的未来日期；
- *  ④ 内部改用 `useTodayCalendarDate()`，App 常驻跨过 0 点后「今天」判定不会过期。
- *
- * v2.3 需求 2：控制条下方那颗「今天」小胶囊、以及日历页底的「回到今天」按钮全部删除。
- *  理由：「今天」已经写在中间那枚日期胶囊上（`📅 今天 · MM/DD`），再摆两颗回跳入口
- *  就是同一个动作三个入口；真要从历史猛翻回来时，“上一天”旁边本身就是今天的边界。
+ * 单日日期眉栏（v3.0 一体式宣纸日历条）：
+ *  - 淘汰三颗分离药丸与 📅 emoji，改用一体式端方纸栏 + 发丝线分隔 + lucide 图标；
+ *  - 全量满足 >=44pt 真实触控热区，零未来日期误翻。
  */
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Calendar, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react-native';
 
 import { useTodayCalendarDate } from '../hooks/useTodayCalendarDate';
 import { addDaysToCalendarDate } from '../services/mock-data';
-import { colors, fonts, hairline, radius, space } from '../theme/tokens';
+import { colors, fonts, hairline, radius, space, touch } from '../theme/tokens';
 import { BottomSheet } from './BottomSheet';
 
 export interface DateRangeFilterBarProps {
@@ -46,9 +37,8 @@ function formatYmd(year: number, month: number, day: number): string {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
-/** 2026-03-05 → 03/05，控制条里比完整日期好读 */
 function formatMd(ymd: string): string {
-  return ymd.length >= 10 ? `${ymd.slice(5, 7)}/${ymd.slice(8, 10)}` : ymd;
+  return ymd.length >= 10 ? `${ymd.slice(5, 7)}月${ymd.slice(8, 10)}日` : ymd;
 }
 
 function buildMonthGrid(year: number, month: number): (string | null)[] {
@@ -68,20 +58,14 @@ function buildMonthGrid(year: number, month: number): (string | null)[] {
 }
 
 export function DateRangeFilterBar({ date, onChange }: DateRangeFilterBarProps) {
-  // 需求 5 的老坑：渲染时算一次的 today 在常驻 Tab 上跨 0 点就是过期值
   const today = useTodayCalendarDate();
   const [pickerOpen, setPickerOpen] = useState(false);
-  // 日历默认停在当前查询日所在月份：翻了好几天再打开也能直接看到那几天
   const [viewYear, setViewYear] = useState(() => parseDateParts(date).year);
   const [viewMonth, setViewMonth] = useState(() => parseDateParts(date).month);
 
   const monthCells = useMemo(() => buildMonthGrid(viewYear, viewMonth), [viewYear, viewMonth]);
   const isToday = date === today;
 
-  /**
-   * 前后翻一天。未来没有记录可查，所以往后最多翻到今天；
-   * 往前不设限（只受本地订单缓存能覆盖到的范围影响，翻不到就是空态）。
-   */
   const shiftDay = (delta: number) => {
     const next = addDaysToCalendarDate(date, delta);
     onChange(next > today ? today : next);
@@ -108,7 +92,6 @@ export function DateRangeFilterBar({ date, onChange }: DateRangeFilterBarProps) 
     setViewMonth(nextMonth);
   };
 
-  /** 单日选择：点哪天查哪天，立刻收起浮层，没有第二步确认 */
   const pickDay = (ymd: string) => {
     if (ymd > today) {
       return;
@@ -123,40 +106,65 @@ export function DateRangeFilterBar({ date, onChange }: DateRangeFilterBarProps) 
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="看前一天"
-          hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
           onPress={() => shiftDay(-1)}
-          style={styles.stepBtn}
+          style={({ pressed }) => [styles.stepBtn, pressed ? styles.pressed : null]}
         >
-          <Text style={styles.stepBtnText}>‹ 上一天</Text>
+          <ChevronLeft size={16} strokeWidth={1.9} color={colors.inkSoft} />
+          <Text style={styles.stepBtnText}>前一天</Text>
         </Pressable>
+
+        <View style={styles.divider} />
 
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="选择具体日期"
-          hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
           onPress={openPicker}
-          style={[styles.dateDisplay, isToday ? null : styles.dateDisplayActive]}
+          style={({ pressed }) => [
+            styles.dateDisplay,
+            !isToday ? styles.dateDisplayActive : null,
+            pressed ? styles.pressed : null,
+          ]}
         >
+          <Calendar
+            size={14}
+            strokeWidth={1.8}
+            color={isToday ? colors.inkSoft : colors.cinnabar}
+          />
           <Text
-            style={[styles.dateDisplayText, isToday ? null : styles.dateDisplayTextActive]}
+            style={[styles.dateDisplayText, !isToday ? styles.dateDisplayTextActive : null]}
             numberOfLines={1}
           >
-            📅 {isToday ? `今天 · ${formatMd(today)}` : date} ▾
+            {isToday ? `今天 ${formatMd(today)}` : date}
           </Text>
+          <ChevronDown
+            size={14}
+            strokeWidth={1.8}
+            color={isToday ? colors.inkMuted : colors.cinnabar}
+          />
         </Pressable>
+
+        <View style={styles.divider} />
 
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="看下一天"
           accessibilityState={{ disabled: isToday }}
           disabled={isToday}
-          hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
           onPress={() => shiftDay(1)}
-          style={[styles.stepBtn, isToday ? styles.stepBtnDisabled : null]}
+          style={({ pressed }) => [
+            styles.stepBtn,
+            isToday ? styles.stepBtnDisabled : null,
+            pressed && !isToday ? styles.pressed : null,
+          ]}
         >
           <Text style={[styles.stepBtnText, isToday ? styles.stepBtnTextDisabled : null]}>
-            下一天 ›
+            后一天
           </Text>
+          <ChevronRight
+            size={16}
+            strokeWidth={1.9}
+            color={isToday ? colors.lineStrong : colors.inkSoft}
+          />
         </Pressable>
       </View>
 
@@ -166,16 +174,15 @@ export function DateRangeFilterBar({ date, onChange }: DateRangeFilterBarProps) 
         title="选择日期"
         subtitle={date === today ? '今天' : `当前 ${date}`}
       >
-        {/* 月份导航 */}
         <View style={styles.monthBar}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="上个月"
             onPress={() => shiftMonth(-1)}
-            style={styles.monthNavBtn}
-            hitSlop={8}
+            style={({ pressed }) => [styles.monthNavBtn, pressed ? styles.pressed : null]}
           >
-            <Text style={styles.monthNavText}>‹ 上月</Text>
+            <ChevronLeft size={16} strokeWidth={1.9} color={colors.inkSoft} />
+            <Text style={styles.monthNavText}>上月</Text>
           </Pressable>
           <Text style={styles.monthTitle}>
             {viewYear} 年 {viewMonth} 月
@@ -184,14 +191,13 @@ export function DateRangeFilterBar({ date, onChange }: DateRangeFilterBarProps) 
             accessibilityRole="button"
             accessibilityLabel="下个月"
             onPress={() => shiftMonth(1)}
-            style={styles.monthNavBtn}
-            hitSlop={8}
+            style={({ pressed }) => [styles.monthNavBtn, pressed ? styles.pressed : null]}
           >
-            <Text style={styles.monthNavText}>下月 ›</Text>
+            <Text style={styles.monthNavText}>下月</Text>
+            <ChevronRight size={16} strokeWidth={1.9} color={colors.inkSoft} />
           </Pressable>
         </View>
 
-        {/* 星期头 */}
         <View style={styles.weekRow}>
           {WEEKDAYS.map((day) => (
             <Text key={day} style={styles.weekCell}>
@@ -200,7 +206,6 @@ export function DateRangeFilterBar({ date, onChange }: DateRangeFilterBarProps) 
           ))}
         </View>
 
-        {/* 日历格子：未来的日期直接置灰不可点，避免翻进「永远没记录」的那几天 */}
         <View style={styles.grid}>
           {monthCells.map((ymd, index) => {
             if (!ymd) {
@@ -221,9 +226,9 @@ export function DateRangeFilterBar({ date, onChange }: DateRangeFilterBarProps) 
               >
                 <View
                   style={[
-                    styles.dayCircle,
-                    active ? styles.dayCircleActive : null,
-                    isTodayCell && !active ? styles.dayCircleToday : null,
+                    styles.dayBox,
+                    active ? styles.dayBoxActive : null,
+                    isTodayCell && !active ? styles.dayBoxToday : null,
                   ]}
                 >
                   <Text
@@ -252,54 +257,62 @@ const styles = StyleSheet.create({
   },
   bar: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.xs,
-  },
-  stepBtn: {
-    minHeight: 36,
-    paddingHorizontal: space.sm,
-    borderRadius: radius.pill,
+    alignItems: 'stretch',
+    minHeight: touch.min,
+    borderRadius: radius.control,
     borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgCard,
+    overflow: 'hidden',
+  },
+  divider: {
+    width: hairline,
+    backgroundColor: colors.line,
+    marginVertical: 10,
+  },
+  stepBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'center',
+    gap: 2,
+    minHeight: touch.min,
+    paddingHorizontal: space.sm,
   },
   stepBtnDisabled: {
-    backgroundColor: colors.bgSunken,
+    opacity: 0.5,
   },
   stepBtnText: {
     fontFamily: fonts.body,
-    fontSize: 12,
+    fontSize: 13,
     color: colors.inkSoft,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   stepBtnTextDisabled: {
     color: colors.inkMuted,
   },
   dateDisplay: {
     flex: 1,
-    minHeight: 36,
-    borderRadius: radius.pill,
-    backgroundColor: colors.bgSunken,
-    borderWidth: hairline,
-    borderColor: colors.line,
+    minHeight: touch.min,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: space.sm,
+    gap: 6,
+    paddingHorizontal: space.xs,
   },
-  /** 翻到历史某天：用朱砂描边提醒「你看的不是今天」 */
   dateDisplayActive: {
     backgroundColor: colors.cinnabarWash,
-    borderColor: colors.cinnabar,
   },
   dateDisplayText: {
     fontFamily: fonts.body,
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: '600',
     color: colors.ink,
   },
   dateDisplayTextActive: {
     color: colors.cinnabar,
+  },
+  pressed: {
+    backgroundColor: colors.bgSunken,
   },
   monthBar: {
     flexDirection: 'row',
@@ -308,35 +321,42 @@ const styles = StyleSheet.create({
     gap: space.xs,
   },
   monthNavBtn: {
-    minHeight: 34,
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    minHeight: touch.min,
     paddingHorizontal: space.xs,
+    borderRadius: radius.sm,
   },
   monthNavText: {
     fontFamily: fonts.body,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
     color: colors.inkSoft,
   },
   monthTitle: {
     fontFamily: fonts.brand,
-    fontSize: 15,
+    fontSize: 17,
     fontWeight: '700',
     color: colors.ink,
   },
   weekRow: {
     flexDirection: 'row',
+    paddingVertical: space.xxs,
+    borderBottomWidth: hairline,
+    borderBottomColor: colors.line,
   },
   weekCell: {
     flex: 1,
     textAlign: 'center',
     fontFamily: fonts.body,
-    fontSize: 11,
+    fontSize: 12,
     color: colors.inkMuted,
   },
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
+    paddingTop: space.xxs,
   },
   daySlot: {
     width: '14.2857%',
@@ -344,18 +364,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  dayCircle: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+  dayBox: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.sm,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  dayCircleActive: {
+  dayBoxActive: {
     backgroundColor: colors.cinnabar,
   },
-  dayCircleToday: {
-    borderWidth: 1,
+  dayBoxToday: {
+    borderWidth: hairline,
     borderColor: colors.cinnabar,
   },
   dayText: {
@@ -373,6 +393,6 @@ const styles = StyleSheet.create({
   },
   dayTextDisabled: {
     color: colors.inkMuted,
-    opacity: 0.45,
+    opacity: 0.4,
   },
 });

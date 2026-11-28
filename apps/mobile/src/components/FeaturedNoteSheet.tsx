@@ -120,13 +120,15 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.sm,
     minHeight: 48,
   },
   counter: {
     alignSelf: 'flex-end',
+    fontFamily: fonts.num,
+    fontVariant: ['tabular-nums'],
     color: colors.inkMuted,
   },
 });

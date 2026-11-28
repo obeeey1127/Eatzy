@@ -19,7 +19,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 
-import { colors, fonts, hairline, radius, space, typography } from '../theme/tokens';
+import { colors, fonts, radius, space, touch, typography } from '../theme/tokens';
 
 /** 家常菜最常用的五档口味，比 shared 的 QUICK_TASTE_TAGS 更聚焦「单菜」粒度 */
 export const QUICK_DISH_REMARK_TAGS = ['少辣', '不要香菜', '少盐', '清淡', '原味'] as const;
@@ -114,40 +114,36 @@ export function DishRemarkPicker({
 
 const styles = StyleSheet.create({
   root: {
-    gap: 4,
+    gap: 6,
   },
   chipRow: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 4,
+    gap: 6,
   },
   chip: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgSunken,
-    minHeight: 28,
+    minHeight: touch.min,
     justifyContent: 'center',
   },
   chipCompact: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    minHeight: 24,
+    paddingHorizontal: 10,
+    minHeight: touch.min,
   },
   chipActive: {
     backgroundColor: colors.cinnabar,
-    borderColor: colors.cinnabar,
   },
   chipText: {
     fontFamily: fonts.body,
-    fontSize: 12,
+    fontSize: 13,
     color: colors.inkSoft,
   },
   chipTextCompact: {
-    fontSize: 11,
+    fontSize: 12,
   },
   chipTextActive: {
     color: colors.onCinnabar,
@@ -155,13 +151,13 @@ const styles = StyleSheet.create({
   },
   input: {
     fontFamily: fonts.body,
-    fontSize: 13,
+    fontSize: 14,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.sm,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.xs,
-    minHeight: 36,
+    minHeight: touch.min,
   },
   hint: {
     color: colors.inkMuted,

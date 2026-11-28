@@ -22,7 +22,7 @@ import {
   type OrderItem,
   type OrderStatus,
 } from '@eatzy/shared';
-import { ChevronDown, ChevronUp, Pencil, Plus } from 'lucide-react-native';
+import { ChevronDown, ChevronRight, ChevronUp, Pencil, Plus, Sparkles } from 'lucide-react-native';
 
 import { confirmDestructive } from '../services/confirm';
 import { resolveDishImageUrl } from '../services/dish-image';
@@ -227,9 +227,11 @@ export function OrderFullCard({
               </Text>
               {mine ? <TagBadge label="我点的" tone="cinnabar" /> : null}
             </View>
-            <Text style={styles.itemBy} numberOfLines={1}>
-              {mine ? '我' : item.requesterName}点的
-            </Text>
+            {!mine ? (
+              <Text style={styles.itemBy} numberOfLines={1}>
+                {item.requesterName} 点的
+              </Text>
+            ) : null}
             {item.remark ? (
               <Text style={styles.itemRemark} numberOfLines={2}>
                 口味：{item.remark}
@@ -249,23 +251,25 @@ export function OrderFullCard({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`修改 ${item.dishName} 的口味`}
-                  hitSlop={6}
                   onPress={() => setSheet({ kind: 'ITEM_REMARK', item, remark: item.remark ?? '' })}
-                  style={styles.miniAction}
+                  style={styles.miniActionTouch}
                 >
-                  <Pencil size={11} strokeWidth={2.4} color={colors.inkSoft} />
-                  <Text style={styles.miniActionText}>改口味</Text>
+                  <View style={styles.miniAction}>
+                    <Pencil size={11} strokeWidth={2.4} color={colors.inkSoft} />
+                    <Text style={styles.miniActionText}>改口味</Text>
+                  </View>
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`撤回 ${item.dishName}`}
-                  hitSlop={6}
                   onPress={() => {
                     void confirmWithdraw(item);
                   }}
-                  style={styles.miniAction}
+                  style={styles.miniActionTouch}
                 >
-                  <Text style={[styles.miniActionText, styles.miniActionDanger]}>撤回</Text>
+                  <View style={styles.miniAction}>
+                    <Text style={[styles.miniActionText, styles.miniActionDanger]}>撤回</Text>
+                  </View>
                 </Pressable>
               </View>
             ) : null}
@@ -297,19 +301,24 @@ export function OrderFullCard({
           <Text style={styles.chefName} numberOfLines={1}>
             {order.chefNickname ?? chefName ?? '大厨'}掌勺 · {mealSlotLabel(order.mealDate, order.mealType)}
           </Text>
-          <Text style={[typography.caption, styles.progressText]} numberOfLines={1}>
-            {ORDER_PROGRESS_COPY[order.status]}
-          </Text>
+          <View style={styles.progressRow}>
+            <Text style={[typography.caption, styles.progressText]} numberOfLines={1}>
+              {ORDER_PROGRESS_COPY[order.status]}
+            </Text>
+            {(order.tasteTags ?? [])
+              .filter((tag) => tag.trim().length > 0)
+              .map((tag) => (
+                <TagBadge key={tag} label={tag} tone="muted" />
+              ))}
+          </View>
         </View>
         <OrderStatusTag status={order.status} />
       </View>
 
-      {/* ② 人数 / 口味 + 综合建议时间（多人明细可展开） */}
-      <DiningMetaBar
-        dinersCount={hideDinersCount ? null : order.dinersCount}
-        tasteTags={order.tasteTags}
-        compact
-      />
+      {/* ② 人数（仅详情页展示）+ 综合建议时间 */}
+      {!hideDinersCount ? (
+        <DiningMetaBar dinersCount={order.dinersCount} compact />
+      ) : null}
       <ServeTimePlanBar
         plan={order.serveTimePlan ?? null}
         fallbackServeTime={order.expectedServeTime ?? null}
@@ -382,14 +391,17 @@ export function OrderFullCard({
         <View style={styles.wishLines}>
           {wishes.map((wish) => (
             <View key={wish.id} style={styles.wishBlock}>
-              <Text style={styles.wishLine} numberOfLines={1}>
-                ✨ {wish.requesterId === userId ? '我' : wish.requesterName}的心愿：{wish.dishName}
-                {wish.status === 'ACCEPTED'
-                  ? ' · 大厨记下了'
-                  : wish.status === 'DECLINED'
-                    ? ' · 大厨说下次做'
-                    : ' · 等大厨回复'}
-              </Text>
+              <View style={styles.wishTitleRow}>
+                <Sparkles size={13} strokeWidth={1.85} color={colors.amber} />
+                <Text style={styles.wishLine} numberOfLines={1}>
+                  {wish.requesterId === userId ? '我' : wish.requesterName}的心愿：{wish.dishName}
+                  {wish.status === 'ACCEPTED'
+                    ? ' · 大厨记下了'
+                    : wish.status === 'DECLINED'
+                      ? ' · 下次做'
+                      : ' · 待回复'}
+                </Text>
+              </View>
               {wish.replyNote?.trim().length ? (
                 <Text style={styles.wishReply} numberOfLines={2}>
                   大厨回复：{wish.replyNote}
@@ -448,7 +460,7 @@ export function OrderFullCard({
             ? '这一餐已经收尾，等下一顿再点吧。'
             : unratedCount > 0
               ? `还有 ${unratedCount} 道菜待评价 · 剩 ${daysLeft} 天自动默认好评`
-              : '我点的菜已全部评价 ✓'}
+              : '我点的菜已全部评价'}
         </Text>
       ) : null}
 
@@ -460,7 +472,8 @@ export function OrderFullCard({
             onPress={() => onGoKitchen(order.id)}
             style={styles.kitchenLink}
           >
-            <Text style={styles.kitchenLinkText}>去厨房处理这一单 →</Text>
+            <Text style={styles.kitchenLinkText}>去厨房处理这一单</Text>
+            <ChevronRight size={14} strokeWidth={2} color={colors.cinnabar} />
           </Pressable>
         ) : null
       ) : null}
@@ -559,7 +572,7 @@ const styles = StyleSheet.create({
   chefBadge: {
     width: 34,
     height: 34,
-    borderRadius: 17,
+    borderRadius: radius.sm,
     backgroundColor: colors.cinnabar,
     alignItems: 'center',
     justifyContent: 'center',
@@ -580,6 +593,12 @@ const styles = StyleSheet.create({
     lineHeight: 24,
     fontWeight: '700',
     color: colors.ink,
+  },
+  progressRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
   },
   progressText: {
     color: colors.cinnabar,
@@ -652,17 +671,20 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.xs,
-    marginTop: 2,
+    marginTop: -2,
+  },
+  miniActionTouch: {
+    minHeight: 44,
+    justifyContent: 'center',
   },
   miniAction: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
+    gap: 4,
     paddingHorizontal: 8,
-    paddingVertical: 3,
-    minHeight: 24,
+    paddingVertical: 5,
     justifyContent: 'center',
-    borderRadius: radius.pill,
+    borderRadius: radius.xs,
     borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgCard,
@@ -698,7 +720,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    minHeight: 36,
+    minHeight: 44,
     paddingVertical: 4,
   },
   rejectLine: {
@@ -714,9 +736,15 @@ const styles = StyleSheet.create({
     paddingTop: space.sm,
   },
   wishBlock: {
-    gap: 1,
+    gap: 2,
+  },
+  wishTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
   },
   wishLine: {
+    flex: 1,
     fontFamily: fonts.body,
     fontSize: 13,
     lineHeight: 18,
@@ -727,7 +755,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 16,
     color: colors.inkSoft,
-    paddingLeft: 14,
+    paddingLeft: 18,
   },
   noteBox: {
     borderRadius: radius.sm,
@@ -783,8 +811,11 @@ const styles = StyleSheet.create({
     color: colors.moss,
   },
   kitchenLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
     alignSelf: 'flex-start',
-    paddingVertical: 2,
+    minHeight: 44,
   },
   kitchenLinkText: {
     fontFamily: fonts.body,

@@ -1,16 +1,13 @@
 /**
- * v2.4 本餐忌口提醒条（厨房看板 / 常亮做菜页共用）。
- *
- * 设计约束来自 docs/07 §4.5 与 §5.2：
- *  - **零噪点**：`hasAlerts === false` 时直接 `return null`，一个像素都不占。
- *    家里没人设忌口却挂一行「暂无忌口」是最典型的冗余提示。
- *  - 克制：暖琥珀底色 + 一行小字，最多列 4 项（再多就「等 N 项」），
- *    不抢主按钮的注意力——它是「别放香菜」的提醒，不是警告。
+ * 本餐忌口提醒条（v3.0 宣纸左侧印标条，厨房看板 / 常亮做菜页共用）：
+ * 零噪点：无忌口时 return null；有忌口时用无外框淡染纸井 + 左侧 3px 秋香竖标 + lucide 图标，
+ * 避免在卡片内部再套一层粗边框盒子。
  */
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import type { DietaryAlertSummary } from '@eatzy/shared';
+import { AlertCircle } from 'lucide-react-native';
 
-import { colors, fonts, hairline, radius, space } from '../theme/tokens';
+import { colors, fonts, radius, space } from '../theme/tokens';
 
 export interface DietaryAlertBarProps {
   alerts?: DietaryAlertSummary | null;
@@ -20,14 +17,13 @@ export interface DietaryAlertBarProps {
 }
 
 export function DietaryAlertBar({ alerts, style, large = false }: DietaryAlertBarProps) {
-  // 无忌口 → 完全不渲染（零噪点硬要求）
   if (!alerts?.hasAlerts) {
     return null;
   }
   const parts = [...alerts.tags, ...alerts.notes];
   const shown = parts.slice(0, 4);
   const more = parts.length - shown.length;
-  const text = `⚠️ 本餐忌口：${shown.join(' · ')}${more > 0 ? ` 等 ${parts.length} 项` : ''}`;
+  const text = `本餐忌口：${shown.join('、')}${more > 0 ? ` 等 ${parts.length} 项` : ''}`;
 
   return (
     <View
@@ -35,6 +31,13 @@ export function DietaryAlertBar({ alerts, style, large = false }: DietaryAlertBa
       accessibilityLabel={`本餐忌口提醒：${parts.join('、')}`}
       style={[styles.bar, large ? styles.barLarge : null, style]}
     >
+      <View style={styles.accentRule} />
+      <AlertCircle
+        size={large ? 18 : 15}
+        strokeWidth={1.9}
+        color={colors.amber}
+        style={styles.icon}
+      />
       <Text
         style={[styles.text, large ? styles.textLarge : null]}
         numberOfLines={large ? 3 : 2}
@@ -47,18 +50,34 @@ export function DietaryAlertBar({ alerts, style, large = false }: DietaryAlertBa
 
 const styles = StyleSheet.create({
   bar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
     backgroundColor: colors.amberWash,
-    borderRadius: radius.md,
-    borderWidth: hairline,
-    borderColor: colors.amber,
-    paddingHorizontal: space.sm,
-    paddingVertical: 6,
+    borderRadius: radius.sm,
+    paddingVertical: 8,
+    paddingRight: space.sm,
+    paddingLeft: 11,
+    overflow: 'hidden',
   },
   barLarge: {
-    paddingHorizontal: space.md,
-    paddingVertical: space.xs,
+    paddingVertical: space.sm,
+    paddingRight: space.md,
+    paddingLeft: 14,
+  },
+  accentRule: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 3,
+    backgroundColor: colors.amber,
+  },
+  icon: {
+    flexShrink: 0,
   },
   text: {
+    flex: 1,
     fontFamily: fonts.body,
     fontSize: 13,
     lineHeight: 19,

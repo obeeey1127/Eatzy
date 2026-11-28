@@ -20,6 +20,7 @@
 import { Redirect, useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
+import { Flame, Lock, Plus, UtensilsCrossed } from 'lucide-react-native';
 import {
   MEAL_CUTOFF_TIMES,
   MEAL_TYPES,
@@ -662,16 +663,24 @@ export default function OrdersScreen() {
   // ---------------------------------------------------------------- 吸底入口
 
   // 需求 2：明确选了「不回家吃」就不再在底部挂一句唠叨，底部保持干净
-  const footerStatus =
+  const footerStatusKind: 'ENDED' | 'APPROVED' | 'LOCKED' | null =
     myStatus !== 'DINING'
       ? null
       : selectedSlotState.ended
-        ? '这一餐已经结束'
+        ? 'ENDED'
         : selectedOrder?.status === 'APPROVED'
-          ? '🔥 大厨已开火，无法再加菜'
+          ? 'APPROVED'
           : selectedOrder?.status === 'LOCKED'
-            ? '🔒 大厨已锁单，不能再加菜'
+            ? 'LOCKED'
             : null;
+  const footerStatus =
+    footerStatusKind === 'ENDED'
+      ? '这一餐已经结束'
+      : footerStatusKind === 'APPROVED'
+        ? '大厨已开火，无法再加菜'
+        : footerStatusKind === 'LOCKED'
+          ? '大厨已锁单，不能再加菜'
+          : null;
 
   return (
     <View style={styles.screenWrap}>
@@ -733,8 +742,14 @@ export default function OrdersScreen() {
               />
             ) : (
               <Button
-                // 需求 4：按钮直接点名「为哪一餐点菜 / 给哪一餐加菜」
-                label={isAppendHere ? `＋ 给${slotLabel}加菜` : `🍽️ 为${slotLabel}点菜`}
+                label={isAppendHere ? `给${slotLabel}加菜` : `为${slotLabel}点菜`}
+                leftIcon={
+                  isAppendHere ? (
+                    <Plus size={17} strokeWidth={2.1} color={colors.onCinnabar} />
+                  ) : (
+                    <UtensilsCrossed size={16} strokeWidth={1.9} color={colors.onCinnabar} />
+                  )
+                }
                 size="lg"
                 fullWidth
                 onPress={() => openSheet('MENU')}
@@ -742,6 +757,11 @@ export default function OrdersScreen() {
             )
           ) : footerStatus ? (
             <View style={styles.footerStatus}>
+              {footerStatusKind === 'APPROVED' ? (
+                <Flame size={15} strokeWidth={1.9} color={colors.cinnabar} />
+              ) : footerStatusKind === 'LOCKED' ? (
+                <Lock size={14} strokeWidth={1.9} color={colors.inkMuted} />
+              ) : null}
               <Text style={styles.footerStatusText} numberOfLines={1}>
                 {footerStatus}
               </Text>
@@ -991,7 +1011,7 @@ function MealBoard({
               ? '这一餐已经吃完收尾了，看看下一餐想吃点什么。'
               : `${MEAL_TYPE_LABELS[mealType]}截单时间是 ${MEAL_CUTOFF_TIMES[mealType]}，下次记得早点说。`}
           </Text>
-          <Button label="去点下一餐 →" size="md" fullWidth onPress={onGoNextMeal} />
+          <Button label="去点下一餐" size="md" fullWidth onPress={onGoNextMeal} />
         </Card>
       ) : null}
 
@@ -1036,13 +1056,15 @@ const styles = StyleSheet.create({
   muted: {
     color: colors.inkMuted,
   },
-  // 吸底「不能点菜」的状态行：替代按钮，避免误以为还能加菜
   footerStatus: {
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 6,
+    minHeight: 44,
     paddingHorizontal: space.md,
     paddingVertical: 10,
-    borderRadius: radius.pill,
+    borderRadius: radius.control,
     borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgSunken,

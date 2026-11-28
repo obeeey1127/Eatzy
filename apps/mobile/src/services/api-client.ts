@@ -78,12 +78,16 @@ export type AnySchema<T> = z.ZodType<T, z.ZodTypeDef, unknown>;
 
 export type QueryValue = string | number | boolean | null | undefined;
 
+export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+
 export interface ApiRequestConfig {
   method?: HttpMethod;
   body?: unknown;
   query?: Record<string, QueryValue>;
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  /** 单次请求超时毫秒数，默认 15000ms；传 0 或负数可关闭超时 */
+  timeoutMs?: number;
   /** 登录/注册类接口不携带 Bearer，也不触发 401 刷新 */
   anonymous?: boolean;
   /** refresh 接口自身使用，避免递归刷新 */
@@ -268,34 +272,89 @@ async function performRequest<T>(
     headers.Authorization = `Bearer ${accessToken}`;
   }
 
-  let response: Response;
-  try {
-    response = await fetch(buildUrl(route, requestConfig.query), {
-      method,
-      headers,
-      body: requestConfig.body === undefined ? undefined : JSON.stringify(requestConfig.body),
-      signal: requestConfig.signal,
-    });
-  } catch {
-    throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '网络不太好，稍后再试一次', 0);
-  }
+  const timeoutMs = requestConfig.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const controller = new AbortController();
+  const callerSignal = requestConfig.signal;
+  let timedOut = false;
 
-  // 401 静默刷新：只重试一次，且 refresh 请求自身不再触发刷新
-  if (
-    response.status === 401 &&
-    allowRefresh &&
-    !requestConfig.skipAuthRefresh &&
-    !requestConfig.anonymous &&
-    !isRetry
-  ) {
-    config.onUnauthorized?.();
-    const refreshed = await refreshTokens();
-    if (refreshed) {
-      return performRequest(route, requestConfig, schema, false, true);
+  const onCallerAbort = () => {
+    controller.abort();
+  };
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort();
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
     }
   }
 
-  const raw = await response.text();
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  if (timeoutMs > 0) {
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+  const cleanup = () => {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    if (callerSignal) {
+      callerSignal.removeEventListener('abort', onCallerAbort);
+    }
+  };
+
+  let response: Response;
+  let raw: string;
+  try {
+    try {
+      response = await fetch(buildUrl(route, requestConfig.query), {
+        method,
+        headers,
+        body: requestConfig.body === undefined ? undefined : JSON.stringify(requestConfig.body),
+        signal: controller.signal,
+      });
+    } catch {
+      if (timedOut) {
+        throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '请求超时了，检查一下网络再试', 0);
+      }
+      if (callerSignal?.aborted) {
+        throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '请求已取消', 0);
+      }
+      throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '网络不太好，稍后再试一次', 0);
+    }
+
+    // 401 静默刷新：只重试一次，且 refresh 请求自身不再触发刷新
+    if (
+      response.status === 401 &&
+      allowRefresh &&
+      !requestConfig.skipAuthRefresh &&
+      !requestConfig.anonymous &&
+      !isRetry
+    ) {
+      cleanup();
+      config.onUnauthorized?.();
+      const refreshed = await refreshTokens();
+      if (refreshed) {
+        return performRequest(route, requestConfig, schema, false, true);
+      }
+    }
+
+    try {
+      raw = await response.text();
+    } catch {
+      if (timedOut) {
+        throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '请求超时了，检查一下网络再试', 0);
+      }
+      if (callerSignal?.aborted) {
+        throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '请求已取消', 0);
+      }
+      throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '读取响应失败，稍后再试一次', 0);
+    }
+  } finally {
+    cleanup();
+  }
   if (!response.ok) {
     throw parseError(response.status, raw);
   }

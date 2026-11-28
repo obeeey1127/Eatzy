@@ -26,6 +26,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { Camera, Image as ImageIcon, UtensilsCrossed } from 'lucide-react-native';
 import { MEAL_SLOT_LIMITS, type MealPhoto, type MealType } from '@eatzy/shared';
 
 import { confirmDestructive } from '../services/confirm';
@@ -275,7 +276,8 @@ export function MealPhotoUploadBody({
               pressed || picking ? styles.pickPressed : null,
             ]}
           >
-            <Text style={styles.pickPrimaryText}>📷 拍一张</Text>
+            <Camera size={16} strokeWidth={1.75} color={colors.cinnabar} />
+            <Text style={styles.pickPrimaryText}>拍一张</Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -289,7 +291,8 @@ export function MealPhotoUploadBody({
               pressed || picking ? styles.pickPressed : null,
             ]}
           >
-            <Text style={styles.pickText}>🖼 从相册选</Text>
+            <ImageIcon size={16} strokeWidth={1.75} color={colors.inkSoft} />
+            <Text style={styles.pickText}>从相册选</Text>
           </Pressable>
         </View>
       )}
@@ -470,8 +473,8 @@ export function MealPhotoSheet({
     mode === 'UPLOAD'
       ? full
         ? `这一餐已经记满 ${limit} 张，先删一张再传`
-        : `${mealSlotLabel(mealDate, mealType)} · 还能再记 ${limit - slotPhotos.length} 张`
-      : `${mealSlotLabel(mealDate, mealType)} · ${
+        : `${mealSlotLabel(mealDate, mealType)}，还能再记 ${limit - slotPhotos.length} 张`
+      : `${mealSlotLabel(mealDate, mealType)}，${
           slotPhotos.length > 1 ? `${slotPhotos.length} 张可切换` : '家里这一餐的实拍'
         }`;
 
@@ -524,10 +527,13 @@ export function MealPhotoSheet({
           <View style={styles.metaRow}>
             <Text style={styles.metaName}>{current.uploaderNickname}</Text>
             {current.dishId ? (
-              <Text style={[typography.caption, styles.dishTag]} numberOfLines={1}>
-                {/* 菜被删除后仍要如实说明，而不是留一个空白标签或直接报错 */}
-                🍽 {dishExists(current.dishId) ? current.dishName ?? '这道菜' : '原菜品已删除'}
-              </Text>
+              <View style={styles.dishTagRow}>
+                <UtensilsCrossed size={13} strokeWidth={1.75} color={colors.cinnabar} />
+                <Text style={[typography.caption, styles.dishTag]} numberOfLines={1}>
+                  {/* 菜被删除后仍要如实说明，而不是留一个空白标签或直接报错 */}
+                  {dishExists(current.dishId) ? current.dishName ?? '这道菜' : '原菜品已删除'}
+                </Text>
+              </View>
             ) : null}
             <Text style={[typography.caption, styles.time]}>
               {formatPhotoTime(current.createdAt)}
@@ -601,16 +607,17 @@ const styles = StyleSheet.create({
     // 真实 44pt：浮层里也是按钮，同样不能靠 hitSlop
     minHeight: touch.min + 8,
     flex: 1,
-    borderRadius: radius.md,
-    borderWidth: hairline,
-    borderColor: colors.line,
+    flexDirection: 'row',
+    gap: 6,
+    borderRadius: radius.control,
     backgroundColor: colors.bgSunken,
     alignItems: 'center',
     justifyContent: 'center',
   },
   pickPrimary: {
     backgroundColor: colors.cinnabarWash,
-    borderColor: colors.cinnabar,
+    borderWidth: hairline,
+    borderColor: colors.cinnabarLine,
   },
   pickPressed: {
     opacity: 0.8,
@@ -641,15 +648,13 @@ const styles = StyleSheet.create({
     minHeight: touch.min,
     alignSelf: 'flex-start',
     paddingHorizontal: space.sm,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
+    borderRadius: radius.control,
     backgroundColor: colors.bgSunken,
     alignItems: 'center',
     justifyContent: 'center',
   },
   pillPressed: {
-    backgroundColor: colors.cinnabarWash,
+    backgroundColor: colors.bgPressed,
   },
   pillText: {
     fontFamily: fonts.body,
@@ -671,14 +676,13 @@ const styles = StyleSheet.create({
   chip: {
     minHeight: touch.min,
     paddingHorizontal: space.sm,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    backgroundColor: colors.bgCard,
+    borderRadius: radius.sm,
+    backgroundColor: colors.bgSunken,
     justifyContent: 'center',
   },
   chipActive: {
-    borderColor: colors.cinnabar,
+    borderWidth: hairline,
+    borderColor: colors.cinnabarLine,
     backgroundColor: colors.cinnabarWash,
   },
   chipPressed: {
@@ -699,7 +703,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.sm,
     minHeight: 72,
@@ -707,6 +711,8 @@ const styles = StyleSheet.create({
   },
   counter: {
     alignSelf: 'flex-end',
+    fontFamily: fonts.num,
+    fontVariant: ['tabular-nums'],
     color: colors.inkMuted,
   },
   hero: {
@@ -749,12 +755,20 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.ink,
   },
+  dishTagRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 1,
+  },
   dishTag: {
     color: colors.cinnabar,
     flexShrink: 1,
   },
   time: {
     marginLeft: 'auto',
+    fontFamily: fonts.num,
+    fontVariant: ['tabular-nums'],
     color: colors.inkMuted,
   },
   caption: {
@@ -771,16 +785,15 @@ const styles = StyleSheet.create({
   actionPill: {
     minHeight: touch.min,
     paddingHorizontal: space.md,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
+    borderRadius: radius.control,
     backgroundColor: colors.bgSunken,
     alignItems: 'center',
     justifyContent: 'center',
   },
   dangerPill: {
-    borderColor: colors.cinnabar,
-    backgroundColor: colors.bgCard,
+    borderWidth: hairline,
+    borderColor: colors.cinnabarLine,
+    backgroundColor: colors.cinnabarWash,
   },
   actionText: {
     fontFamily: fonts.body,

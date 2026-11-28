@@ -1,16 +1,16 @@
 # Eatzy（易吃）项目状态总览
 
 > **维护人**：Antigravity（🎖️ 指挥官）
-> **最后更新**：2026-11-27
+> **最后更新**：2026-11-28
 
 ## 1. 当前阶段
 
-- **当前状态**：`✅ v2.4 Wave A + Wave B 家庭生活化进阶与餐桌日记全栈交付（本餐/全天外出聚餐 DINE_OUT + 写入记录页与餐后补记 / 今日有客 +N 人临时调上限 / 大厨今日推荐清冰箱 0 点自然失效置顶 / 成员常驻忌口档案与厨房汇总 / 记录页「照这顿点」再来一顿 / 买菜清单「顺路带菜」与弱网离线打勾同步队列 / 出锅实拍打卡与家庭餐桌日记相册 + 一键设菜品封面 + 全量 Claude 双轮终审 0 P0 / 0 P1 放行）验收放行`
+- **当前状态**：`🔄 v3.0 Hallmark 全量新中式视觉重塑 + 第一批工程收口冲刺已完成并通过全套本地验证（当前位于 main 基线 1436f2d 之上未提交，待审核 bot 独立终审 PASS 后做本地 v3.0 里程碑提交）`
 - **交付成果总览**：
-  - **架构与设计文档**：`docs/requirements.md`、`docs/01-architecture.md` ~ `docs/05-single-chef-handover-spec.md`、`docs/phase3-review.md`、`docs/retrospective-mvp.md` ✅
-  - **共享契约（`@eatzy/shared`）**：20+ 组枚举、39 错误码（新增 `E4011` 食客未确认回家吃饭禁点餐）、餐次出勤 RSVP（`ATTENDANCE_STATUSES` / `MealSlotAttendance` / `WS_EVENTS.MEAL_ATTENDANCE_UPDATED`）、`OrderItem.dishCoverUrl`（**11/11 单测通过**）✅
-  - **后端服务（`@eatzy/server`）**：17 表 Drizzle Schema + PG16 `0000_init.sql` ~ `0006_meal_attendance.sql` 增量迁移、`GET/PUT /v1/families/:fid/meal-attendance` 就餐确认与实时同步活跃订单 `dinersCount`（大厨默认吃饭保底 ≥ 1）、`O2` 食客 `E4011` 点餐门禁、订单菜品批量回填 `dishCoverUrl`（**18 文件 / 324 单测全绿**）✅
-  - **移动端 App（`@eatzy/mobile` · Expo SDK 58 / RN 0.88.1 / React 19.3）**：全角色统一 4 Tab（大厨 `厨房/记录/菜库/我的` · 食客 `三餐/记录/我的菜库/我的`）、厨房移除顶部加菜并支持卡片内从菜库选菜或新建菜品、食客在「三餐」一站式确认回家吃饭→浏览图文菜单与挑菜选口味→无人数填项的新版 3 步向导提交、跨端大胶囊跟手滑动与三端打包验证通过（**`tsc` 0 错 + `expo-doctor` 20/20 + Android / iOS / Web 三端真实打包通过**）✅
+  - **架构与设计文档**：`DESIGN.md`（根目录 v3.0 新中式设计系统规范）、`docs/HANDOFF.md`、`docs/requirements.md`、`docs/01-architecture.md` ~ `docs/07-v24-family-enhancements.md`、`docs/phase3-review.md`、`docs/retrospective-mvp.md` ✅
+  - **共享契约（`@eatzy/shared`）**：20+ 组枚举、完整错误码（至 `E4020`）、餐次出勤 RSVP / 多人开饭时间 / 同城常住点菜上限 / 外出聚餐 / 忌口档案 / 餐桌日记相册全量 Zod 契约与纯规则（**2 文件 / 22 单测全绿 + `tsc` 0 错**）✅
+  - **后端服务（`@eatzy/server`）**：Drizzle Schema + PG16 `0000_init.sql` ~ `0011_v24_meal_photos.sql` 全量增量迁移、双仓储、WS 实时事件与隐私隔离（**23 文件 / 439 单测全绿 + `tsc` 0 错 + `nest build` 通过**）✅
+  - **移动端 App（`@eatzy/mobile` · Expo SDK 58 / RN 0.88.1 / React 19.3）**：全角色统一 4 Tab，全部 27 条路由与 38+ 组件完成 **v3.0 Hallmark「宣纸餐账」新中式全量视觉重塑**（`#F4EFE4` 宣纸底色 + 端方印章几何 + 零运行时 Emoji + `kitchen.tsx` 餐次计划与开饭时间简报重构），并完成第一批工程收口（`OfflineBanner` 安全区与图标、`HandoverBanner` 跨端确认防重入、根级 `ErrorBoundary`、JSON API 15s 默认超时、`ToastHost` 顶部安全区悬浮避让与全量运行时 Emoji 清零、交互热区 ≥ 44pt 补齐、`app.json` 原生底色对齐 `#F4EFE4`；**`tsc` 0 错 + Android / iOS / Web 三端真实打包通过**）✅
   - **合规静态页与运维部署**：零外链响应式《隐私政策》《用户协议》（`legal/`）、上架与保活文案（`assets/`）、4GB 腾讯云 + Tailscale + Cloudflare 灰云 8443/443 一键部署套件与 10 项上架前替换清单（`deploy/`）✅
 
 ---
@@ -44,6 +44,7 @@
 | v2.3-已点菜免问与异地常住上限与菜库胶囊重设计 | 当前食客本餐已点菜不再展示「回家吃饭吗」询问区 + 记录页移除底部「今天」胶囊与弹窗「回到今天」+ 后端按请求 IP 脱敏解析城市（纯 JS `ip2region-ts` 约 4MB 常驻 / 反代头 URL 解码 / 三层私网与 CGNAT 防误杀 / 零裸 IP 落库与回传）+ 异地禁选「这顿不回」（`E4017`）+ 连续 ≥7 天长期异地移出常住人数 + 家庭同城常住人数决定点菜道数上限（`E4016`，团聚临时 `+1`，心愿菜不占名额）+ 我的菜库横向滚动新中式分类胶囊条重设计 | Antigravity + Claude + Pi | ✅ **已验收放行** | `@eatzy/shared`（`ed36b82`，21/21）+ `@eatzy/server`（`adb85fd`，`0009` 迁移 + 21 文件 394 单测全绿）+ `@eatzy/mobile`（`656f2c2`，Claude T-049 终审 1 P0 + 1 P1 + 5 P2 + 多项 P3 全量收口，`tsc` 0 错 + Android / iOS / Web 三端打包全绿） |
 | v2.3.1-实测交互修复与完成出餐崩溃根治 | 点菜卡片点击「＋」直接弹口味选择卡片，关闭口味/子视图退回菜单保草稿 + 移除三餐卡片无意义「⋯」按钮 + 顶部「本餐 N 人回家」支持点击内联展开完整回家/不回/未表态/异地名单（全态 ≥44pt 热区）+ 顶部条去括号人名冗余 + 新增 `notifications-safe.ts` 先用 `requireOptionalNativeModule` 探活全量 `expo-notifications`/`ExpoApplication` 原生模块并清理运行中倒计时，彻底根治多倒计时点击完成出餐红屏 | Antigravity + Pi + Claude | ✅ **已验收放行** | `@eatzy/mobile`（`22226e5` + `d38e093`，Claude T-051 终审 0 P0 / 1 P1 + P2/P3 全部收口，`tsc` 0 错 + Android / iOS / Web 三端打包全绿） |
 | v2.4-家庭生活化进阶与餐桌日记（Wave A + Wave B） | **Wave A（6 项）**：单餐次/全天外出聚餐（`O22–O25`、二次确认取消未开火单通知全家、三餐隐藏点菜/RSVP、写入记录页支持餐后补记、随时撤销）+ 大厨「今日有客 +N 人」临时调上限与人数同步 + 大厨「今日推荐 / 清冰箱」0 点自然失效置顶（`D8`）+ 家庭成员常驻忌口档案与厨房/做菜页汇总（`A11`、注销清空）+ 记录页「照这顿点」再来一顿 + 买菜清单「顺路带菜」与弱网离线打勾同步队列（去重/退避/终态丢弃/WS 本地优先）；**Wave B**：出锅实拍打卡与家庭餐桌日记相册（`O26–O29`、`0011` 迁移、sharp/WebP 6 张上限、做菜页单 Modal 步骤机、一键设为菜品封面、防裂图与注销孤儿文件清理） | Antigravity + Claude + Pi | ✅ **已验收放行** | [07-v24-family-enhancements.md](./07-v24-family-enhancements.md) + `@eatzy/shared`（`784af07`，22/22）+ `@eatzy/server`（Wave A `99870af` + Wave B `18d394c`，`0010`/`0011` 迁移 + **23 文件 439 单测全绿**）+ `@eatzy/mobile`（Wave A `6de6152` + Wave B，Claude T-056/T-058/T-060/T-062 双轮终审 **0 P0 / 0 P1 放行**，`tsc` 0 错 + Android / iOS / Web 三端打包全绿） |
+| v3.0-Hallmark全量视觉重塑与第一批收口 | **全量新中式视觉重塑**（`DESIGN.md` + `tokens.ts` `#F4EFE4` 宣纸底色/朱砂红/端方印章几何，覆盖全部 27 条路由与 38+ 组件，`kitchen.tsx` 餐次计划与开饭时间简报重构）+ **第一批收口冲刺**（`OfflineBanner` 安全区与 `WifiOff` 图标、`HandoverBanner` 迁 `confirmAction` 防 Web 失效与防重入、根级 `ErrorBoundary`、JSON API 15s 默认超时、`ToastHost` 顶部悬浮避让与全量运行时 Emoji 清零、交互热区补齐 `minHeight: 44`、`app.json` 原生底色对齐 `#F4EFE4`） | Antigravity | 🔄 **待审核 bot 终审后提交** | [DESIGN.md](../DESIGN.md) + `@eatzy/mobile`（未提交工作区，基线 `1436f2d`；全栈 `tsc` 0 错 + shared 22/22 + server 439/439 + Web / iOS / Android 三端导出全绿） |
 | Phase 5 | 腾讯云 4G 实机部署、真机联调与 APK 分发 | 用户 + Antigravity | ⏳ 待启动 | 按用户指令暂不上真机部署，随时可启动 |
 
 ---

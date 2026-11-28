@@ -10,6 +10,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Linking, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { ChevronDown, ChevronUp } from 'lucide-react-native';
 
 import { Button, Card, StackScaffold, TagBadge } from '../../src/components';
 import {
@@ -214,7 +215,7 @@ export default function NotificationSettingsScreen() {
               accessibilityRole="button"
               accessibilityState={{ expanded }}
               onPress={() => setExpandedGuideId(expanded ? null : guide.id)}
-              style={styles.guideHeader}
+              style={({ pressed }) => [styles.guideHeader, pressed ? styles.guidePressed : null]}
             >
               <View style={styles.guideHeaderText}>
                 <View style={styles.guideTitleRow}>
@@ -225,7 +226,11 @@ export default function NotificationSettingsScreen() {
                   {guide.osNames.slice(0, 3).join(' / ')} · {guide.steps.length} 步
                 </Text>
               </View>
-              <Text style={styles.chevron}>{expanded ? '▴' : '▾'}</Text>
+              {expanded ? (
+                <ChevronUp size={18} strokeWidth={1.75} color={colors.inkMuted} />
+              ) : (
+                <ChevronDown size={18} strokeWidth={1.75} color={colors.inkMuted} />
+              )}
             </Pressable>
             {expanded ? (
               <View style={styles.guideBody}>
@@ -346,6 +351,9 @@ const styles = StyleSheet.create({
     padding: space.md,
     minHeight: 60,
   },
+  guidePressed: {
+    backgroundColor: colors.bgSunken,
+  },
   guideHeaderText: {
     flex: 1,
     gap: 2,
@@ -361,11 +369,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     color: colors.ink,
-  },
-  chevron: {
-    fontFamily: fonts.num,
-    fontSize: 14,
-    color: colors.inkMuted,
   },
   guideBody: {
     paddingHorizontal: space.md,
@@ -386,6 +389,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.cinnabar,
     minWidth: 16,
+    fontVariant: ['tabular-nums'],
   },
   stepText: {
     flex: 1,

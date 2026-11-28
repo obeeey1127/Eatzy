@@ -1951,7 +1951,7 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
         (item) => item.status !== 'REJECTED',
       ).length;
       if (items.length > 0 && existingActive + items.length > dishLimit) {
-        fail('E4016', `本餐最多点 ${dishLimit} 道菜，想加可以点「✨ 许愿」`);
+        fail('E4016', `本餐最多点 ${dishLimit} 道菜，想加可以点「许愿」`);
       }
 
       // v1.4 O2：一顿饭里每样菜只能选一次。
@@ -2384,7 +2384,7 @@ export function createMockTransport(options: MockTransportOptions = {}): MockTra
               ? quickTags.join(' · ')
               : rating === 'AVERAGE'
                 ? '一般般，下次换个做法试试'
-                : '👍 好吃再做',
+                : '好吃再做',
         createdAt: now,
       };
       w.reviews = [review, ...w.reviews];

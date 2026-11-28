@@ -3,6 +3,8 @@
  * 非阻断式：绝不弹全屏遮罩，家人正在点菜时不该被抢走焦点。
  */
 import { StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { WifiOff } from 'lucide-react-native';
 
 import { colors, fonts, hairline, space } from '../theme/tokens';
 
@@ -15,13 +17,18 @@ export function OfflineBanner({
   visible,
   message = '网络不太好，正在重试…',
 }: OfflineBannerProps) {
+  const insets = useSafeAreaInsets();
+
   if (!visible) {
     return null;
   }
 
   return (
-    <View style={styles.root} accessibilityRole="alert">
-      <View style={styles.dot} />
+    <View
+      style={[styles.root, { paddingTop: Math.max(insets.top + 4, 7) }]}
+      accessibilityRole="alert"
+    >
+      <WifiOff size={14} strokeWidth={1.85} color={colors.amber} />
       <Text style={styles.text} numberOfLines={2}>
         {message}
       </Text>
@@ -36,15 +43,9 @@ const styles = StyleSheet.create({
     gap: space.xs,
     backgroundColor: colors.amberWash,
     borderBottomWidth: hairline,
-    borderBottomColor: colors.amber,
+    borderBottomColor: colors.amberLine,
     paddingHorizontal: space.md,
-    paddingVertical: 6,
-  },
-  dot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: colors.amber,
+    paddingBottom: 7,
   },
   text: {
     flexShrink: 1,

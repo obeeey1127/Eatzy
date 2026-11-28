@@ -39,7 +39,7 @@ export function EmptyState({
   return (
     <View style={[styles.root, style]}>
       <EatzyIllustration name={illustration} width={illustrationWidth} />
-      <Text style={[typography.h2, styles.title]}>{title}</Text>
+      <Text style={[typography.h1, styles.title]}>{title}</Text>
       {description ? (
         <Text style={[typography.body, styles.description]}>{description}</Text>
       ) : null}

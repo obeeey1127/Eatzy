@@ -8,10 +8,11 @@
  */
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Check } from 'lucide-react-native';
 import { DIETARY_AVOID_TAGS, MEAL_SLOT_LIMITS, type DietaryAvoidTag } from '@eatzy/shared';
 
 import { useAppStore } from '../store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../theme/tokens';
+import { colors, fonts, radius, space, touch, typography } from '../theme/tokens';
 import { BottomSheet } from './BottomSheet';
 import { Button } from './Button';
 
@@ -95,9 +96,14 @@ export function DietaryProfileSheet({ visible, onClose }: DietaryProfileSheetPro
         </>
       }
     >
-      <Text style={[typography.caption, styles.hint]}>
-        最多选 {MEAL_SLOT_LIMITS.dietaryTagsMax} 个 · 已选 {tags.length} 个
-      </Text>
+      <View style={styles.hintRow}>
+        <Text style={[typography.caption, styles.hint]}>
+          最多选 {MEAL_SLOT_LIMITS.dietaryTagsMax} 个
+        </Text>
+        <Text style={[typography.caption, styles.hintCount]}>
+          已选 {tags.length} 个
+        </Text>
+      </View>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -118,8 +124,9 @@ export function DietaryProfileSheet({ visible, onClose }: DietaryProfileSheetPro
                 pressed ? styles.chipPressed : null,
               ]}
             >
+              {active ? <Check size={14} strokeWidth={2.2} color={colors.onCinnabar} /> : null}
               <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
-                {active ? `✓ ${tag}` : tag}
+                {tag}
               </Text>
             </Pressable>
           );
@@ -147,8 +154,19 @@ export function DietaryProfileSheet({ visible, onClose }: DietaryProfileSheetPro
 }
 
 const styles = StyleSheet.create({
+  hintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
+  },
   hint: {
     color: colors.inkMuted,
+  },
+  hintCount: {
+    fontFamily: fonts.num,
+    fontVariant: ['tabular-nums'],
+    color: colors.inkSoft,
   },
   chipRow: {
     flexDirection: 'row',
@@ -157,18 +175,17 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   chip: {
-    minHeight: 44,
+    minHeight: touch.min,
+    flexDirection: 'row',
+    gap: 5,
     paddingHorizontal: space.sm,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgSunken,
     alignItems: 'center',
     justifyContent: 'center',
   },
   chipActive: {
     backgroundColor: colors.cinnabar,
-    borderColor: colors.cinnabar,
   },
   chipPressed: {
     opacity: 0.85,
@@ -192,7 +209,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.sm,
     minHeight: 72,
@@ -200,6 +217,8 @@ const styles = StyleSheet.create({
   },
   counter: {
     alignSelf: 'flex-end',
+    fontFamily: fonts.num,
+    fontVariant: ['tabular-nums'],
     color: colors.inkMuted,
   },
 });

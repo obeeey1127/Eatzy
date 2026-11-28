@@ -1,17 +1,18 @@
 /**
- * 全局轻量提示：底部 toast，不打断操作（§7 服务端错误 / 勾选撤销等都用它）。
- * ToastHost 挂在根布局，业务代码只调 store 的 showToast，不各自造弹窗。
+ * 全局轻量提示（v3.0 徽墨浮笺）：
+ * 深炭墨底 + 宣纸浅字 + 左侧细色标，与浅色宣纸页面清晰分离，不再跟白卡片混成一团。
  */
 import { useEffect, useRef } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { colors, fonts, radius, shadow, space } from '../theme/tokens';
 import { useAppStore, type ToastTone } from '../store/useAppStore';
 
 const TONE_ACCENT: Record<ToastTone, string> = {
-  info: colors.ink,
-  success: colors.moss,
-  warn: colors.amber,
+  info: colors.lineStrong,
+  success: colors.mossLine,
+  warn: colors.amberLine,
   error: colors.cinnabar,
 };
 
@@ -31,11 +32,12 @@ export function Toast({ message, tone = 'info' }: ToastProps) {
   );
 }
 
-/** 挂在 app/_layout.tsx，订阅 store 里的单条 toast */
+/** 挂在 app/_layout.tsx，订阅 store 里的单条 toast；顶部安全区下方悬浮，避免压住底部主操作栏 */
 export function ToastHost() {
+  const insets = useSafeAreaInsets();
   const toast = useAppStore((state) => state.toast);
   const dismissToast = useAppStore((state) => state.dismissToast);
-  const translateY = useRef(new Animated.Value(12)).current;
+  const translateY = useRef(new Animated.Value(-12)).current;
   const opacity = useRef(new Animated.Value(0)).current;
   const toastId = toast?.id ?? null;
 
@@ -43,7 +45,7 @@ export function ToastHost() {
     if (toastId == null) {
       return;
     }
-    translateY.setValue(12);
+    translateY.setValue(-12);
     opacity.setValue(0);
     Animated.parallel([
       Animated.timing(translateY, { toValue: 0, duration: 180, useNativeDriver: true }),
@@ -68,8 +70,11 @@ export function ToastHost() {
   }
 
   return (
-    <View style={styles.host} pointerEvents="none">
-      <Animated.View style={{ opacity, transform: [{ translateY }] }}>
+    <View
+      style={[styles.host, { top: Math.max(insets.top + 8, 52) }]}
+      pointerEvents="box-none"
+    >
+      <Animated.View pointerEvents="none" style={{ opacity, transform: [{ translateY }] }}>
         <Toast message={toast.message} tone={toast.tone} />
       </Animated.View>
     </View>
@@ -81,7 +86,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: 96,
+    zIndex: 100,
     alignItems: 'center',
     paddingHorizontal: space.lg,
   },
@@ -89,26 +94,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.sm,
-    backgroundColor: colors.bgCard,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: colors.line,
-    paddingVertical: space.sm,
+    backgroundColor: colors.ink,
+    borderRadius: radius.control,
+    paddingVertical: 11,
     paddingHorizontal: space.md,
-    maxWidth: 360,
+    maxWidth: 356,
     ...shadow.floating,
   },
   accent: {
-    width: 4,
-    height: 18,
-    borderRadius: 2,
+    width: 3,
+    height: 16,
+    borderRadius: 1.5,
   },
   text: {
     flexShrink: 1,
     fontFamily: fonts.body,
     fontSize: 14,
     lineHeight: 20,
-    color: colors.ink,
+    color: colors.onCinnabar,
+    fontWeight: '500',
   },
 });
 

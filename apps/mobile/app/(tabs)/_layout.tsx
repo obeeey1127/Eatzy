@@ -20,7 +20,7 @@
  */
 import { Redirect, Tabs } from 'expo-router';
 import { Platform, Pressable, StyleSheet, Text } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   BookIcon,
@@ -38,6 +38,8 @@ const toStroke = (value: unknown): string =>
   typeof value === 'string' ? value : colors.inkMuted;
 
 export default function TabsLayout() {
+  const insets = useSafeAreaInsets();
+  const bottomInset = Platform.OS === 'web' ? 0 : insets.bottom;
   const isHydrated = useAppStore((state) => state.isHydrated);
   const hasSeenOnboarding = useAppStore((state) => state.hasSeenOnboarding);
   const isAuthenticated = useAppStore((state) => state.isAuthenticated);
@@ -110,14 +112,31 @@ export default function TabsLayout() {
           backgroundColor: colors.bgCard,
           borderTopColor: colors.line,
           borderTopWidth: hairline,
+          height: 62 + bottomInset,
+          paddingTop: 0,
+          paddingBottom: bottomInset,
+        },
+        tabBarItemStyle: {
+          height: 60,
           paddingTop: 6,
+          paddingBottom: 6,
+          justifyContent: 'center',
+          alignItems: 'center',
         },
         tabBarLabelStyle: {
           fontFamily: fonts.body,
           fontSize: 11,
+          lineHeight: 15,
           fontWeight: '600',
+          marginTop: 2,
+          marginBottom: 0,
         },
-        tabBarIconStyle: { marginBottom: -2 },
+        tabBarIconStyle: {
+          width: 24,
+          height: 24,
+          marginTop: 0,
+          marginBottom: 0,
+        },
       }}
     >
       {/* ① 主工作台：大厨是厨房，食客是三餐 */}

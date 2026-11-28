@@ -7,6 +7,7 @@ import { useRouter } from 'expo-router';
 import * as AppleAuthentication from 'expo-apple-authentication';
 import { useEffect, useState } from 'react';
 import {
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -16,6 +17,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { ChevronRight, Eye, EyeOff } from 'lucide-react-native';
 import { LoginRequestSchema } from '@eatzy/shared';
 
 import { Button, ConsentRow, EatzyIllustration, FormField } from '../../src/components';
@@ -23,7 +25,7 @@ import { BRAND } from '../../src/content/onboarding';
 import { isMockMode } from '../../src/services/api-client';
 import { MOCK_DEMO_ACCOUNT } from '../../src/services/mock-data';
 import { selectMyRole, useAppStore } from '../../src/store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../../src/theme/tokens';
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -166,10 +168,16 @@ export default function LoginScreen() {
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.brandBlock}>
-            <Text style={[typography.display, styles.title]}>回来啦</Text>
-            <Text style={[typography.body, styles.subtitle]}>
-              {BRAND.tagline}
-            </Text>
+            <Image
+              source={require('../../assets/brand-logo.jpeg')}
+              style={styles.sealLogo}
+              resizeMode="cover"
+              accessibilityLabel="易吃品牌标志"
+            />
+            <View style={styles.brandText}>
+              <Text style={[typography.display, styles.title]}>回来啦</Text>
+              <Text style={[typography.body, styles.subtitle]}>{BRAND.tagline}</Text>
+            </View>
           </View>
 
           <View style={styles.form}>
@@ -209,9 +217,13 @@ export default function LoginScreen() {
                   accessibilityRole="button"
                   accessibilityLabel={showPassword ? '隐藏密码' : '显示密码'}
                   onPress={() => setShowPassword((value) => !value)}
-                  hitSlop={8}
+                  style={styles.eyeButton}
                 >
-                  <Text style={styles.inlineAction}>{showPassword ? '隐藏' : '显示'}</Text>
+                  {showPassword ? (
+                    <EyeOff size={18} strokeWidth={1.75} color={colors.inkSoft} />
+                  ) : (
+                    <Eye size={18} strokeWidth={1.75} color={colors.inkSoft} />
+                  )}
                 </Pressable>
               }
             />
@@ -250,13 +262,16 @@ export default function LoginScreen() {
               />
             ) : null}
 
+            <View style={styles.formDivider} />
+
             <View style={styles.linkRow}>
               <Pressable
                 accessibilityRole="link"
                 onPress={() => router.push('/auth/register')}
-                hitSlop={8}
+                style={({ pressed }) => [styles.linkButton, pressed ? styles.linkPressed : null]}
               >
                 <Text style={styles.linkText}>还没有账号？注册一个</Text>
+                <ChevronRight size={15} strokeWidth={1.75} color={colors.inkMuted} />
               </Pressable>
             </View>
           </View>
@@ -267,9 +282,9 @@ export default function LoginScreen() {
               void handleDemo();
             }}
             disabled={busy}
-            style={({ pressed }) => [styles.demoCard, pressed ? styles.demoPressed : null]}
+            style={({ pressed }) => [styles.demoWell, pressed ? styles.demoPressed : null]}
           >
-            <EatzyIllustration name="blindbox-hero" width={72} />
+            <EatzyIllustration name="blindbox-hero" width={68} />
             <View style={styles.demoText}>
               <Text style={styles.demoTitle}>先逛逛体验</Text>
               <Text style={[typography.caption, styles.demoBody]}>
@@ -281,6 +296,7 @@ export default function LoginScreen() {
                 </Text>
               ) : null}
             </View>
+            <ChevronRight size={18} strokeWidth={1.75} color={colors.inkMuted} />
           </Pressable>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -300,10 +316,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.xl,
     paddingTop: space.xl,
     paddingBottom: space.xxl,
-    gap: space.xl,
+    gap: space.lg,
   },
   brandBlock: {
-    gap: space.xxs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    paddingBottom: space.xs,
+  },
+  sealLogo: {
+    width: 52,
+    height: 52,
+    borderRadius: radius.sm,
+    borderWidth: hairline,
+    borderColor: colors.line,
+  },
+  brandText: {
+    flex: 1,
+    gap: 2,
   },
   title: {
     fontFamily: fonts.brand,
@@ -315,15 +345,17 @@ const styles = StyleSheet.create({
   form: {
     gap: space.md,
     backgroundColor: colors.bgCard,
-    borderRadius: radius.lg,
+    borderRadius: radius.md,
     borderWidth: hairline,
     borderColor: colors.line,
     padding: space.lg,
   },
-  inlineAction: {
-    fontFamily: fonts.body,
-    fontSize: 13,
-    color: colors.cinnabar,
+  eyeButton: {
+    minWidth: touch.min,
+    minHeight: touch.min,
+    marginRight: -space.xs,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   formError: {
     fontFamily: fonts.body,
@@ -331,34 +363,47 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     color: colors.cinnabar,
   },
+  formDivider: {
+    height: hairline,
+    backgroundColor: colors.line,
+  },
   linkRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    justifyContent: 'center',
     alignItems: 'center',
-    marginTop: space.xxs,
+  },
+  linkButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    minHeight: touch.min,
+    paddingHorizontal: space.sm,
+    borderRadius: radius.sm,
+  },
+  linkPressed: {
+    backgroundColor: colors.bgSunken,
   },
   linkText: {
     fontFamily: fonts.body,
-    fontSize: 13,
+    fontSize: 14,
     color: colors.inkSoft,
   },
-  demoCard: {
+  demoWell: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.sm,
-    backgroundColor: colors.bgCard,
+    backgroundColor: colors.bgSunken,
     borderRadius: radius.md,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    borderStyle: 'dashed',
     padding: space.md,
+    minHeight: touch.min,
   },
   demoPressed: {
-    backgroundColor: colors.bgSunken,
+    backgroundColor: colors.bgPressed,
   },
   demoText: {
     flex: 1,
-    gap: 2,
+    gap: 3,
   },
   demoTitle: {
     fontFamily: fonts.brand,
@@ -368,7 +413,7 @@ const styles = StyleSheet.create({
     color: colors.ink,
   },
   demoBody: {
-    color: colors.inkMuted,
+    color: colors.inkSoft,
   },
   demoHint: {
     color: colors.cinnabar,

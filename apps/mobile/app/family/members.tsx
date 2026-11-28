@@ -10,11 +10,11 @@
  */
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ChevronRight } from 'lucide-react-native';
 import { HANDOVER_DIRECTION_LABELS } from '@eatzy/shared';
 
-import { Button, Card, TagBadge } from '../../src/components';
+import { Button, Card, StackScaffold, TagBadge } from '../../src/components';
 import { isMockMode } from '../../src/services/api-client';
 import { householdDishCap, memberRegionFields } from '../../src/services/meal-plan';
 import {
@@ -27,7 +27,7 @@ import {
   selectUnfinishedOrderCount,
   useAppStore,
 } from '../../src/store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../../src/theme/tokens';
 
 export default function FamilyMembersScreen() {
   const router = useRouter();
@@ -217,318 +217,264 @@ export default function FamilyMembersScreen() {
   }
 
   return (
-    <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
-      <View style={styles.header}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="返回"
-          onPress={() => router.back()}
-          hitSlop={8}
-          style={styles.back}
-        >
-          <Text style={styles.backText}>←</Text>
-        </Pressable>
-        <View style={styles.headerText}>
-          <Text style={[typography.h1, styles.title]}>成员与厨师交接</Text>
-          <Text style={[typography.caption, styles.subtitle]}>
-            {family?.name ?? '这个家'} · {members.length} 口人
+    <StackScaffold
+      title="成员与厨师交接"
+      subtitle={`${family?.name ?? '这个家'} · ${members.length} 口人`}
+    >
+      {/* 家庭只有一个人：交接无从谈起，给邀请出路而不是无效按钮 */}
+      {members.length < 2 ? (
+        <Card tone="wash" padding={space.md} style={styles.pendingCard}>
+          <Text style={styles.pendingTitle}>家里只有你一个人</Text>
+          <Text style={[typography.caption, styles.pendingBody]}>
+            邀请家人进来后才能交接大厨。现在你是唯一大厨，也是唯一食客。
           </Text>
-        </View>
-      </View>
+          <Button
+            label="邀请家人"
+            size="sm"
+            onPress={() => router.push('/family/invite')}
+          />
+        </Card>
+      ) : null}
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {/* 家庭只有一个人：交接无从谈起，给邀请出路而不是无效按钮 */}
-        {members.length < 2 ? (
-          <Card tone="wash" padding={space.md} style={styles.pendingCard}>
-            <Text style={styles.pendingTitle}>家里只有你一个人</Text>
-            <Text style={[typography.caption, styles.pendingBody]}>
-              邀请家人进来后才能交接大厨。现在你是唯一大厨，也是唯一食客。
-            </Text>
-            <Button
-              label="邀请家人"
-              size="sm"
-              onPress={() => router.push('/family/invite')}
+      {/* PENDING 卡片：整个家庭至多一条，双方看到的内容不同 */}
+      {pending ? (
+        <Card tone="wash" padding={space.md} style={styles.pendingCard}>
+          <View style={styles.pendingHead}>
+            <TagBadge
+              label={HANDOVER_DIRECTION_LABELS[pending.direction]}
+              tone="cinnabar"
+              solid
             />
-          </Card>
-        ) : null}
+            <Text style={[typography.caption, styles.pendingExpiry]}>24 小时内有效</Text>
+          </View>
+          <Text style={styles.pendingTitle}>
+            {pending.direction === 'CHEF_INVITE'
+              ? `${pending.initiatorNickname} 请 ${pending.targetNickname} 接班`
+              : `${pending.initiatorNickname} 申请接替 ${pending.targetNickname} 当大厨`}
+          </Text>
+          {pending.message ? (
+            <Text style={[typography.caption, styles.pendingBody]}>附言：{pending.message}</Text>
+          ) : null}
 
-        {/* PENDING 卡片：整个家庭至多一条，双方看到的内容不同 */}
-        {pending ? (
-          <Card tone="wash" padding={space.md} style={styles.pendingCard}>
-            <View style={styles.pendingHead}>
-              <TagBadge
-                label={HANDOVER_DIRECTION_LABELS[pending.direction]}
-                tone="cinnabar"
-                solid
-              />
-              <Text style={[typography.caption, styles.pendingExpiry]}>24 小时内有效</Text>
-            </View>
-            <Text style={styles.pendingTitle}>
-              {pending.direction === 'CHEF_INVITE'
-                ? `${pending.initiatorNickname} 请 ${pending.targetNickname} 接班`
-                : `${pending.initiatorNickname} 申请接替 ${pending.targetNickname} 当大厨`}
-            </Text>
-            {pending.message ? (
-              <Text style={[typography.caption, styles.pendingBody]}>附言：{pending.message}</Text>
-            ) : null}
+          {hasBlockingOrders ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push(isChef ? '/(tabs)/kitchen' : '/(tabs)/orders')}
+              style={styles.blockingRow}
+            >
+              <Text style={[typography.caption, styles.blockingHint]}>
+                {isChef
+                  ? `家里还有 ${blockingCount} 单没做完，处理完才能交接 · 去厨房处理`
+                  : `家里还有 ${blockingCount} 单没做完，需等大厨完成或取消 · 查看订单`}
+              </Text>
+              <ChevronRight size={14} strokeWidth={1.75} color={colors.amber} />
+            </Pressable>
+          ) : null}
 
-            {hasBlockingOrders ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => router.push(isChef ? '/(tabs)/kitchen' : '/(tabs)/orders')}
-                hitSlop={6}
-              >
-                <Text style={[typography.caption, styles.blockingHint]}>
-                  {isChef
-                    ? `家里还有 ${blockingCount} 单没做完，处理完才能交接 · 去厨房处理 →`
-                    : `家里还有 ${blockingCount} 单没做完，需等大厨完成或取消 · 查看订单 →`}
-                </Text>
-              </Pressable>
-            ) : null}
-
-            {/* 接收人视角：同意 / 暂不更换 */}
-            {incomingPending ? (
-              <View style={styles.pendingActions}>
-                <Button
-                  label="同意交接"
-                  size="md"
-                  loading={busyId === pending.id}
-                  disabled={hasBlockingOrders}
-                  onPress={() => {
-                    void handleAccept();
-                  }}
-                  style={styles.pendingAction}
-                />
-                <Button
-                  label="暂不更换"
-                  variant="secondary"
-                  size="md"
-                  disabled={busyId === pending.id}
-                  onPress={() => {
-                    void handleReject();
-                  }}
-                  style={styles.pendingAction}
-                />
-              </View>
-            ) : null}
-
-            {/* 发起人视角：撤回 */}
-            {myPending ? (
+          {/* 接收人视角：同意 / 暂不更换 */}
+          {incomingPending ? (
+            <View style={styles.pendingActions}>
               <Button
-                label="撤回申请"
+                label="同意交接"
+                size="md"
+                loading={busyId === pending.id}
+                disabled={hasBlockingOrders}
+                onPress={() => {
+                  void handleAccept();
+                }}
+                style={styles.pendingAction}
+              />
+              <Button
+                label="暂不更换"
                 variant="secondary"
                 size="md"
-                fullWidth
-                loading={busyId === pending.id}
+                disabled={busyId === pending.id}
                 onPress={() => {
-                  void handleCancel();
+                  void handleReject();
                 }}
+                style={styles.pendingAction}
               />
-            ) : null}
+            </View>
+          ) : null}
 
-            {/* 仅 Mock：以对方身份同意 / 拒绝，单机走完双向闭环。
-                只对发起人展示：接收人本身就有真实的「同意/暂不更换」按钮。 */}
-            {isMock && myPending ? (
-              <View style={styles.mockActions}>
-                <Text style={[typography.caption, styles.mockLabel]}>演示快捷操作（仅 Mock）</Text>
-                <View style={styles.pendingActions}>
-                  <Button
-                    label={`模拟 ${pending.targetNickname} 同意`}
-                    variant="ghost"
-                    size="sm"
-                    disabled={hasBlockingOrders || busyId !== null}
-                    onPress={() => {
-                      void simulateAs(pending.targetId, 'ACCEPT');
-                    }}
-                    style={styles.pendingAction}
-                  />
-                  <Button
-                    label={`模拟 ${pending.targetNickname} 拒绝`}
-                    variant="ghost"
-                    size="sm"
-                    disabled={busyId !== null}
-                    onPress={() => {
-                      void simulateAs(pending.targetId, 'REJECT');
-                    }}
-                    style={styles.pendingAction}
-                  />
-                </View>
+          {/* 发起人视角：撤回 */}
+          {myPending ? (
+            <Button
+              label="撤回申请"
+              variant="secondary"
+              size="md"
+              fullWidth
+              loading={busyId === pending.id}
+              onPress={() => {
+                void handleCancel();
+              }}
+            />
+          ) : null}
+
+          {/* 仅 Mock：以对方身份同意 / 拒绝，单机走完双向闭环。
+              只对发起人展示：接收人本身就有真实的「同意/暂不更换」按钮。 */}
+          {isMock && myPending ? (
+            <View style={styles.mockActions}>
+              <Text style={[typography.caption, styles.mockLabel]}>演示快捷操作（仅 Mock）</Text>
+              <View style={styles.pendingActions}>
+                <Button
+                  label={`模拟 ${pending.targetNickname} 同意`}
+                  variant="ghost"
+                  size="sm"
+                  disabled={hasBlockingOrders || busyId !== null}
+                  onPress={() => {
+                    void simulateAs(pending.targetId, 'ACCEPT');
+                  }}
+                  style={styles.pendingAction}
+                />
+                <Button
+                  label={`模拟 ${pending.targetNickname} 拒绝`}
+                  variant="ghost"
+                  size="sm"
+                  disabled={busyId !== null}
+                  onPress={() => {
+                    void simulateAs(pending.targetId, 'REJECT');
+                  }}
+                  style={styles.pendingAction}
+                />
               </View>
-            ) : null}
-          </Card>
-        ) : null}
+            </View>
+          ) : null}
+        </Card>
+      ) : null}
 
-        {/*
-          v2.3：只有存在长期异地成员时才提示常住人数。
-          全员同城时这句话毫无信息量，只会变成又一行噪音。
-        */}
-        {household.residentCount < members.length ? (
-          <Text style={[typography.caption, styles.householdNote]}>
-            常住 {household.residentCount} 人 · 默认每餐最多 {household.dishLimit} 道菜
-          </Text>
-        ) : null}
+      {/*
+        v2.3：只有存在长期异地成员时才提示常住人数。
+        全员同城时这句话毫无信息量，只会变成又一行噪音。
+      */}
+      {household.residentCount < members.length ? (
+        <Text style={[typography.caption, styles.householdNote]}>
+          常住 {household.residentCount} 人 · 默认每餐最多 {household.dishLimit} 道菜
+        </Text>
+      ) : null}
 
-        {members.map((member) => {
-          const isMe = member.userId === user?.id;
-          const isChefMember = member.role === 'CHEF';
-          const canInvite = isChef && !isChefMember && !pending;
-          const canApply = !isChef && isChefMember && !pending;
-          // v2.3：异地标签只展示脱敏后的城市名，绝不出现 IP
-          const region = memberRegionFields(member, currentChef?.lastRegion ?? null);
-          const awayLabel = region.isAwayFromChef
-            ? region.lastRegion
-              ? `${region.isLongTermAway ? '长期异地' : '异地'} · ${region.lastRegion}`
-              : '异地'
-            : null;
-          return (
-            <Card key={member.id} padding={space.md} style={styles.memberCard}>
-              <View style={styles.memberRow}>
-                <View
+      {members.map((member) => {
+        const isMe = member.userId === user?.id;
+        const isChefMember = member.role === 'CHEF';
+        const canInvite = isChef && !isChefMember && !pending;
+        const canApply = !isChef && isChefMember && !pending;
+        // v2.3：异地标签只展示脱敏后的城市名，绝不出现 IP
+        const region = memberRegionFields(member, currentChef?.lastRegion ?? null);
+        const awayLabel = region.isAwayFromChef
+          ? region.lastRegion
+            ? `${region.isLongTermAway ? '长期异地' : '异地'} · ${region.lastRegion}`
+            : '异地'
+          : null;
+        return (
+          <Card key={member.id} padding={space.md} style={styles.memberCard}>
+            <View style={styles.memberRow}>
+              <View
+                style={[
+                  styles.avatar,
+                  { backgroundColor: isChefMember ? colors.cinnabar : colors.bgSunken },
+                ]}
+              >
+                <Text
                   style={[
-                    styles.avatar,
-                    { backgroundColor: isChefMember ? colors.cinnabar : colors.bgSunken },
+                    styles.avatarText,
+                    { color: isChefMember ? colors.onCinnabar : colors.inkSoft },
                   ]}
                 >
-                  <Text
-                    style={[
-                      styles.avatarText,
-                      { color: isChefMember ? colors.onCinnabar : colors.inkSoft },
-                    ]}
-                  >
-                    {member.nickname.slice(0, 1)}
-                  </Text>
-                </View>
-                <View style={styles.memberText}>
-                  <View style={styles.nameRow}>
-                    <Text style={styles.name}>{member.nickname}</Text>
-                    {isMe ? <TagBadge label="我" tone="muted" /> : null}
-                    {member.isOwner ? <TagBadge label="户主" tone="amber" /> : null}
-                  </View>
-                  <Text style={[typography.caption, styles.meta]}>
-                    {isChefMember ? '今日唯一大厨 · 审批点单、进厨房' : '食客 · 点菜、维护自己的私房菜'}
-                  </Text>
-                  {awayLabel ? (
-                    <TagBadge label={awayLabel} tone="muted" style={styles.awayBadge} />
-                  ) : null}
-                </View>
-                {isChefMember ? (
-                  <TagBadge label="今日唯一大厨" tone="cinnabar" solid />
-                ) : (
-                  <TagBadge label="食客" tone="ink" />
-                )}
+                  {member.nickname.slice(0, 1)}
+                </Text>
               </View>
-
-              {/* 双向交接按钮：大厨看食客 → 请 TA 接班；食客看大厨 → 申请当大厨 */}
-              {canInvite ? (
-                <View style={styles.actions}>
-                  <Button
-                    label="请 TA 接班"
-                    size="sm"
-                    loading={busyId === member.userId}
-                    onPress={() => confirmInvite(member.userId, member.nickname)}
-                  />
-                  <Button
-                    label="移出家庭"
-                    variant="ghost"
-                    size="sm"
-                    onPress={() => confirmRemove(member.userId, member.nickname)}
-                  />
+              <View style={styles.memberText}>
+                <View style={styles.nameRow}>
+                  <Text style={styles.name}>{member.nickname}</Text>
+                  {isMe ? <TagBadge label="我" tone="muted" /> : null}
+                  {member.isOwner ? <TagBadge label="户主" tone="amber" /> : null}
                 </View>
-              ) : null}
-              {canApply ? (
-                <View style={styles.actions}>
-                  <Button
-                    label="申请当大厨"
-                    size="sm"
-                    loading={busyId === member.userId}
-                    onPress={() => confirmApply(member.userId, member.nickname)}
-                  />
-                </View>
-              ) : null}
-
-              {/* 自己的卡片：说清「不能单方面卸任」这条硬规则 */}
-              {isMe && isChefMember ? (
-                <Text style={[typography.caption, styles.selfNote]}>
-                  需有家人同意接班后才能卸任，不能单方面切为食客。
+                <Text style={[typography.caption, styles.meta]}>
+                  {isChefMember ? '今日唯一大厨 · 审批点单、进厨房' : '食客 · 点菜、维护自己的私房菜'}
                 </Text>
-              ) : null}
-              {isMe && !isChefMember ? (
-                <Text style={[typography.caption, styles.selfNote]}>
-                  想掌勺就向当前大厨发起申请，等 TA 同意后你才成为大厨。
-                </Text>
-              ) : null}
-            </Card>
-          );
-        })}
+                {awayLabel ? (
+                  <TagBadge label={awayLabel} tone="muted" style={styles.awayBadge} />
+                ) : null}
+              </View>
+              {isChefMember ? (
+                <TagBadge label="今日唯一大厨" tone="cinnabar" solid />
+              ) : (
+                <TagBadge label="食客" tone="ink" />
+              )}
+            </View>
 
-        <Card tone="wash" padding={space.md} style={styles.tipCard}>
-          <Text style={[typography.caption, styles.tipTitle]}>一个家只有一位大厨</Text>
-          <Text style={[typography.caption, styles.tipBody]}>
-            大厨负责审批点单、锁单开火和买菜清单。想换人掌勺只能走「厨师交接」：发起 → 对方同意 →
-            双方角色原子互换。家里还有没做完的订单时，交接会被拦住，先把单做完或取消。
-          </Text>
-        </Card>
+            {/* 双向交接按钮：大厨看食客 → 请 TA 接班；食客看大厨 → 申请当大厨 */}
+            {canInvite ? (
+              <View style={styles.actions}>
+                <Button
+                  label="请 TA 接班"
+                  size="sm"
+                  loading={busyId === member.userId}
+                  onPress={() => confirmInvite(member.userId, member.nickname)}
+                />
+                <Button
+                  label="移出家庭"
+                  variant="ghost"
+                  size="sm"
+                  onPress={() => confirmRemove(member.userId, member.nickname)}
+                />
+              </View>
+            ) : null}
+            {canApply ? (
+              <View style={styles.actions}>
+                <Button
+                  label="申请当大厨"
+                  size="sm"
+                  loading={busyId === member.userId}
+                  onPress={() => confirmApply(member.userId, member.nickname)}
+                />
+              </View>
+            ) : null}
 
-        {others.length === 0 ? null : (
-          <Button
-            label="邀请家人进来"
-            variant="secondary"
-            size="lg"
-            fullWidth
-            onPress={() => router.push('/family/invite')}
-            style={styles.inviteButton}
-          />
-        )}
+            {/* 自己的卡片：说清「不能单方面卸任」这条硬规则 */}
+            {isMe && isChefMember ? (
+              <Text style={[typography.caption, styles.selfNote]}>
+                需有家人同意接班后才能卸任，不能单方面切为食客。
+              </Text>
+            ) : null}
+            {isMe && !isChefMember ? (
+              <Text style={[typography.caption, styles.selfNote]}>
+                想掌勺就向当前大厨发起申请，等 TA 同意后你才成为大厨。
+              </Text>
+            ) : null}
+          </Card>
+        );
+      })}
 
-        {currentChef && currentChef.userId !== user?.id ? (
-          <Text style={[typography.caption, styles.note]}>
-            当前由 {currentChef.nickname} 掌勺。想换人，双方都得点头。
-          </Text>
-        ) : null}
-      </ScrollView>
-    </SafeAreaView>
+      <Card tone="wash" padding={space.md} style={styles.tipCard}>
+        <Text style={[typography.caption, styles.tipTitle]}>一个家只有一位大厨</Text>
+        <Text style={[typography.caption, styles.tipBody]}>
+          大厨负责审批点单、锁单开火和买菜清单。想换人掌勺只能走「厨师交接」：发起申请并由对方同意后，
+          双方角色原子互换。家里还有没做完的订单时，交接会被拦住，先把单做完或取消。
+        </Text>
+      </Card>
+
+      {others.length === 0 ? null : (
+        <Button
+          label="邀请家人进来"
+          variant="secondary"
+          size="lg"
+          fullWidth
+          onPress={() => router.push('/family/invite')}
+          style={styles.inviteButton}
+        />
+      )}
+
+      {currentChef && currentChef.userId !== user?.id ? (
+        <Text style={[typography.caption, styles.note]}>
+          当前由 {currentChef.nickname} 掌勺。想换人，双方都得点头。
+        </Text>
+      ) : null}
+    </StackScaffold>
   );
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: colors.bg,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.sm,
-    paddingHorizontal: space.lg,
-    paddingVertical: space.sm,
-  },
-  back: {
-    width: 32,
-    height: 32,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  backText: {
-    fontFamily: fonts.body,
-    fontSize: 20,
-    color: colors.inkSoft,
-  },
-  headerText: {
-    flex: 1,
-    gap: 1,
-  },
-  title: {
-    fontFamily: fonts.brand,
-    letterSpacing: 1,
-  },
-  subtitle: {
-    color: colors.inkMuted,
-  },
-  content: {
-    paddingHorizontal: space.lg,
-    paddingBottom: space.xxl,
-    gap: space.sm,
-  },
   pendingCard: {
     gap: space.xs,
   },
@@ -551,7 +497,14 @@ const styles = StyleSheet.create({
   pendingBody: {
     color: colors.inkSoft,
   },
+  blockingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: touch.min,
+  },
   blockingHint: {
+    flex: 1,
     color: colors.amber,
   },
   pendingActions: {
@@ -565,7 +518,7 @@ const styles = StyleSheet.create({
   mockActions: {
     gap: 4,
     borderTopWidth: hairline,
-    borderTopColor: colors.cinnabar,
+    borderTopColor: colors.cinnabarLine,
     paddingTop: space.xs,
   },
   mockLabel: {
@@ -646,11 +599,11 @@ const styles = StyleSheet.create({
     color: colors.inkSoft,
   },
   inviteButton: {
-    marginTop: space.sm,
+    marginTop: space.xs,
   },
   note: {
     textAlign: 'center',
     color: colors.inkMuted,
-    marginTop: space.sm,
+    marginTop: space.xs,
   },
 });

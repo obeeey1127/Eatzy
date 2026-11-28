@@ -163,7 +163,7 @@ export function TabScaffold({
 
       <View style={styles.titleRow}>
         <View style={styles.titleText}>
-          <Text style={[typography.h1, styles.title]}>{title}</Text>
+          <Text style={[typography.display, styles.title]}>{title}</Text>
           {subtitle ? (
             <Text style={[typography.caption, styles.subtitle]}>{subtitle}</Text>
           ) : null}
@@ -213,15 +213,16 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: space.sm,
     paddingHorizontal: space.lg,
-    paddingTop: space.xs,
+    paddingTop: space.xxs,
     paddingBottom: space.sm,
   },
   titleText: {
     flex: 1,
-    gap: 1,
+    gap: 2,
   },
   title: {
-    letterSpacing: 1,
+    fontSize: 26,
+    lineHeight: 33,
   },
   subtitle: {
     color: colors.inkMuted,
@@ -229,14 +230,15 @@ const styles = StyleSheet.create({
   sticky: {
     backgroundColor: colors.bg,
     paddingHorizontal: space.lg,
-    paddingBottom: space.xs,
+    paddingBottom: space.sm,
     borderBottomWidth: hairline,
     borderBottomColor: colors.line,
   },
   content: {
     paddingHorizontal: space.lg,
+    paddingTop: space.sm,
     paddingBottom: space.xxl,
-    gap: space.sm,
+    gap: space.md,
   },
   flexContent: {
     flex: 1,

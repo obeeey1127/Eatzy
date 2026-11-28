@@ -32,7 +32,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 
-import { colors, fonts, hairline, radius, shadow, space } from '../theme/tokens';
+import { colors, fonts, hairline, radius, space } from '../theme/tokens';
 import { TabScaffoldViewportContext } from './TabScaffold';
 
 export interface SegmentedOption<T extends string = string> {
@@ -654,7 +654,7 @@ const styles = StyleSheet.create({
   track: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: radius.pill,
+    borderRadius: radius.control,
     backgroundColor: colors.bgSunken,
     borderWidth: hairline,
     borderColor: colors.line,
@@ -666,17 +666,15 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: TRACK_PADDING,
     top: TRACK_PADDING,
-    borderRadius: radius.pill,
+    borderRadius: radius.sm,
   },
   indicatorInk: {
     backgroundColor: colors.ink,
-    ...shadow.card,
   },
   indicatorCard: {
     backgroundColor: colors.bgCard,
     borderWidth: hairline,
     borderColor: colors.line,
-    ...shadow.card,
   },
   segment: {
     flex: 1,

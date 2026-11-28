@@ -1,15 +1,11 @@
 /**
- * 顶部常驻家庭胶囊（§1 Tab 模型 / §2 P02-3）：
- * 家庭名 + 下拉箭头（点开切换抽屉）、只读角色标识、通知铃铛与朱砂红角标。
- *
- * v1.1：删掉了「厨/食」视角开关。身份是真实角色，只能经「厨师交接」改变，
- * 这里只负责把「我现在是谁」显示清楚，不提供任何自己改自己的入口。
+ * 顶部常驻家庭页眉（v3.0 家宴册页眉）：
+ *  - 卸掉厚重的白药丸外壳与粗糙手绘 View 图标，换为平铺宣纸页眉 + lucide Bell / ChevronDown；
+ *  - 家庭切换抽屉统一复用 <BottomSheet>，消除手写裸 Modal 与冗余 eyebrow。
  */
 import { useState } from 'react';
 import {
-  Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -17,9 +13,10 @@ import {
   type ViewStyle,
 } from 'react-native';
 import type { FamilyMember, MemberRole } from '@eatzy/shared';
+import { Bell, ChevronDown, ChevronRight, Plus } from 'lucide-react-native';
 
-import { colors, fonts, hairline, radius, shadow, space, touch, typography } from '../theme/tokens';
-import { Button } from './Button';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../theme/tokens';
+import { BottomSheet } from './BottomSheet';
 import { TagBadge } from './TagBadge';
 
 export interface FamilyCapsuleFamily {
@@ -50,25 +47,6 @@ const ROLE_LABEL: Record<MemberRole, string> = {
   CHEF: '大厨',
   DINER: '食客',
 };
-
-function ChevronDown() {
-  return (
-    <View style={styles.chevron}>
-      {/* 手绘感的下拉箭头：两笔直线，不用图标库 */}
-      <View style={[styles.chevronLine, styles.chevronLeft]} />
-      <View style={[styles.chevronLine, styles.chevronRight]} />
-    </View>
-  );
-}
-
-function BellIcon({ color }: { color: string }) {
-  return (
-    <View style={styles.bell}>
-      <View style={[styles.bellBody, { borderColor: color }]} />
-      <View style={[styles.bellClapper, { backgroundColor: color }]} />
-    </View>
-  );
-}
 
 function Avatar({ nickname, active }: { nickname: string; active?: boolean }) {
   const initial = nickname.trim().slice(0, 1) || '家';
@@ -103,7 +81,6 @@ export function FamilyHeaderCapsule({
 }: FamilyHeaderCapsuleProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  // 头像组：自己在最前，其余按加入顺序取前两位，最多三个圆
   const me = members.find((member) => member.userId === currentUserId);
   const others = members.filter(
     (member) => member.userId !== currentUserId && member.status === 'active',
@@ -119,21 +96,19 @@ export function FamilyHeaderCapsule({
           accessibilityRole="button"
           accessibilityLabel={`当前家庭 ${familyName}，点开切换家庭`}
           onPress={() => setDrawerOpen(true)}
-          hitSlop={8}
-          style={({ pressed }) => [styles.capsule, pressed ? styles.capsulePressed : null]}
+          style={({ pressed }) => [styles.familyTrigger, pressed ? styles.triggerPressed : null]}
         >
           <Text style={styles.familyName} numberOfLines={1}>
             {familyName}
           </Text>
-          <ChevronDown />
+          <ChevronDown size={15} strokeWidth={1.9} color={colors.inkMuted} />
           <View style={styles.avatarGroup}>
             {visibleAvatars.map((member, index) => (
               <View
                 key={member.id}
                 style={[
                   styles.avatarStackItem,
-                  // 让圆片互相叠压出「一家人挤在一起」的感觉
-                  index > 0 ? { marginLeft: -8 } : null,
+                  index > 0 ? { marginLeft: -6 } : null,
                 ]}
               >
                 <Avatar nickname={member.nickname} active={member.userId === currentUserId} />
@@ -148,16 +123,19 @@ export function FamilyHeaderCapsule({
         </Pressable>
 
         <View style={styles.actions}>
-          <TagBadge label={ROLE_LABEL[role]} tone={role === 'CHEF' ? 'cinnabar' : 'ink'} />
+          <TagBadge
+            label={ROLE_LABEL[role]}
+            tone={role === 'CHEF' ? 'cinnabar' : 'ink'}
+            style={styles.roleBadge}
+          />
 
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={unreadCount > 0 ? `通知，${unreadCount} 条未读` : '通知'}
             onPress={onPressNotifications}
-            hitSlop={8}
-            style={({ pressed }) => [styles.bellButton, pressed ? styles.pressedAction : null]}
+            style={({ pressed }) => [styles.bellButton, pressed ? styles.triggerPressed : null]}
           >
-            <BellIcon color={colors.inkSoft} />
+            <Bell size={19} strokeWidth={1.75} color={colors.ink} />
             {unreadCount > 0 ? (
               <View style={styles.bellBadge}>
                 <Text style={styles.bellBadgeText}>{unreadCount > 99 ? '99+' : unreadCount}</Text>
@@ -167,106 +145,100 @@ export function FamilyHeaderCapsule({
         </View>
       </View>
 
-      <Modal
+      <BottomSheet
         visible={drawerOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setDrawerOpen(false)}
-        statusBarTranslucent
+        onClose={() => setDrawerOpen(false)}
+        title="切换家庭"
       >
-        <Pressable style={styles.scrim} onPress={() => setDrawerOpen(false)}>
-          {/* 内层再包一个 Pressable 以吞掉点击，避免点抽屉本体时关闭 */}
-          <Pressable style={styles.sheet} onPress={() => undefined}>
-            <View style={styles.sheetHandle} />
-            <Text style={[typography.caption, styles.sheetEyebrow]}>我所在的家</Text>
-            <ScrollView style={styles.sheetList} contentContainerStyle={styles.sheetListContent}>
-              {families.map((family) => {
-                const active = family.id === activeFamilyId;
-                return (
-                  <Pressable
-                    key={family.id}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                    onPress={() => {
-                      setDrawerOpen(false);
-                      if (!active) {
-                        onSelectFamily(family.id);
-                      }
-                    }}
-                    style={({ pressed }) => [
-                      styles.familyRow,
-                      active ? styles.familyRowActive : null,
-                      pressed ? styles.familyRowPressed : null,
-                    ]}
-                  >
-                    <View style={styles.familyRowText}>
-                      <Text style={styles.familyRowName} numberOfLines={1}>
-                        {family.name}
-                      </Text>
-                      <Text style={[typography.caption, styles.familyRowMeta]}>
-                        {family.role === 'CHEF' ? '大厨' : '食客'}
-                        {family.memberCount ? ` · ${family.memberCount} 口人` : ''}
-                      </Text>
-                    </View>
-                    {active ? <TagBadge label="当前" tone="cinnabar" solid /> : null}
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-
-            <View style={styles.sheetDivider} />
-
-            {onPressInvite ? (
+        <View style={styles.familyList}>
+          {families.map((family) => {
+            const active = family.id === activeFamilyId;
+            return (
               <Pressable
+                key={family.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
                 onPress={() => {
                   setDrawerOpen(false);
-                  onPressInvite();
+                  if (!active) {
+                    onSelectFamily(family.id);
+                  }
                 }}
-                style={({ pressed }) => [styles.sheetAction, pressed ? styles.familyRowPressed : null]}
+                style={({ pressed }) => [
+                  styles.familyRow,
+                  active ? styles.familyRowActive : null,
+                  pressed ? styles.familyRowPressed : null,
+                ]}
               >
-                <Text style={styles.sheetActionText}>邀请家人</Text>
-                <Text style={[typography.caption, styles.sheetActionHint]}>8 位邀请码</Text>
+                <View style={styles.familyRowText}>
+                  <Text style={styles.familyRowName} numberOfLines={1}>
+                    {family.name}
+                  </Text>
+                  <Text style={[typography.caption, styles.familyRowMeta]}>
+                    {family.role === 'CHEF' ? '大厨' : '食客'}
+                    {family.memberCount ? ` / ${family.memberCount} 口人` : ''}
+                  </Text>
+                </View>
+                {active ? <TagBadge label="当前" tone="cinnabar" solid /> : null}
               </Pressable>
-            ) : null}
+            );
+          })}
+        </View>
 
-            {onPressMembers ? (
-              <Pressable
-                onPress={() => {
-                  setDrawerOpen(false);
-                  onPressMembers();
-                }}
-                style={({ pressed }) => [styles.sheetAction, pressed ? styles.familyRowPressed : null]}
-              >
-                <Text style={styles.sheetActionText}>家庭成员</Text>
+        <View style={styles.sheetDivider} />
+
+        <View style={styles.sheetLinks}>
+          {onPressInvite ? (
+            <Pressable
+              onPress={() => {
+                setDrawerOpen(false);
+                onPressInvite();
+              }}
+              style={({ pressed }) => [styles.sheetAction, pressed ? styles.familyRowPressed : null]}
+            >
+              <Text style={styles.sheetActionText}>邀请家人</Text>
+              <View style={styles.sheetActionRight}>
+                <Text style={[typography.caption, styles.sheetActionHint]}>8 位邀请码</Text>
+                <ChevronRight size={16} strokeWidth={1.75} color={colors.inkMuted} />
+              </View>
+            </Pressable>
+          ) : null}
+
+          {onPressMembers ? (
+            <Pressable
+              onPress={() => {
+                setDrawerOpen(false);
+                onPressMembers();
+              }}
+              style={({ pressed }) => [styles.sheetAction, pressed ? styles.familyRowPressed : null]}
+            >
+              <Text style={styles.sheetActionText}>家庭成员</Text>
+              <View style={styles.sheetActionRight}>
                 <Text style={[typography.caption, styles.sheetActionHint]}>
                   {members.length} 人
                 </Text>
-              </Pressable>
-            ) : null}
+                <ChevronRight size={16} strokeWidth={1.75} color={colors.inkMuted} />
+              </View>
+            </Pressable>
+          ) : null}
 
-            <Button
-              label="收起"
-              variant="ghost"
-              size="md"
-              fullWidth
-              onPress={() => setDrawerOpen(false)}
-              style={styles.sheetClose}
-            />
-
-            {onCreateFamily ? (
-              <Pressable
-                onPress={() => {
-                  setDrawerOpen(false);
-                  onCreateFamily();
-                }}
-                style={styles.createFamily}
-              >
-                <Text style={styles.createFamilyText}>+ 再建一个家庭</Text>
-              </Pressable>
-            ) : null}
-          </Pressable>
-        </Pressable>
-      </Modal>
+          {onCreateFamily ? (
+            <Pressable
+              onPress={() => {
+                setDrawerOpen(false);
+                onCreateFamily();
+              }}
+              style={({ pressed }) => [styles.sheetAction, pressed ? styles.familyRowPressed : null]}
+            >
+              <View style={styles.createRowLeft}>
+                <Plus size={16} strokeWidth={1.9} color={colors.cinnabar} />
+                <Text style={[styles.sheetActionText, styles.createActionText]}>再建一个家庭</Text>
+              </View>
+              <ChevronRight size={16} strokeWidth={1.75} color={colors.inkMuted} />
+            </Pressable>
+          ) : null}
+        </View>
+      </BottomSheet>
     </>
   );
 }
@@ -276,86 +248,65 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: space.md,
-    paddingVertical: space.xs,
+    paddingHorizontal: space.lg,
+    paddingTop: space.xs,
+    paddingBottom: space.xxs,
     gap: space.xs,
   },
-  capsule: {
+  familyTrigger: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: space.sm,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    backgroundColor: colors.bgCard,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    maxWidth: '62%',
+    minHeight: touch.min,
+    paddingRight: space.xs,
+    borderRadius: radius.sm,
+    maxWidth: '68%',
   },
-  capsulePressed: {
+  triggerPressed: {
     backgroundColor: colors.bgSunken,
   },
   familyName: {
     fontFamily: fonts.brand,
-    fontSize: 17,
-    lineHeight: 24,
+    fontSize: 16,
+    lineHeight: 22,
     fontWeight: '700',
     color: colors.ink,
     flexShrink: 1,
   },
-  chevron: {
-    width: 10,
-    height: 6,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  chevronLine: {
-    position: 'absolute',
-    width: 6,
-    height: 1.6,
-    backgroundColor: colors.inkMuted,
-    borderRadius: 1,
-  },
-  chevronLeft: {
-    transform: [{ translateX: -2 }, { rotate: '45deg' }],
-  },
-  chevronRight: {
-    transform: [{ translateX: 2 }, { rotate: '-45deg' }],
-  },
   avatarGroup: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginLeft: 2,
+    marginLeft: 4,
   },
   avatarStackItem: {
     borderRadius: radius.pill,
     borderWidth: 1.5,
-    borderColor: colors.bgCard,
+    borderColor: colors.bg,
   },
   avatar: {
-    width: 22,
-    height: 22,
+    width: 21,
+    height: 21,
     borderRadius: radius.pill,
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarText: {
     fontFamily: fonts.body,
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '600',
   },
   overflowBadge: {
-    width: 22,
-    height: 22,
+    width: 21,
+    height: 21,
     borderRadius: radius.pill,
     backgroundColor: colors.bgSunken,
     alignItems: 'center',
     justifyContent: 'center',
-    marginLeft: -8,
+    marginLeft: -6,
   },
   overflowText: {
     fontFamily: fonts.num,
-    fontSize: 10,
+    fontSize: 9,
     color: colors.inkSoft,
   },
   actions: {
@@ -363,44 +314,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: space.xs,
   },
-  pressedAction: {
-    opacity: 0.8,
+  roleBadge: {
+    alignSelf: 'center',
   },
   bellButton: {
-    width: touch.min - 12,
-    height: touch.min - 12,
+    width: touch.min,
+    height: touch.min,
+    marginRight: -space.xs,
+    borderRadius: radius.sm,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  bell: {
-    width: 18,
-    height: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  bellBody: {
-    width: 13,
-    height: 12,
-    borderWidth: 1.6,
-    borderBottomWidth: 0,
-    borderTopLeftRadius: 7,
-    borderTopRightRadius: 7,
-    borderBottomLeftRadius: 2,
-    borderBottomRightRadius: 2,
-  },
-  bellClapper: {
-    width: 4,
-    height: 3,
-    borderRadius: 2,
-    marginTop: 1.5,
   },
   bellBadge: {
     position: 'absolute',
-    top: 0,
-    right: 0,
+    top: 7,
+    right: 6,
     minWidth: 16,
     height: 16,
-    paddingHorizontal: 3,
+    paddingHorizontal: 4,
     borderRadius: radius.pill,
     backgroundColor: colors.cinnabar,
     alignItems: 'center',
@@ -415,39 +346,8 @@ const styles = StyleSheet.create({
     color: colors.onCinnabar,
     fontWeight: '700',
   },
-  scrim: {
-    flex: 1,
-    backgroundColor: colors.scrim,
-    justifyContent: 'flex-end',
-  },
-  sheet: {
-    backgroundColor: colors.bgCard,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
-    paddingTop: space.xs,
-    paddingHorizontal: space.lg,
-    paddingBottom: space.xl,
-    gap: space.xxs,
-    ...shadow.sheet,
-  },
-  sheetHandle: {
-    alignSelf: 'center',
-    width: 40,
-    height: 4,
-    borderRadius: radius.pill,
-    backgroundColor: colors.line,
-    marginBottom: space.sm,
-  },
-  sheetEyebrow: {
-    letterSpacing: 1,
-    marginBottom: space.xxs,
-  },
-  sheetList: {
-    maxHeight: 240,
-  },
-  sheetListContent: {
-    gap: 6,
-    paddingBottom: space.xs,
+  familyList: {
+    gap: space.xs,
   },
   familyRow: {
     flexDirection: 'row',
@@ -455,13 +355,14 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingVertical: space.sm,
     paddingHorizontal: space.sm,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgCard,
+    minHeight: 54,
   },
   familyRowActive: {
-    borderColor: colors.cinnabar,
+    borderColor: colors.cinnabarLine,
     backgroundColor: colors.cinnabarWash,
   },
   familyRowPressed: {
@@ -469,11 +370,11 @@ const styles = StyleSheet.create({
   },
   familyRowText: {
     flex: 1,
-    gap: 1,
+    gap: 2,
   },
   familyRowName: {
     fontFamily: fonts.body,
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '600',
     color: colors.ink,
   },
@@ -483,37 +384,42 @@ const styles = StyleSheet.create({
   sheetDivider: {
     height: hairline,
     backgroundColor: colors.line,
-    marginVertical: space.xs,
+    marginVertical: space.xxs,
+  },
+  sheetLinks: {
+    gap: 2,
   },
   sheetAction: {
     paddingVertical: space.sm,
-    paddingHorizontal: space.xxs,
+    paddingHorizontal: space.xs,
     borderRadius: radius.sm,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 44,
+    minHeight: touch.min,
   },
   sheetActionText: {
     fontFamily: fonts.body,
     fontSize: 15,
     color: colors.ink,
+    fontWeight: '500',
+  },
+  sheetActionRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
   sheetActionHint: {
     color: colors.inkMuted,
   },
-  sheetClose: {
-    marginTop: space.xs,
+  createRowLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
-  createFamily: {
-    alignSelf: 'center',
-    paddingVertical: space.xs,
-    paddingHorizontal: space.sm,
-  },
-  createFamilyText: {
-    fontFamily: fonts.body,
-    fontSize: 13,
-    color: colors.inkMuted,
+  createActionText: {
+    color: colors.cinnabar,
+    fontWeight: '600',
   },
 });
 

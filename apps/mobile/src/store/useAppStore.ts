@@ -1746,7 +1746,7 @@ async function notifyLocalMealReady(mealLabel: string): Promise<void> {
     }
     await Notifications.scheduleNotificationAsync({
       content: {
-        title: '🎉 开饭啦',
+        title: '开饭啦',
         body: `${mealLabel}已做好，快来吃饭并给菜品打分吧`,
         sound: true,
       },
@@ -1878,14 +1878,14 @@ export function selectPendingReviews(state: AppState): PendingReviewDish[] {
 function reviewToastText(rating: ReviewRating | undefined, reaction: ReviewReaction): string {
   switch (rating) {
     case 'EXCELLENT':
-      return '🌟 给了「优」，大厨看到会最有劲';
+      return '给了「优」，大厨看到会最有劲';
     case 'GOOD':
-      return '👍 给了「良」，谢谢你的评分';
+      return '给了「良」，谢谢你的评分';
     case 'AVERAGE':
-      return '🤔 给了「中」，大厨会想办法改进';
+      return '给了「中」，大厨会想办法改进';
     default:
       return reaction === 'LIKE'
-        ? '👍 已夸给大厨听：好吃再做！'
+        ? '已夸给大厨听：好吃再做'
         : '反馈记下了，下次做这道菜会提醒大厨';
   }
 }
@@ -3066,7 +3066,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       const latest = pending[0];
       if (latest) {
         get().showToast(
-          `📝 ${mealSlotLabel(latest.order.mealDate, latest.order.mealType)}还有 ${pending.length} 道菜待评价，去评一下`,
+          `${mealSlotLabel(latest.order.mealDate, latest.order.mealType)}还有 ${pending.length} 道菜待评价，去评一下`,
           'info',
         );
       }
@@ -3303,7 +3303,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       return;
     }
     if (state.cart.some((line) => line.dishId === dish.id)) {
-      get().showToast(`「${dish.name}」已经在待选里了，点右下角 ✓ 可以移出`, 'info');
+      get().showToast(`「${dish.name}」已经在待选里了，点右下角已选标记可以移出`, 'info');
       return;
     }
     if (dish.status === 'WANT_TO_TRY') {
@@ -3521,17 +3521,17 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     if (added === 0) {
       get().showToast(
         capped > 0
-          ? '本餐菜品数已达上限，想加可以点「✨ 许愿」'
+          ? '本餐菜品数已达上限，想加可以点「许愿」'
           : skipped > 0
-            ? '摇出来的都被家人点过了，再摇一次 🎲'
-            : '拿手菜太少了，盲盒不够摇 🎲',
+            ? '摇出来的都被家人点过了，再摇一次'
+            : '拿手菜太少了，盲盒不够摇',
         'warn',
       );
       return;
     }
     get().showToast(
       capped > 0
-        ? `摇出 ${added} 道（已达本餐上限，想加可点「✨ 许愿」）`
+        ? `摇出 ${added} 道（已达本餐上限，想加可点「许愿」）`
         : skipped > 0
           ? `摇出 ${added} 道（${skipped} 道已被家人点过），可以再摇一次`
           : `摇出 ${added} 道，可以再摇一次`,
@@ -3745,7 +3745,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       return {
         ok: false,
         code: ERROR_CODES.ORDER_DISH_LIMIT_EXCEEDED,
-        message: `本餐最多点 ${dishLimit} 道菜，想加可以点「✨ 许愿」`,
+        message: `本餐最多点 ${dishLimit} 道菜，想加可以点「许愿」`,
       };
     }
 
@@ -4487,7 +4487,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
           },
         }));
         await get().loadShoppingList(orderId);
-        get().showToast('🔥 已一键接单并生成买菜清单', 'success');
+        get().showToast('已一键接单并生成买菜清单', 'success');
         return { ok: true, message: '已开火' };
       } catch (error) {
         return { ok: false, message: errorMessage(error, '一键开火没成功，稍后再试') };
@@ -4551,7 +4551,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       },
     }));
     void persistSession(get());
-    get().showToast('🔥 已一键接单并生成买菜清单', 'success');
+    get().showToast('已一键接单并生成买菜清单', 'success');
     return { ok: true, message: '已开火' };
   },
 
@@ -4627,7 +4627,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     void persistSession(get());
     const mealLabel = mealSlotLabel(updated.mealDate, updated.mealType);
     // 一句话说两件事：这单归档了 + 家人可以开饭打分了
-    get().showToast(`🎉 ${mealLabel}已做好，一家人快来吃饭并给菜品打分吧`, 'success');
+    get().showToast(`${mealLabel}已做好，一家人快来吃饭并给菜品打分吧`, 'success');
     void notifyLocalMealReady(mealLabel);
     return { ok: true, message: '已完成' };
   },
@@ -4715,10 +4715,10 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       rating === 'AVERAGE'
         ? '一般般，下次换个做法试试'
         : rating === 'GOOD'
-          ? '👍 还不错，下次可以再做'
+          ? '还不错，下次可以再做'
           : rating === 'EXCELLENT'
-            ? '🌟 太好吃了，下次还要'
-            : '👍 好吃再做';
+            ? '太好吃了，下次还要'
+            : '好吃再做';
     const finalContent =
       trimmed.length > 0
         ? trimmed
@@ -6747,7 +6747,7 @@ async setMealAttendance(mealDate, mealType, status, expectedServeTime) {
           // 未读徽标只信服务端（NOTIFICATION_CREATED 带 unreadCount），
           // 这里只负责提醒文案；顺手重拉一次第一页，避开「有提醒但列表还没到」
           void get().refreshNotifications();
-          get().showToast(`🎉 开饭啦！${mealLabel}已做好，快来吃饭并给菜品打分吧`, 'success');
+          get().showToast(`开饭啦！${mealLabel}已做好，快来吃饭并给菜品打分吧`, 'success');
           void notifyLocalMealReady(mealLabel);
         }
         break;
@@ -6998,8 +6998,8 @@ async setMealAttendance(mealDate, mealType, status, expectedServeTime) {
           if (!mine) {
             get().showToast(
               p.reaction === 'LIKE'
-                ? `👍 ${p.authorName} 夸了「${p.dishName}」好吃再做！`
-                : `💬 ${p.authorName} 给「${p.dishName}」留了口味反馈`,
+                ? `${p.authorName} 夸了「${p.dishName}」好吃再做`
+                : `${p.authorName} 给「${p.dishName}」留了口味反馈`,
               'success',
             );
           }

@@ -1,6 +1,8 @@
 /**
- * 主按钮体系 —— 朱砂红只出现在「用户此刻要做的事」上（§6.1 用色纪律）。
- * 最小可点区域一律 ≥44pt（§6.4），厨房模式传 size="lg" 直接拿 56pt。
+ * 按钮体系（v3.0 端方印章几何）：
+ *  - 放弃满屏臃肿大药丸，改用 10pt 端方温角（radius.control）；
+ *  - 朱砂红实底只留给当前屏唯一主行动；次按钮采用墨丝细框 + 素笺底，克制不抢戏；
+ *  - 最小可点热区一律 >=44pt（厨房模式 lg 52pt）。
  */
 import type { ReactNode } from 'react';
 import {
@@ -14,7 +16,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 
-import { colors, fonts, radius, shadow, touch, type ColorToken } from '../theme/tokens';
+import { colors, fonts, hairline, radius, touch, type ColorToken } from '../theme/tokens';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonSize = 'sm' | 'md' | 'lg';
@@ -28,23 +30,23 @@ interface VariantTokens {
 }
 
 const VARIANTS: Record<ButtonVariant, VariantTokens> = {
-  // 主按钮：朱砂红实底
+  /** 主行动：印泥朱砂实底，无模糊投影 */
   primary: {
     background: colors.cinnabar,
     pressedBackground: colors.cinnabarPressed,
-    border: 'transparent',
+    border: colors.cinnabar,
     text: colors.onCinnabar,
     iconColor: 'onCinnabar',
   },
-  // 次按钮：墨黑描边、米白面
+  /** 次行动：素笺底 + 温润墨丝边框 */
   secondary: {
     background: colors.bgCard,
     pressedBackground: colors.bgSunken,
-    border: colors.ink,
+    border: colors.lineStrong,
     text: colors.ink,
     iconColor: 'ink',
   },
-  // 幽灵按钮：无底无边，只留文字
+  /** 幽灵按钮：无底无边，低调文字行动 */
   ghost: {
     background: 'transparent',
     pressedBackground: colors.bgSunken,
@@ -52,22 +54,21 @@ const VARIANTS: Record<ButtonVariant, VariantTokens> = {
     text: colors.cinnabar,
     iconColor: 'cinnabar',
   },
-  // 危险按钮：朱砂淡染底 + 朱砂描边（驳回 / 移除成员 / 注销）
+  /** 危险行动：朱砂淡染底 + 细朱砂线（取消 / 驳回 / 注销） */
   danger: {
     background: colors.cinnabarWash,
-    pressedBackground: '#F0D6CD',
-    border: colors.cinnabar,
+    pressedBackground: colors.cinnabarWashPressed,
+    border: colors.cinnabarLine,
     text: colors.cinnabar,
     iconColor: 'cinnabar',
   },
 };
 
-const SIZES: Record<ButtonSize, { height: number; paddingHorizontal: number; fontSize: number }> =
-  {
-    sm: { height: touch.min, paddingHorizontal: 12, fontSize: 14 },
-    md: { height: 48, paddingHorizontal: 16, fontSize: 15 },
-    lg: { height: 54, paddingHorizontal: 20, fontSize: 17 },
-  };
+const SIZES: Record<ButtonSize, { height: number; paddingHorizontal: number; fontSize: number }> = {
+  sm: { height: touch.min, paddingHorizontal: 14, fontSize: 14 },
+  md: { height: 46, paddingHorizontal: 18, fontSize: 15 },
+  lg: { height: 52, paddingHorizontal: 22, fontSize: 16 },
+};
 
 export interface ButtonProps {
   label?: string;
@@ -115,19 +116,17 @@ export function Button({
       accessibilityState={{ disabled: isInactive, busy: loading }}
       disabled={isInactive}
       onPress={onPress}
-      // 小尺寸按钮在行内布局里靠 hitSlop 补足 44pt 触控区
-      hitSlop={size === 'sm' ? 6 : 0}
+      hitSlop={size === 'sm' ? 4 : 0}
       style={({ pressed }) => [
         styles.base,
         {
           minHeight: metrics.height,
           paddingVertical: 6,
-          paddingHorizontal: compact ? 4 : metrics.paddingHorizontal,
-          borderRadius: radius.pill,
+          paddingHorizontal: compact ? 6 : metrics.paddingHorizontal,
+          borderRadius: radius.control,
           backgroundColor: pressed ? tokens.pressedBackground : tokens.background,
           borderColor: tokens.border,
         },
-        variant === 'primary' && !isInactive ? shadow.card : null,
         fullWidth ? styles.fullWidth : null,
         isInactive ? styles.inactive : null,
         style,
@@ -140,6 +139,7 @@ export function Button({
           {leftIcon ? <View style={styles.icon}>{leftIcon}</View> : null}
           {label ? (
             <Text
+              numberOfLines={1}
               style={[
                 styles.label,
                 { color: tokens.text, fontSize: metrics.fontSize },
@@ -159,7 +159,7 @@ export function Button({
 
 const styles = StyleSheet.create({
   base: {
-    borderWidth: 1,
+    borderWidth: hairline,
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',

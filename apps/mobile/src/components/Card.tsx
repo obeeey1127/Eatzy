@@ -1,6 +1,7 @@
 /**
- * 暖米白卡片：bgCard 面 + 1px line 描边 + radius.md（§6.5）。
- * 新中式不用重投影，卡片靠「纸的边界」区分层，不靠阴影堆叠。
+ * 素笺卡片（v3.0 表面梯级纪律）：
+ * 靠宣纸明度阶差与 1px 墨丝发丝线分层，绝不同时叠边框与投影（Hallmark F24）。
+ * `sunken` 态为无边框温润纸井，用于弱化次要区域、避免卡片套卡片。
  */
 import type { ReactNode } from 'react';
 import {
@@ -13,31 +14,32 @@ import {
   type ViewStyle,
 } from 'react-native';
 
-import { colors, hairline, radius, shadow, space, typography } from '../theme/tokens';
+import { colors, hairline, radius, space, typography } from '../theme/tokens';
 
 export interface CardProps {
   children: ReactNode;
   onPress?: () => void;
   /** 内边距，默认 16；传 0 用于需要贴边图片的卡片 */
   padding?: number;
-  /** 朱砂淡染底（警示/选中） */
+  /**
+   * plain: 素笺白面 + 1px 发丝线（主区块）
+   * wash: 朱砂淡染面 + 细朱砂线（警示 / 重要状态）
+   * sunken: 温润纸井，无外框（次要信息块 / 内嵌面板）
+   * moss: 苔绿淡染面 + 细苔绿线（完成 / 已确认提示）
+   */
   tone?: 'plain' | 'wash' | 'sunken' | 'moss';
   style?: StyleProp<ViewStyle>;
   accessibilityLabel?: string;
 }
 
-const TONE_BACKGROUND: Record<NonNullable<CardProps['tone']>, string> = {
-  plain: colors.bgCard,
-  wash: colors.cinnabarWash,
-  sunken: colors.bgSunken,
-  moss: colors.mossWash,
-};
-
-const TONE_BORDER: Record<NonNullable<CardProps['tone']>, string> = {
-  plain: colors.line,
-  wash: colors.cinnabar,
-  sunken: colors.line,
-  moss: colors.moss,
+const TONE_SURFACE: Record<
+  NonNullable<CardProps['tone']>,
+  { bg: string; border: string; borderWidth: number }
+> = {
+  plain: { bg: colors.bgCard, border: colors.line, borderWidth: hairline },
+  wash: { bg: colors.cinnabarWash, border: colors.cinnabarLine, borderWidth: hairline },
+  sunken: { bg: colors.bgSunken, border: 'transparent', borderWidth: 0 },
+  moss: { bg: colors.mossWash, border: colors.mossLine, borderWidth: hairline },
 };
 
 export function Card({
@@ -48,14 +50,15 @@ export function Card({
   style,
   accessibilityLabel,
 }: CardProps) {
+  const recipe = TONE_SURFACE[tone];
   const surface: StyleProp<ViewStyle> = [
     styles.base,
     {
-      backgroundColor: TONE_BACKGROUND[tone],
-      borderColor: TONE_BORDER[tone],
+      backgroundColor: recipe.bg,
+      borderColor: recipe.border,
+      borderWidth: recipe.borderWidth,
       padding,
     },
-    tone === 'plain' ? shadow.card : null,
     style,
   ];
 
@@ -99,16 +102,16 @@ export function CardTitle({ title, subtitle, right, style }: CardTitleProps) {
 const styles = StyleSheet.create({
   base: {
     borderRadius: radius.md,
-    borderWidth: hairline,
     overflow: 'hidden',
   },
   pressed: {
-    opacity: 0.86,
+    backgroundColor: colors.bgPressed,
   },
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: space.sm,
   },
   titleText: {
     flex: 1,

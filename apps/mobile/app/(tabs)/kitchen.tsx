@@ -12,6 +12,17 @@ import { Redirect, useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
+  CheckCircle2,
+  ChefHat,
+  ChevronRight,
+  Flame,
+  MoreHorizontal,
+  Plus,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+} from 'lucide-react-native';
+import {
   DISH_CATEGORY_LABELS,
   MEAL_TYPES,
   MEAL_TYPE_LABELS,
@@ -33,7 +44,6 @@ import {
   Card,
   DietaryAlertBar,
   DineOutCard,
-  DiningMetaBar,
   EmptyState,
   ItemStatusTag,
   MealAttendancePanel,
@@ -46,6 +56,7 @@ import {
   SegmentedSwipePager,
   ServeTimePlanBar,
   TabScaffold,
+  TagBadge,
   type MealPhotoSheetTarget,
   type SegmentedSwipePagerHandle,
 } from '../../src/components';
@@ -558,16 +569,52 @@ export default function KitchenScreen() {
       // 切日期 / 切餐次后视角归顶，避免短页面底部被上一页的纵向偏移拖出空白（v1.9.1）
       scrollResetKey={`${selectedDate}#${selectedMeal}`}
       headerRight={
-        <Button
-          label="更多 ⋯"
-          variant="ghost"
-          size="sm"
-          compact
-          onPress={() => {
-            setPhotoTarget(null);
-            setMoreOpen(true);
-          }}
-        />
+        <View style={styles.headerActions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${mealSlotLabel(selectedDate, selectedMeal)}的餐次计划`}
+            onPress={() => {
+              setPhotoTarget(null);
+              setSlotPlanOpen(true);
+            }}
+            style={({ pressed }) => [
+              styles.headerPlanBtn,
+              selectedDineOut || selectedGuestCount > 0 ? styles.headerPlanBtnActive : null,
+              pressed ? styles.headerActionPressed : null,
+            ]}
+          >
+            <SlidersHorizontal
+              size={14}
+              strokeWidth={1.85}
+              color={selectedDineOut || selectedGuestCount > 0 ? colors.cinnabar : colors.inkSoft}
+            />
+            <Text
+              style={[
+                styles.headerPlanText,
+                selectedDineOut || selectedGuestCount > 0 ? styles.headerPlanTextActive : null,
+              ]}
+              numberOfLines={1}
+            >
+              {selectedGuestCount > 0 && !selectedDineOut
+                ? `计划 +${selectedGuestCount}客`
+                : '餐次计划'}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="更多厨房操作"
+            onPress={() => {
+              setPhotoTarget(null);
+              setMoreOpen(true);
+            }}
+            style={({ pressed }) => [
+              styles.headerMoreBtn,
+              pressed ? styles.headerActionPressed : null,
+            ]}
+          >
+            <MoreHorizontal size={19} strokeWidth={1.9} color={colors.inkSoft} />
+          </Pressable>
+        </View>
       }
       stickyHeader={
         <View style={styles.stickyStack}>
@@ -611,36 +658,6 @@ export default function KitchenScreen() {
         </View>
       }
     >
-      {/*
-        v2.4 餐次计划入口：大厨在这里一行搞定「本餐外出 / 今日有客」。
-        零冗余：未外出时只显示「餐次计划」一颗胶囊；没客人就不会出现 +0。
-      */}
-      <View style={styles.planRow}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`${mealSlotLabel(selectedDate, selectedMeal)}的餐次计划`}
-          onPress={() => {
-            setPhotoTarget(null);
-            setSlotPlanOpen(true);
-          }}
-          style={({ pressed }) => [styles.planPill, pressed ? styles.planPillPressed : null]}
-        >
-          <Text style={styles.planPillText}>⚙️ 餐次计划</Text>
-        </Pressable>
-        {selectedDineOut ? (
-          <View style={[styles.planPill, styles.planPillActive]}>
-            <Text style={styles.planPillActiveText}>
-              🍜 外出{selectedSetting?.venueName ? ` · ${selectedSetting.venueName}` : ''}
-            </Text>
-          </View>
-        ) : null}
-        {selectedGuestCount > 0 ? (
-          <View style={[styles.planPill, styles.guestPill]}>
-            <Text style={styles.guestPillText}>+{selectedGuestCount} 位客人</Text>
-          </View>
-        ) : null}
-      </View>
-
       {/* 大胶囊包裹早/中/晚 + 左右滑动切换餐次卡片（滑块跟手滑动） */}
       <SegmentedSwipePager
         options={mealOptions}
@@ -772,31 +789,35 @@ export default function KitchenScreen() {
             accessibilityRole="button"
             accessibilityState={{ selected: addDishScope === 'SLOT' }}
             onPress={() => setAddDishScope('SLOT')}
-            style={[styles.scopeChip, addDishScope === 'SLOT' ? styles.scopeChipActive : null]}
+            style={styles.scopeChipTouch}
           >
-            <Text
-              style={[
-                styles.scopeChipText,
-                addDishScope === 'SLOT' ? styles.scopeChipTextActive : null,
-              ]}
-            >
-              只看{MEAL_TYPE_LABELS[selectedMeal]}
-            </Text>
+            <View style={[styles.scopeChip, addDishScope === 'SLOT' ? styles.scopeChipActive : null]}>
+              <Text
+                style={[
+                  styles.scopeChipText,
+                  addDishScope === 'SLOT' ? styles.scopeChipTextActive : null,
+                ]}
+              >
+                只看{MEAL_TYPE_LABELS[selectedMeal]}
+              </Text>
+            </View>
           </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ selected: addDishScope === 'ALL' }}
             onPress={() => setAddDishScope('ALL')}
-            style={[styles.scopeChip, addDishScope === 'ALL' ? styles.scopeChipActive : null]}
+            style={styles.scopeChipTouch}
           >
-            <Text
-              style={[
-                styles.scopeChipText,
-                addDishScope === 'ALL' ? styles.scopeChipTextActive : null,
-              ]}
-            >
-              全部菜库
-            </Text>
+            <View style={[styles.scopeChip, addDishScope === 'ALL' ? styles.scopeChipActive : null]}>
+              <Text
+                style={[
+                  styles.scopeChipText,
+                  addDishScope === 'ALL' ? styles.scopeChipTextActive : null,
+                ]}
+              >
+                全部菜库
+              </Text>
+            </View>
           </Pressable>
         </View>
 
@@ -900,14 +921,17 @@ export default function KitchenScreen() {
           style={styles.moreRow}
         >
           <View style={styles.moreRowText}>
-            <Text style={styles.moreRowTitle}>🔄 厨师交接</Text>
+            <View style={styles.moreRowTitleWrap}>
+              <RefreshCw size={15} strokeWidth={1.85} color={colors.ink} />
+              <Text style={styles.moreRowTitle}>厨师交接</Text>
+            </View>
             <Text style={[typography.caption, styles.moreRowSub]}>
               {unfinishedCount > 0
                 ? `还有 ${unfinishedCount} 个未完结餐次，处理完后可交接`
                 : '邀请家人接班掌勺，需双方同意'}
             </Text>
           </View>
-          <Text style={styles.moreRowChevron}>›</Text>
+          <ChevronRight size={16} strokeWidth={1.8} color={colors.inkMuted} />
         </Pressable>
       </BottomSheet>
 
@@ -1052,11 +1076,15 @@ export default function KitchenScreen() {
       >
         {wishPromptNames.map((dishName) => (
           <View key={dishName} style={styles.addRow}>
-            <Text style={[styles.addRowName, styles.addRowText]} numberOfLines={1}>
-              ✨ {dishName}
-            </Text>
+            <View style={styles.wishPromptRow}>
+              <Sparkles size={15} strokeWidth={1.85} color={colors.amber} />
+              <Text style={[styles.addRowName, styles.addRowText]} numberOfLines={1}>
+                {dishName}
+              </Text>
+            </View>
             <Button
-              label="＋ 收入菜库"
+              label="收入菜库"
+              leftIcon={<Plus size={14} strokeWidth={2} color={colors.onCinnabar} />}
               size="sm"
               onPress={() => {
                 setWishPromptNames([]);
@@ -1425,12 +1453,19 @@ function KitchenOrderCard({
         <View style={styles.orderHeader}>
           <View style={styles.orderHeaderText}>
             <Text style={styles.orderTitle}>{mealSlotLabel(order.mealDate, order.mealType)}</Text>
-            <Text style={[typography.caption, styles.orderMeta]}>
-              {requesters.join('、')} ·{' '}
-              {order.items.length > 0
-                ? `共 ${order.items.length} 道${wishCount > 0 ? ` · ${wishCount} 心愿` : ''}`
-                : `${wishCount} 道心愿菜`}
-            </Text>
+            <View style={styles.orderMetaRow}>
+              <Text style={[typography.caption, styles.orderMeta]}>
+                {requesters.join('、')} ·{' '}
+                {order.items.length > 0
+                  ? `共 ${order.items.length} 道${wishCount > 0 ? ` · ${wishCount} 心愿` : ''}`
+                  : `${wishCount} 道心愿菜`}
+              </Text>
+              {(order.tasteTags ?? [])
+                .filter((tag) => tag.trim().length > 0)
+                .map((tag) => (
+                  <TagBadge key={tag} label={tag} tone="muted" />
+                ))}
+            </View>
           </View>
           <View style={styles.headerTags}>
             <OrderStatusTag status={order.status} />
@@ -1438,44 +1473,63 @@ function KitchenOrderCard({
         </View>
       </Pressable>
 
-      {/*
-        v2.4 忌口提醒：只有本餐「确认回家吃饭」的成员有忌口时才渲染，
-        没有就完全不占行（零噪点）。暖琥珀一行小字，不抢主按钮。
-      */}
+      {/* 忌口提醒：有忌口才渲染（零噪点） */}
       <DietaryAlertBar alerts={attendance?.dietaryAlerts ?? null} />
 
-      {/* v1.8 就餐确认：本餐到底几人在家吃，决定备菜份量 */}
-      <MealAttendancePanel
-        slot={attendance}
-        myStatus={myAttendanceStatus}
-        isChef
-        readOnly
-        // P1-3：已开火就主动显示「时间锁定」，而不是等大厨点完才被 E4015 打回
-        serveTimeLocked={order.status === 'APPROVED'}
-        myServeTime={myExpectedServeTime(attendance?.members ?? [], userId)}
-        suggestedServeTime={
-          attendance?.serveTimePlan?.suggestedServeTime ??
-          attendance?.suggestedServeTime ??
-          null
-        }
-        serveTimeOptions={QUICK_SERVE_TIMES_BY_MEAL[order.mealType]}
-        // 需求 5：已收尾（保留查看）的卡片绝不能再改时间，否则必撞 E4013
-        onEditServeTime={order.status === 'COMPLETED' ? undefined : handleSetServeTime}
-        serveTimeBusy={serveTimeBusy}
-        onSetStatus={() => undefined}
-      />
+      {/* 一体化宣纸餐前备忘井：用餐人数 + 综合开饭时间自然合为一体，1px 发丝线分隔 */}
+      {(() => {
+        const effectivePlan = order.serveTimePlan ?? attendance?.serveTimePlan ?? null;
+        const effectiveFallbackTime = order.expectedServeTime ?? null;
+        const hasServeTimeBar = Boolean(
+          effectivePlan?.suggestedServeTime ||
+            effectiveFallbackTime ||
+            (effectivePlan?.participants?.length ?? 0) > 0 ||
+            (effectivePlan?.lateArrivals?.length ?? 0) > 0,
+        );
+        return (
+          <View style={styles.briefWell}>
+            <MealAttendancePanel
+              slot={attendance}
+              myStatus={myAttendanceStatus}
+              isChef
+              readOnly
+              embedded
+              serveTimeLocked={order.status === 'APPROVED'}
+              myServeTime={myExpectedServeTime(attendance?.members ?? [], userId)}
+              suggestedServeTime={
+                attendance?.serveTimePlan?.suggestedServeTime ??
+                attendance?.suggestedServeTime ??
+                null
+              }
+              serveTimeOptions={QUICK_SERVE_TIMES_BY_MEAL[order.mealType]}
+              onEditServeTime={order.status === 'COMPLETED' ? undefined : handleSetServeTime}
+              serveTimeBusy={serveTimeBusy}
+              onSetStatus={() => undefined}
+            />
+            {hasServeTimeBar ? (
+              <>
+                <View style={styles.briefDivider} />
+                <ServeTimePlanBar
+                  plan={effectivePlan}
+                  fallbackServeTime={effectiveFallbackTime}
+                  currentUserId={userId}
+                  embedded
+                />
+              </>
+            ) : null}
+          </View>
+        );
+      })()}
 
-      {/*
-        v2.0 §8-2：把「还有 N 道菜等你点头」做成厨房内提示胶囊。
-        以前它是顶栏铃铛的徽标数，结果「红点 5 个，点进去只有 2 条消息」——
-        待审批数和未读通知是两件事，必须各归各位。
-        T-042：右侧「下面逐道处理」只是教字，换成真正能省事的「全部同意」按钮。
-      */}
       {pendingCount > 0 ? (
         <View style={styles.pendingCapsule}>
-          <Text style={styles.pendingCapsuleText}>
-            🍳 还有 {pendingCount} 道菜等你点头
-          </Text>
+          <View style={styles.pendingAccent} />
+          <View style={styles.pendingLead}>
+            <ChefHat size={15} strokeWidth={1.85} color={colors.cinnabar} />
+            <Text style={styles.pendingCapsuleText}>
+              还有 {pendingCount} 道菜等你点头
+            </Text>
+          </View>
           {order.status === 'OPEN' ? (
             <Pressable
               accessibilityRole="button"
@@ -1484,37 +1538,24 @@ function KitchenOrderCard({
               onPress={() => {
                 void approveAllPending();
               }}
-              hitSlop={6}
-              style={({ pressed }) => [
-                styles.approveAllButton,
-                pressed || approveAllBusy || busy ? styles.approveAllButtonPressed : null,
-              ]}
+              style={styles.approveAllTouch}
             >
-              <Text style={styles.approveAllText}>
-                {approveAllBusy ? '处理中…' : '全部同意'}
-              </Text>
+              {({ pressed }) => (
+                <View
+                  style={[
+                    styles.approveAllButton,
+                    pressed || approveAllBusy || busy ? styles.approveAllButtonPressed : null,
+                  ]}
+                >
+                  <Text style={styles.approveAllText}>
+                    {approveAllBusy ? '处理中…' : '全部同意'}
+                  </Text>
+                </View>
+              )}
             </Pressable>
           ) : null}
         </View>
       ) : null}
-
-      {/*
-        v1.2 用餐信息：口味忌口。
-        T-042：人数已在 MealAttendancePanel、建议开饭时间已在 ServeTimePlanBar，
-        这里再传一遍就是同一屏三处重复。
-      */}
-      <DiningMetaBar tasteTags={order.tasteTags} />
-
-      {/*
-        v2.0：大厨是「综合建议时间」的主要消费者。
-        建议时间 + 每人期望 + 晚到留份名单一次看全，不用再翻详情页。
-      */}
-      <ServeTimePlanBar
-        plan={order.serveTimePlan ?? attendance?.serveTimePlan ?? null}
-        fallbackServeTime={order.expectedServeTime ?? null}
-        currentUserId={userId}
-        defaultExpanded
-      />
 
       {/* v1.2 家人心愿菜：待回复的两颗按钮，还能顺手收进自己的菜库 */}
       <OrderWishes
@@ -1545,18 +1586,26 @@ function KitchenOrderCard({
       {order.items.length > 0 ? (
         <>
           <View style={styles.viewToggle}>
-            <Button
-              label="按菜看"
-              size="sm"
-              variant={byPerson ? 'ghost' : 'secondary'}
+            <Pressable
+              accessibilityRole="tab"
+              accessibilityState={{ selected: !byPerson }}
               onPress={() => setByPerson(false)}
-            />
-            <Button
-              label="按人看"
-              size="sm"
-              variant={byPerson ? 'secondary' : 'ghost'}
+              style={[styles.viewTab, !byPerson ? styles.viewTabActive : null]}
+            >
+              <Text style={[styles.viewTabText, !byPerson ? styles.viewTabTextActive : null]}>
+                按菜看
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="tab"
+              accessibilityState={{ selected: byPerson }}
               onPress={() => setByPerson(true)}
-            />
+              style={[styles.viewTab, byPerson ? styles.viewTabActive : null]}
+            >
+              <Text style={[styles.viewTabText, byPerson ? styles.viewTabTextActive : null]}>
+                按人看
+              </Text>
+            </Pressable>
           </View>
 
           <View style={styles.items}>
@@ -1596,9 +1645,10 @@ function KitchenOrderCard({
           <Button
             label={
               pendingCount > 0 || pendingWishCount > 0
-                ? '🔥 全部同意并开火'
-                : '🔥 直接开火'
+                ? '全部同意并开火'
+                : '直接开火'
             }
+            leftIcon={<Flame size={17} strokeWidth={1.9} color={colors.onCinnabar} />}
             size="lg"
             fullWidth
             loading={busy}
@@ -1623,14 +1673,13 @@ function KitchenOrderCard({
 
       {order.status === 'LOCKED' ? (
         <View style={styles.openActions}>
-          {/* 锁单后开火同样走 O17：锁单时可能还帖着几条没回的心愿菜，一键开火顺手接上，
-              免得大厨在「开火」和「回心愿菜」之间来回切页面。 */}
           <Button
             label={
               pendingWishCount > 0
-                ? `🔥 开火并答应 ${pendingWishCount} 道心愿菜`
-                : '🔥 直接开火'
+                ? `开火并答应 ${pendingWishCount} 道心愿菜`
+                : '直接开火'
             }
+            leftIcon={<Flame size={17} strokeWidth={1.9} color={colors.onCinnabar} />}
             size="lg"
             fullWidth
             loading={busy}
@@ -1665,7 +1714,8 @@ function KitchenOrderCard({
               style={styles.approvedButton}
             />
             <Button
-              label="进厨房做菜 🔥"
+              label="进厨房做菜"
+              leftIcon={<Flame size={16} strokeWidth={1.9} color={colors.onCinnabar} />}
               size="md"
               onPress={onOpenCook}
               style={styles.approvedButton}
@@ -1696,9 +1746,12 @@ function KitchenOrderCard({
 
       {order.status === 'COMPLETED' ? (
         <>
-          <Text style={[typography.caption, styles.completedHint]}>
-            ✨ 已通知开饭 · 今日保留查看
-          </Text>
+          <View style={styles.completedRow}>
+            <CheckCircle2 size={14} strokeWidth={1.9} color={colors.moss} />
+            <Text style={[typography.caption, styles.completedHint]}>
+              已通知开饭 · 今日保留查看
+            </Text>
+          </View>
           {/* v2.4 Wave B：出完餐回厨房就能看到家人补传的餐桌照，也能自己怼一张 */}
           <MealPhotoStrip
             mealDate={order.mealDate}
@@ -1873,57 +1926,62 @@ function AddDishRow({ dish, disabled, added, onAdd }: AddDishRowProps) {
 }
 
 const styles = StyleSheet.create({
-  // v2.4 餐次计划入口行：胶囊真实 44pt 高
-  planRow: {
+  headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.xs,
-    flexWrap: 'wrap',
+    gap: 2,
+    marginRight: -space.xs,
   },
-  planPill: {
-    minHeight: 44,
-    paddingHorizontal: space.sm,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    backgroundColor: colors.bgCard,
+  headerPlanBtn: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    gap: 5,
+    minHeight: touch.min,
+    paddingHorizontal: space.xs + 2,
+    borderRadius: radius.sm,
   },
-  planPillPressed: {
-    backgroundColor: colors.bgSunken,
+  headerPlanBtnActive: {
+    backgroundColor: colors.cinnabarWash,
   },
-  planPillText: {
+  headerPlanText: {
     fontFamily: fonts.body,
     fontSize: 13,
     fontWeight: '600',
     color: colors.inkSoft,
   },
-  planPillActive: {
-    backgroundColor: colors.cinnabarWash,
-    borderColor: colors.cinnabar,
-  },
-  planPillActiveText: {
-    fontFamily: fonts.body,
-    fontSize: 13,
-    fontWeight: '600',
+  headerPlanTextActive: {
     color: colors.cinnabar,
   },
-  guestPill: {
-    backgroundColor: colors.amberWash,
-    borderColor: colors.amber,
+  headerMoreBtn: {
+    width: touch.min,
+    height: touch.min,
+    borderRadius: radius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  guestPillText: {
-    fontFamily: fonts.body,
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.amber,
+  headerActionPressed: {
+    backgroundColor: colors.bgSunken,
   },
-  // 吸顶区：日期胶囊 + 早/中/晚胶囊紧凑并列
+  orderMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 2,
+  },
+  briefWell: {
+    borderRadius: radius.sm,
+    backgroundColor: colors.bgSunken,
+    overflow: 'hidden',
+  },
+  briefDivider: {
+    height: hairline,
+    backgroundColor: colors.line,
+    marginHorizontal: space.sm,
+  },
   stickyStack: {
     gap: space.xs,
   },
-  // 更多 ⋯ 浮层里的二级入口行
   moreRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1937,6 +1995,11 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 2,
   },
+  moreRowTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   moreRowTitle: {
     flexShrink: 1,
     fontFamily: fonts.body,
@@ -1947,10 +2010,11 @@ const styles = StyleSheet.create({
   moreRowSub: {
     color: colors.inkMuted,
   },
-  moreRowChevron: {
-    fontFamily: fonts.num,
-    fontSize: 18,
-    color: colors.inkMuted,
+  wishPromptRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   // 空餐次卡片：大厨主动安排这一顿饭的入口
   emptyCard: {
@@ -2004,44 +2068,60 @@ const styles = StyleSheet.create({
   orderCard: {
     gap: space.sm,
   },
-  /** 「还有 N 道菜等你点头」：厨房内独立提示胶囊，不再占用顶栏铃铛未读 */
   pendingCapsule: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: space.xs,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.cinnabar,
+    minHeight: touch.min,
+    paddingVertical: 2,
+    paddingRight: space.sm,
+    paddingLeft: 12,
+    borderRadius: radius.sm,
     backgroundColor: colors.cinnabarWash,
+    overflow: 'hidden',
+  },
+  pendingAccent: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 3,
+    backgroundColor: colors.cinnabar,
+  },
+  pendingLead: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   pendingCapsuleText: {
     flexShrink: 1,
     fontFamily: fonts.body,
     fontSize: 13,
-    fontWeight: '700',
+    fontWeight: '600',
     color: colors.cinnabar,
   },
-  /** T-042：「全部同意」紧凑按钮——比「下面逐道处理」这类教字真实省事 */
+  approveAllTouch: {
+    minHeight: touch.min,
+    justifyContent: 'center',
+  },
   approveAllButton: {
     paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
+    paddingVertical: 6,
+    borderRadius: radius.xs,
     borderWidth: hairline,
-    borderColor: colors.cinnabar,
+    borderColor: colors.cinnabarLine,
     backgroundColor: colors.bgCard,
-    minHeight: 28,
     justifyContent: 'center',
   },
   approveAllButtonPressed: {
-    opacity: 0.6,
+    opacity: 0.65,
   },
   approveAllText: {
     fontFamily: fonts.body,
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
     color: colors.cinnabar,
   },
   orderHeader: {
@@ -2072,10 +2152,32 @@ const styles = StyleSheet.create({
   viewToggle: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: space.md,
     borderTopWidth: hairline,
     borderTopColor: colors.line,
-    paddingTop: space.xs,
+    borderBottomWidth: hairline,
+    borderBottomColor: colors.line,
+  },
+  viewTab: {
+    minHeight: touch.min,
+    justifyContent: 'center',
+    paddingHorizontal: 2,
+    borderBottomWidth: 2,
+    borderBottomColor: 'transparent',
+    marginBottom: -hairline,
+  },
+  viewTabActive: {
+    borderBottomColor: colors.ink,
+  },
+  viewTabText: {
+    fontFamily: fonts.body,
+    fontSize: 14,
+    fontWeight: '500',
+    color: colors.inkMuted,
+  },
+  viewTabTextActive: {
+    color: colors.ink,
+    fontWeight: '700',
   },
   items: {
     gap: space.sm,
@@ -2176,37 +2278,44 @@ const styles = StyleSheet.create({
   approvedButton: {
     flex: 1,
   },
+  completedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   completedHint: {
     color: colors.moss,
+    fontWeight: '500',
   },
   sheetHint: {
     color: colors.inkMuted,
   },
-  // 选菜浮层的快捷搜索框
   searchInput: {
     fontFamily: fonts.body,
     fontSize: 14,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.pill,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.xs,
-    minHeight: 40,
+    minHeight: 44,
   },
-  /** v2.2 选菜浮层的「本餐 / 全部菜库」紧凑切换 */
   scopeRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.xs,
   },
+  scopeChipTouch: {
+    minHeight: touch.min,
+    justifyContent: 'center',
+  },
   scopeChip: {
     paddingHorizontal: space.sm,
-    paddingVertical: 5,
-    borderRadius: radius.pill,
+    paddingVertical: 7,
+    borderRadius: radius.sm,
     borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgSunken,
-    minHeight: 30,
     justifyContent: 'center',
   },
   scopeChipActive: {
@@ -2247,9 +2356,9 @@ const styles = StyleSheet.create({
     gap: space.sm,
   },
   stepButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: touch.min,
+    height: touch.min,
+    borderRadius: touch.min / 2,
     borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgSunken,

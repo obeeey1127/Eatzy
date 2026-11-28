@@ -30,7 +30,7 @@ import {
   type MealType,
 } from '@eatzy/shared';
 
-import { ChevronLeft } from 'lucide-react-native';
+import { Check, ChevronLeft, Dices, Plus, Search, Sparkles } from 'lucide-react-native';
 
 import { useTodayCalendarDate } from '../hooks/useTodayCalendarDate';
 import { resolveDishImageUrl } from '../services/dish-image';
@@ -40,7 +40,7 @@ import {
   selectChefMenu,
   useAppStore,
 } from '../store/useAppStore';
-import { colors, fonts, hairline, radius, space } from '../theme/tokens';
+import { colors, fonts, hairline, radius, space, touch } from '../theme/tokens';
 import { BlindboxContent } from './BlindboxContent';
 import { BottomSheet } from './BottomSheet';
 import { Button } from './Button';
@@ -265,7 +265,7 @@ export function MealOrderSheet({
     ensureSlot();
     // v2.3：口味页停着时名额可能已被限额改变 / 已到顶，最后一道门留在此处
     if (dishQuotaReached) {
-      showToast(`本餐最多点 ${dishLimit} 道菜，想加可以点「✨ 许愿」`, 'warn');
+      showToast(`本餐最多点 ${dishLimit} 道菜，想加可以点「许愿」`, 'warn');
       setView('MENU');
       return;
     }
@@ -378,35 +378,40 @@ export function MealOrderSheet({
           已选 {takenDishCount}/{dishLimit} 道
         </Text>
         {dishQuotaReached ? (
-          <Text style={styles.quotaHint}>本餐已满，可点 ✨ 许愿</Text>
+          <Text style={styles.quotaHint}>本餐已满，可点「许愿」</Text>
         ) : null}
       </View>
 
       <View style={styles.toolRow}>
-        <TextInput
-          value={keyword}
-          onChangeText={setKeyword}
-          placeholder="搜菜名，比如 排骨"
-          placeholderTextColor={colors.inkMuted}
-          style={styles.searchInput}
-          returnKeyType="search"
-        />
+        <View style={styles.searchBox}>
+          <Search size={15} strokeWidth={1.75} color={colors.inkMuted} />
+          <TextInput
+            value={keyword}
+            onChangeText={setKeyword}
+            placeholder="搜菜名，比如 排骨"
+            placeholderTextColor={colors.inkMuted}
+            style={styles.searchInput}
+            returnKeyType="search"
+          />
+        </View>
         <Button
-          label="✨ 许愿"
+          label="许愿"
+          leftIcon={<Sparkles size={15} strokeWidth={1.75} color={colors.cinnabar} />}
           variant="ghost"
           size="sm"
           compact
           onPress={() => setView('WISH')}
         />
         <Button
-          label="🎲 盲盒"
+          label="盲盒"
+          leftIcon={<Dices size={15} strokeWidth={1.75} color={colors.cinnabar} />}
           variant="ghost"
           size="sm"
           compact
           onPress={() => {
             const cookable = dishes.filter((dish) => dish.status === 'CAN_COOK').length;
             if (cookable < 2) {
-              showToast('拿手菜太少了，盲盒不够摇 🎲 让大厨先添两道', 'warn');
+              showToast('拿手菜太少了，盲盒不够摇，让大厨先添两道', 'warn');
               return;
             }
             setView('BLINDBOX');
@@ -446,9 +451,12 @@ export function MealOrderSheet({
       {/* 已选待提交：点菜名回 TASTE 改口味，右侧可移出 */}
       {onThisSlot && cart.length > 0 ? (
         <View style={styles.cartStrip}>
-          <Text style={styles.cartStripTitle}>
-            待提交 · {cart.length} 道{keyword.trim() ? ` · 搜到 ${filtered.length} 道` : ''}
-          </Text>
+          <View style={styles.cartStripHeader}>
+            <Text style={styles.cartStripTitle}>待提交 {cart.length} 道</Text>
+            {keyword.trim() ? (
+              <Text style={styles.cartStripSearchCount}>搜到 {filtered.length} 道</Text>
+            ) : null}
+          </View>
           {cart.map((line) => {
             const lineDish = dishes.find((dish) => dish.id === line.dishId) ?? null;
             return (
@@ -479,14 +487,13 @@ export function MealOrderSheet({
                     {(line.remarkTags ?? []).length > 0
                       ? (line.remarkTags ?? []).join('、')
                       : '点这里选口味'}
-                    {line.remark ? ` · ${line.remark}` : ''}
+                    {line.remark ? `，${line.remark}` : ''}
                   </Text>
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`把 ${line.dishName} 移出待选`}
                   onPress={() => removeFromCart(line.dishId)}
-                  hitSlop={6}
                   style={styles.cartStripRemove}
                 >
                   <Text style={styles.cartStripRemoveText}>移出</Text>
@@ -515,7 +522,7 @@ export function MealOrderSheet({
           illustration="empty-menu"
           title={`大厨还没录${MEAL_TYPE_LABELS[mealType]}菜`}
           description={`这一餐的菜单还是空的，换一餐看看，或者直接许个愿。`}
-          actionLabel="✨ 许愿"
+          actionLabel="留个心愿菜"
           onAction={() => setView('WISH')}
           illustrationWidth={140}
         />
@@ -555,7 +562,7 @@ export function MealOrderSheet({
                     // v2.3：改口味不受限；新加菜必须先过名额关（否则这里会绕过「＋」的拦截）
                     if (!inCart && dishQuotaReached) {
                       showToast(
-                        `本餐最多点 ${dishLimit} 道菜，想加可以点「✨ 许愿」`,
+                        `本餐最多点 ${dishLimit} 道菜，想加可以点「许愿」`,
                         'warn',
                       );
                       return;
@@ -570,7 +577,7 @@ export function MealOrderSheet({
                       [dish],
                     )}
                     size={104}
-                    radius={radius.md}
+                    radius={radius.sm}
                   />
                 </Pressable>
                 <Text style={styles.dishName} numberOfLines={1}>
@@ -592,13 +599,12 @@ export function MealOrderSheet({
                     label={takenBy ? `${takenBy}已选` : DISH_STATUS_LABELS[dish.status]}
                     tone={takenBy ? 'muted' : dish.status === 'CAN_COOK' ? 'moss' : 'amber'}
                   />
-                  {/* 已进待选的菜：行内给一个 ≥44pt 有效触控热区的「口味」入口（T-043 P1-3）；
+                  {/* 已进待选的菜：行内给一个 ≥44pt 真实触控热区的「口味」入口（T-043 P1-3）；
                       读屏避免与上方菜图按钮重复播报，交由菜图入口统一发声（T-043 P2-5）。 */}
                   {inCart ? (
                     <Pressable
                       accessibilityElementsHidden
                       importantForAccessibility="no-hide-descendants"
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                       onPress={() => openTaste(dish, 'EDIT')}
                       style={styles.tastePill}
                     >
@@ -632,7 +638,7 @@ export function MealOrderSheet({
                     // v2.3：名额已满就拦在加菜前，并明确给出“许愿”这条出路
                     if (dishQuotaReached) {
                       showToast(
-                        `本餐最多点 ${dishLimit} 道菜，想加可以点「✨ 许愿」`,
+                        `本餐最多点 ${dishLimit} 道菜，想加可以点「许愿」`,
                         'warn',
                       );
                       return;
@@ -645,23 +651,28 @@ export function MealOrderSheet({
                   accessibilityState={{
                     disabled: Boolean(takenBy) || (!inCart && dishQuotaReached),
                   }}
-                  style={[
-                    styles.addButton,
-                    takenBy ? styles.addButtonDone : null,
-                    inCart ? styles.addButtonOn : null,
-                    !takenBy && !inCart && dishQuotaReached ? styles.addButtonFull : null,
-                  ]}
+                  style={styles.addButtonHit}
                 >
-                  <Text
+                  <View
                     style={[
-                      styles.addButtonText,
-                      takenBy ? styles.addButtonTextDone : null,
-                      inCart ? styles.addButtonTextOn : null,
-                      !takenBy && !inCart && dishQuotaReached ? styles.addButtonTextFull : null,
+                      styles.addButton,
+                      takenBy ? styles.addButtonDone : null,
+                      inCart ? styles.addButtonOn : null,
+                      !takenBy && !inCart && dishQuotaReached ? styles.addButtonFull : null,
                     ]}
                   >
-                    {takenBy ? '已点' : inCart ? '✓' : '＋'}
-                  </Text>
+                    {takenBy ? (
+                      <Text style={[styles.addButtonText, styles.addButtonTextDone]}>已点</Text>
+                    ) : inCart ? (
+                      <Check size={15} strokeWidth={2.2} color={colors.onCinnabar} />
+                    ) : (
+                      <Plus
+                        size={16}
+                        strokeWidth={2.2}
+                        color={dishQuotaReached ? colors.inkMuted : colors.onCinnabar}
+                      />
+                    )}
+                  </View>
                 </Pressable>
               </View>
             );
@@ -675,10 +686,10 @@ export function MealOrderSheet({
 
   const titleByView: Record<MealOrderSheetView, string> = {
     // v2.0.1：标题直接写清「给哪一餐点」，用户从头到尾不用猜
-    MENU: `${mealSlotLabel(mealDate, mealType)} · 大厨菜单`,
+    MENU: `${mealSlotLabel(mealDate, mealType)} 大厨菜单`,
     TASTE: tasteTarget?.mode === 'EDIT' ? '调整这道菜的口味' : '加点口味，大厨更好下手',
-    WISH: '✨ 留个心愿菜',
-    BLINDBOX: '🎲 今晚吃什么？',
+    WISH: '留个心愿菜',
+    BLINDBOX: '今晚吃什么？',
     CHECKOUT: `${isAppend ? '给' : '提交'}${mealSlotLabel(mealDate, mealType)}${
       isAppend ? '加菜' : ''
     }`,
@@ -769,11 +780,11 @@ export function MealOrderSheet({
           <View style={styles.footerSummary}>
             <Text style={styles.footerCount} numberOfLines={1}>
               {slotCartTotal > 0 ? `已选 ${slotCartTotal} 道` : '还没挑菜'}
-              {slotWishCount > 0 ? ` · ${slotWishCount} 个心愿` : ''}
+              {slotWishCount > 0 ? `，${slotWishCount} 个心愿` : ''}
             </Text>
           </View>
           <Button
-            label={isAppend ? '确认加菜 →' : '去提交 →'}
+            label={isAppend ? '确认加菜' : '去提交'}
             size="md"
             disabled={slotCartTotal === 0 && slotWishCount === 0}
             onPress={() => setView('CHECKOUT')}
@@ -919,6 +930,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: colors.inkMuted,
+    fontVariant: ['tabular-nums'],
   },
   quotaTextFull: {
     color: colors.cinnabar,
@@ -933,18 +945,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: space.xs,
   },
+  searchBox: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.control,
+    paddingHorizontal: space.sm,
+    minHeight: touch.min,
+  },
   searchInput: {
     flex: 1,
     fontFamily: fonts.body,
     fontSize: 14,
     color: colors.ink,
-    backgroundColor: colors.bgSunken,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    paddingHorizontal: space.sm,
-    paddingVertical: 6,
-    minHeight: 36,
+    paddingVertical: 8,
+    minHeight: touch.min,
   },
   chipRow: {
     flexDirection: 'row',
@@ -955,16 +972,13 @@ const styles = StyleSheet.create({
   chip: {
     paddingHorizontal: space.sm,
     paddingVertical: 6,
-    borderRadius: radius.pill,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgSunken,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    minHeight: 32,
+    minHeight: touch.min,
     justifyContent: 'center',
   },
   chipActive: {
     backgroundColor: colors.cinnabar,
-    borderColor: colors.cinnabar,
   },
   chipText: {
     fontFamily: fonts.body,
@@ -977,11 +991,15 @@ const styles = StyleSheet.create({
   },
   cartStrip: {
     gap: 6,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    borderRadius: radius.md,
-    backgroundColor: colors.bgCard,
+    borderRadius: radius.sm,
+    backgroundColor: colors.bgSunken,
     padding: space.sm,
+  },
+  cartStripHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
   },
   cartStripTitle: {
     fontFamily: fonts.body,
@@ -989,14 +1007,25 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.inkSoft,
   },
+  cartStripSearchCount: {
+    fontFamily: fonts.num,
+    fontSize: 12,
+    color: colors.inkMuted,
+    fontVariant: ['tabular-nums'],
+  },
   cartStripRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.xs,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: 6,
   },
   cartStripBody: {
     flex: 1,
     gap: 1,
+    minHeight: touch.min,
+    justifyContent: 'center',
   },
   cartStripName: {
     fontFamily: fonts.body,
@@ -1011,17 +1040,17 @@ const styles = StyleSheet.create({
     color: colors.cinnabar,
   },
   cartStripRemove: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    backgroundColor: colors.bgSunken,
+    minHeight: touch.min,
+    paddingHorizontal: space.sm,
+    borderRadius: radius.sm,
+    backgroundColor: colors.bgCard,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   cartStripRemoveText: {
     fontFamily: fonts.body,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 16,
     color: colors.inkSoft,
   },
   grid: {
@@ -1047,10 +1076,8 @@ const styles = StyleSheet.create({
     width: '48%',
     alignItems: 'center',
     gap: 4,
-    borderWidth: hairline,
-    borderColor: colors.line,
     borderRadius: radius.md,
-    backgroundColor: colors.bgCard,
+    backgroundColor: colors.bgSunken,
     padding: space.xs,
   },
   dishName: {
@@ -1067,24 +1094,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 4,
-    minHeight: 34,
+    minHeight: touch.min,
     flexWrap: 'wrap',
   },
-  /** 已进待选的菜：≥44pt 有效触控热区（minHeight 32 + 纵向 hitSlop 8，T-043 P1-3） */
+  /** 已进待选的菜：真实 ≥44pt 触控热区（T-043 P1-3） */
   tastePill: {
     paddingHorizontal: 10,
-    paddingVertical: 4,
-    minHeight: 32,
+    minHeight: touch.min,
     justifyContent: 'center',
-    borderRadius: radius.pill,
+    borderRadius: radius.sm,
     borderWidth: hairline,
-    borderColor: colors.cinnabar,
+    borderColor: colors.cinnabarLine,
     backgroundColor: colors.cinnabarWash,
   },
   tastePillText: {
     fontFamily: fonts.body,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '600',
     color: colors.cinnabar,
   },
@@ -1093,14 +1119,21 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: colors.inkMuted,
     flexShrink: 1,
+    fontVariant: ['tabular-nums'],
+  },
+  addButtonHit: {
+    position: 'absolute',
+    right: 0,
+    top: 0,
+    minWidth: touch.min,
+    minHeight: touch.min,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   addButton: {
-    position: 'absolute',
-    right: 6,
-    top: 6,
     width: 30,
     height: 30,
-    borderRadius: 15,
+    borderRadius: radius.pill,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.cinnabar,
@@ -1109,12 +1142,12 @@ const styles = StyleSheet.create({
     backgroundColor: colors.moss,
   },
   addButtonDone: {
-    backgroundColor: colors.bgSunken,
+    backgroundColor: colors.bgCard,
     borderWidth: hairline,
     borderColor: colors.line,
   },
   addButtonFull: {
-    backgroundColor: colors.bgSunken,
+    backgroundColor: colors.bgCard,
     borderWidth: hairline,
     borderColor: colors.line,
     opacity: 0.7,
@@ -1125,14 +1158,8 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.onCinnabar,
   },
-  addButtonTextOn: {
-    color: colors.onCinnabar,
-  },
   addButtonTextDone: {
     fontSize: 11,
-    color: colors.inkMuted,
-  },
-  addButtonTextFull: {
     color: colors.inkMuted,
   },
   wishForm: {
@@ -1143,10 +1170,10 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.sm,
-    minHeight: 44,
+    minHeight: 48,
   },
   footerRow: {
     flexDirection: 'row',

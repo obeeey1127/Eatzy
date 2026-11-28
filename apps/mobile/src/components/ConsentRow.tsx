@@ -3,6 +3,7 @@
  * 不做「默认勾选」——那是 App Review 5.1.1 常见的返工点。
  */
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Check } from 'lucide-react-native';
 
 import { LEGAL_COPY } from '../content/onboarding';
 import { colors, fonts, radius, space } from '../theme/tokens';
@@ -25,7 +26,7 @@ export function ConsentRow({ checked, onToggle, error = false }: ConsentRowProps
         style={styles.boxHit}
       >
         <View style={[styles.box, checked ? styles.boxChecked : null]}>
-          {checked ? <Text style={styles.check}>✓</Text> : null}
+          {checked ? <Check size={13} strokeWidth={2.6} color={colors.onCinnabar} /> : null}
         </View>
       </Pressable>
       <Text style={[styles.text, error ? styles.textError : null]}>
@@ -74,12 +75,6 @@ const styles = StyleSheet.create({
   boxChecked: {
     borderColor: colors.cinnabar,
     backgroundColor: colors.cinnabar,
-  },
-  check: {
-    fontSize: 13,
-    lineHeight: 16,
-    color: colors.onCinnabar,
-    fontWeight: '700',
   },
   text: {
     flex: 1,

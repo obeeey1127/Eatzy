@@ -10,6 +10,7 @@ import Constants from 'expo-constants';
 import { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { HANDOVER_DIRECTION_LABELS } from '@eatzy/shared';
+import { ChevronRight } from 'lucide-react-native';
 
 import {
   Button,
@@ -90,10 +91,11 @@ export default function ProfileScreen() {
     <TabScaffold title="我的" subtitle={family?.name ?? '还没进家庭'}>
       {inCooldown ? (
         <Card tone="wash" padding={space.sm}>
-          <Pressable onPress={() => router.push('/settings/account')}>
+          <Pressable onPress={() => router.push('/settings/account')} style={styles.cooldownRow}>
             <Text style={[typography.caption, styles.cooldownText]}>
-              你的账号正在 {ACCOUNT_DELETION_COOLDOWN_DAYS} 天注销冷静期里。点这里可以撤回申请 →
+              你的账号正在 {ACCOUNT_DELETION_COOLDOWN_DAYS} 天注销冷静期里，点击可撤回申请
             </Text>
+            <ChevronRight size={15} strokeWidth={1.9} color={colors.cinnabar} />
           </Pressable>
         </Card>
       ) : null}
@@ -137,7 +139,7 @@ export default function ProfileScreen() {
             {isChef ? '你现在是家里唯一的大厨' : `现在是食客，由 ${currentChef?.nickname ?? '家人'} 掌勺`}
           </Text>
           <Button
-            label="厨师交接 →"
+            label="厨师交接"
             variant="secondary"
             size="sm"
             onPress={() => router.push('/family/members')}
@@ -152,11 +154,12 @@ export default function ProfileScreen() {
           >
             <Text style={[typography.caption, styles.pendingText]}>
               {pending.initiatorId === user?.id
-                ? `你已发起「${HANDOVER_DIRECTION_LABELS[pending.direction]}」，等 ${pending.targetNickname} 确认 ›`
+                ? `你已发起「${HANDOVER_DIRECTION_LABELS[pending.direction]}」，等 ${pending.targetNickname} 确认`
                 : pending.targetId === user?.id
-                  ? `${pending.initiatorNickname} 发起了交接，等你确认 ›`
-                  : `${pending.initiatorNickname} 与 ${pending.targetNickname} 正在交接大厨 ›`}
+                  ? `${pending.initiatorNickname} 发起了交接，等你确认`
+                  : `${pending.initiatorNickname} 与 ${pending.targetNickname} 正在交接大厨`}
             </Text>
+            <ChevronRight size={15} strokeWidth={1.9} color={colors.cinnabar} />
           </Pressable>
         ) : null}
       </Card>
@@ -203,8 +206,8 @@ export default function ProfileScreen() {
 
       {/* 仅 Mock：单机切换家庭成员身份（含一位长期异地成员），把私房菜库 / 点餐 / 双向交接完整走一遍 */}
       {isMock ? (
-        <Card padding={space.md} style={styles.demoCard}>
-          <Text style={styles.demoTitle}>演示模式 · 切换家庭成员身份</Text>
+        <Card tone="sunken" padding={space.md} style={styles.demoCard}>
+          <Text style={styles.demoTitle}>演示模式：切换家庭成员</Text>
           <Text style={[typography.caption, styles.demoHint]}>
             单机体验各位家人各自的私房菜库与双向交接；真实模式不会出现这一块。
           </Text>
@@ -284,7 +287,7 @@ function Row({
       <Text style={[styles.rowLabel, tone === 'warn' ? styles.rowLabelWarn : null]}>{label}</Text>
       <View style={styles.rowRight}>
         {hint ? <Text style={[typography.caption, styles.rowHint]}>{hint}</Text> : null}
-        <Text style={styles.rowChevron}>›</Text>
+        <ChevronRight size={16} strokeWidth={1.75} color={colors.inkMuted} />
       </View>
     </Pressable>
   );
@@ -295,7 +298,15 @@ function Divider() {
 }
 
 const styles = StyleSheet.create({
+  cooldownRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
+    minHeight: 44,
+  },
   cooldownText: {
+    flex: 1,
     color: colors.cinnabar,
   },
   profileCard: {
@@ -309,7 +320,7 @@ const styles = StyleSheet.create({
   avatar: {
     width: 52,
     height: 52,
-    borderRadius: radius.pill,
+    borderRadius: radius.md,
     backgroundColor: colors.cinnabar,
     alignItems: 'center',
     justifyContent: 'center',
@@ -359,24 +370,28 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   pendingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
     borderTopWidth: hairline,
     borderTopColor: colors.line,
     paddingTop: space.xs,
+    minHeight: 44,
   },
   pendingText: {
+    flex: 1,
     color: colors.cinnabar,
   },
   demoCard: {
     gap: space.xs,
-    borderColor: colors.cinnabar,
-    borderStyle: 'dashed',
   },
   demoTitle: {
     fontFamily: fonts.brand,
     fontSize: 16,
     lineHeight: 22,
     fontWeight: '700',
-    color: colors.cinnabar,
+    color: colors.ink,
   },
   demoHint: {
     color: colors.inkMuted,
@@ -391,17 +406,19 @@ const styles = StyleSheet.create({
   demoChip: {
     flex: 1,
     minWidth: 88,
+    minHeight: 48,
     paddingVertical: space.xs,
     paddingHorizontal: space.sm,
-    borderRadius: radius.md,
+    borderRadius: radius.sm,
     borderWidth: hairline,
     borderColor: colors.line,
-    backgroundColor: colors.bgSunken,
+    backgroundColor: colors.bgCard,
     gap: 1,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   demoChipActive: {
-    borderColor: colors.cinnabar,
+    borderColor: colors.cinnabarLine,
     backgroundColor: colors.cinnabarWash,
   },
   demoChipName: {

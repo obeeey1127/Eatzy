@@ -12,8 +12,9 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
+import { ChevronRight, ShoppingBag } from 'lucide-react-native';
 
-import { colors, fonts, hairline, radius, shadow, space, touch } from '../theme/tokens';
+import { colors, fonts, radius, shadow, space, touch } from '../theme/tokens';
 
 export interface FloatingCartBarProps {
   count: number;
@@ -117,9 +118,7 @@ export function FloatingCartBar({
       >
         <View style={styles.left}>
           <Animated.View style={[styles.cartGlyph, { transform: [{ scale: basketScale }] }]}>
-            {/* 极简购物篮线条：保留手写感，不用第三方图标 */}
-            <View style={styles.cartBasket} />
-            <View style={styles.cartHandle} />
+            <ShoppingBag size={20} strokeWidth={1.75} color={colors.bgCard} />
           </Animated.View>
           <View>
             <Animated.Text style={[styles.count, { transform: [{ scale: basketScale }] }]}>
@@ -134,10 +133,10 @@ export function FloatingCartBar({
         </View>
         <View style={styles.cta}>
           <Text style={styles.ctaText}>{ctaLabel}</Text>
-          <Text style={styles.ctaArrow}>→</Text>
+          <ChevronRight size={16} strokeWidth={2} color={colors.onCinnabar} />
         </View>
       </Pressable>
-      {/* 右侧「去提交」单独一颗热区：覆盖在 cta 胶囊上方，点它直达提交而不是回菜单 */}
+      {/* 右侧「去提交」单独一颗热区：覆盖在 cta 按钮上方，点它直达提交而不是回菜单 */}
       {onCtaPress ? (
         <Pressable
           accessibilityRole="button"
@@ -158,22 +157,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     backgroundColor: colors.ink,
-    borderRadius: radius.pill,
+    borderRadius: radius.md,
     paddingLeft: space.md,
     paddingRight: 6,
     paddingVertical: 6,
-    minHeight: touch.min + 4,
+    minHeight: touch.min + 8,
     ...shadow.floating,
   },
-  /** 覆盖在右侧胶囊上方的透明热区（宽度与 cta 一致，不挡左侧） */
+  /** 覆盖在右侧行动按钮上方的透明热区（宽度与 cta 一致，不挡左侧） */
   ctaOverlay: {
     position: 'absolute',
     right: 0,
     top: 0,
     bottom: 0,
-    width: 108,
-    borderTopRightRadius: radius.pill,
-    borderBottomRightRadius: radius.pill,
+    width: 112,
+    borderTopRightRadius: radius.md,
+    borderBottomRightRadius: radius.md,
   },
   pressed: {
     opacity: 0.92,
@@ -189,30 +188,9 @@ const styles = StyleSheet.create({
   },
   cartGlyph: {
     width: 24,
-    height: 22,
+    height: 24,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  cartBasket: {
-    width: 18,
-    height: 11,
-    borderWidth: 1.6,
-    borderColor: colors.bgCard,
-    borderTopWidth: 0,
-    borderBottomLeftRadius: 3,
-    borderBottomRightRadius: 3,
-    marginTop: 5,
-  },
-  cartHandle: {
-    position: 'absolute',
-    top: 1,
-    width: 9,
-    height: 8,
-    borderWidth: 1.6,
-    borderBottomWidth: 0,
-    borderColor: colors.bgCard,
-    borderTopLeftRadius: 5,
-    borderTopRightRadius: 5,
   },
   count: {
     fontFamily: fonts.body,
@@ -226,6 +204,7 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: '700',
     color: colors.bgCard,
+    fontVariant: ['tabular-nums'],
   },
   caption: {
     fontFamily: fonts.body,
@@ -239,21 +218,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     backgroundColor: colors.cinnabar,
-    borderRadius: radius.pill,
+    borderRadius: radius.control,
     paddingHorizontal: space.md,
-    paddingVertical: space.sm,
-    borderWidth: hairline,
-    borderColor: colors.cinnabarPressed,
+    minHeight: touch.min,
+    justifyContent: 'center',
   },
   ctaText: {
     fontFamily: fonts.body,
     fontSize: 15,
     fontWeight: '700',
-    color: colors.onCinnabar,
-  },
-  ctaArrow: {
-    fontFamily: fonts.num,
-    fontSize: 14,
     color: colors.onCinnabar,
   },
 });

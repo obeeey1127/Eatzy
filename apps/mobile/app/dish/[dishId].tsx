@@ -21,6 +21,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { AlertTriangle, Beef, Droplets, ExternalLink, Leaf } from 'lucide-react-native';
 import {
   DISH_CATEGORY_LABELS,
   EXTERNAL_LINK_PLATFORM_LABELS,
@@ -48,15 +49,19 @@ import {
   useAppStore,
 } from '../../src/store/useAppStore';
 import { isMealSlotEnded, mealSlotLabel } from '../../src/services/mock-data';
-import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
-
-const CATEGORY_EMOJI: Record<IngredientCategory, string> = {
-  MAIN: '🥩',
-  AUXILIARY: '🥬',
-  SEASONING: '🧂',
-};
+import { colors, fonts, hairline, radius, space, touch, typography } from '../../src/theme/tokens';
 
 const CATEGORY_ORDER: IngredientCategory[] = ['MAIN', 'AUXILIARY', 'SEASONING'];
+
+function renderCategoryIcon(category: IngredientCategory) {
+  if (category === 'MAIN') {
+    return <Beef size={14} strokeWidth={1.75} color={colors.inkMuted} />;
+  }
+  if (category === 'AUXILIARY') {
+    return <Leaf size={14} strokeWidth={1.75} color={colors.inkMuted} />;
+  }
+  return <Droplets size={14} strokeWidth={1.75} color={colors.inkMuted} />;
+}
 
 function formatAmount(ingredient: DishIngredient): string {
   if (ingredient.amount === null) {
@@ -247,11 +252,11 @@ export default function DishDetailScreen() {
           detail.ratingSummary.AVERAGE >
           0 ? (
           <TagBadge
-            label={`🌟 优 ${detail.ratingSummary.EXCELLENT} · 👍 良 ${detail.ratingSummary.GOOD} · 🤔 中 ${detail.ratingSummary.AVERAGE}`}
+            label={`优 ${detail.ratingSummary.EXCELLENT} · 良 ${detail.ratingSummary.GOOD} · 中 ${detail.ratingSummary.AVERAGE}`}
             tone="moss"
           />
         ) : (detail.likeCount ?? 0) > 0 ? (
-          <TagBadge label={`👍 被夸 ${detail.likeCount} 次`} tone="amber" />
+          <TagBadge label={`被夸 ${detail.likeCount} 次`} tone="amber" />
         ) : null}
         <Text style={[typography.caption, styles.meta]}>
           {detail.prepTimeMinutes ? `预计 ${detail.prepTimeMinutes} 分钟` : '用时不定'}
@@ -263,7 +268,10 @@ export default function DishDetailScreen() {
 
       {pinnedTip ? (
         <Card tone="wash" padding={space.md} style={styles.tipCard}>
-          <Text style={styles.tipLabel}>⚠ {pinnedLabel}</Text>
+          <View style={styles.tipHeadRow}>
+            <AlertTriangle size={15} strokeWidth={1.75} color={colors.cinnabar} />
+            <Text style={styles.tipLabel}>{pinnedLabel}</Text>
+          </View>
           <Text style={styles.tipBody}>{pinnedTip}</Text>
         </Card>
       ) : null}
@@ -273,12 +281,20 @@ export default function DishDetailScreen() {
           <Text style={styles.sectionTitle}>配料表</Text>
           {grouped.map((group) => (
             <View key={group.category} style={styles.ingredientGroup}>
-              <Text style={[typography.caption, styles.groupLabel]}>
-                {CATEGORY_EMOJI[group.category]} {INGREDIENT_CATEGORY_LABELS[group.category]}（
-                {group.items.length}）
-              </Text>
-              {group.items.map((ingredient) => (
-                <View key={ingredient.id} style={styles.ingredientRow}>
+              <View style={styles.groupLabelRow}>
+                {renderCategoryIcon(group.category)}
+                <Text style={[typography.caption, styles.groupLabel]}>
+                  {INGREDIENT_CATEGORY_LABELS[group.category]}（{group.items.length}）
+                </Text>
+              </View>
+              {group.items.map((ingredient, itemIndex) => (
+                <View
+                  key={ingredient.id}
+                  style={[
+                    styles.ingredientRow,
+                    itemIndex === group.items.length - 1 ? styles.rowLast : null,
+                  ]}
+                >
                   <Text style={styles.ingredientName}>{ingredient.displayName}</Text>
                   {ingredient.isPantryStaple ? (
                     <TagBadge label="常备" tone="muted" />
@@ -301,19 +317,23 @@ export default function DishDetailScreen() {
       {detail.externalLinks.length > 0 ? (
         <Card padding={space.md} style={styles.section}>
           <Text style={styles.sectionTitle}>教学链接</Text>
-          {detail.externalLinks.map((link) => (
+          {detail.externalLinks.map((link, linkIndex) => (
             <Pressable
               key={`${link.platform}-${link.url}`}
               accessibilityRole="link"
               accessibilityLabel={`打开 ${EXTERNAL_LINK_PLATFORM_LABELS[link.platform]}：${link.title}`}
               onPress={() => openLink(link.url, link.title)}
-              style={({ pressed }) => [styles.linkRow, pressed ? styles.linkRowPressed : null]}
+              style={({ pressed }) => [
+                styles.linkRow,
+                linkIndex === detail.externalLinks.length - 1 ? styles.rowLast : null,
+                pressed ? styles.linkRowPressed : null,
+              ]}
             >
               <TagBadge label={EXTERNAL_LINK_PLATFORM_LABELS[link.platform]} tone="ink" />
               <Text style={styles.linkTitle} numberOfLines={2}>
                 {link.title}
               </Text>
-              <Text style={styles.linkArrow}>↗</Text>
+              <ExternalLink size={16} strokeWidth={1.75} color={colors.cinnabar} />
             </Pressable>
           ))}
           <Text style={[typography.caption, styles.linkHint]}>
@@ -329,9 +349,11 @@ export default function DishDetailScreen() {
             还没有复盘或评价。做完这道菜写一句或点个赞，下次开火前会置顶提醒你。
           </Text>
         ) : (
-          detail.recentReviews.map((review) => (
-            <View key={review.id} style={styles.reviewRow}>
-              <View style={styles.reviewDot} />
+          detail.recentReviews.map((review, reviewIndex) => (
+            <View
+              key={review.id}
+              style={[styles.reviewRow, reviewIndex > 0 ? styles.reviewRowDivider : null]}
+            >
               <View style={styles.reviewBody}>
                 <View style={styles.reviewHead}>
                   <TagBadge
@@ -412,8 +434,8 @@ const styles = StyleSheet.create({
     width: 120,
     height: 120,
     borderRadius: 60,
-    borderWidth: 1,
-    borderColor: colors.line,
+    borderWidth: hairline,
+    borderColor: colors.lineStrong,
   },
   titleRow: {
     flexDirection: 'row',
@@ -439,7 +461,12 @@ const styles = StyleSheet.create({
     color: colors.inkMuted,
   },
   tipCard: {
-    gap: 4,
+    gap: 6,
+  },
+  tipHeadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   tipLabel: {
     fontFamily: fonts.body,
@@ -466,7 +493,13 @@ const styles = StyleSheet.create({
   },
   ingredientGroup: {
     gap: 2,
-    marginTop: space.xxs,
+    marginTop: space.xs,
+  },
+  groupLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 2,
   },
   groupLabel: {
     color: colors.inkMuted,
@@ -476,9 +509,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.xs,
-    minHeight: 34,
+    minHeight: 38,
     borderBottomWidth: hairline,
     borderBottomColor: colors.line,
+  },
+  rowLast: {
+    borderBottomWidth: 0,
   },
   ingredientName: {
     flex: 1,
@@ -490,6 +526,7 @@ const styles = StyleSheet.create({
     fontFamily: fonts.num,
     fontSize: 14,
     color: colors.inkSoft,
+    fontVariant: ['tabular-nums'],
   },
   notes: {
     color: colors.inkSoft,
@@ -498,7 +535,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.xs,
-    minHeight: 44,
+    minHeight: touch.min,
+    paddingVertical: space.xxs,
     borderBottomWidth: hairline,
     borderBottomColor: colors.line,
   },
@@ -511,11 +549,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: colors.ink,
   },
-  linkArrow: {
-    fontFamily: fonts.num,
-    fontSize: 15,
-    color: colors.cinnabar,
-  },
   linkHint: {
     color: colors.inkMuted,
     marginTop: space.xxs,
@@ -525,19 +558,15 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   reviewRow: {
-    flexDirection: 'row',
-    gap: space.xs,
     paddingTop: space.xs,
   },
-  reviewDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: colors.cinnabar,
-    marginTop: 7,
+  reviewRowDivider: {
+    marginTop: space.xs,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingTop: space.sm,
   },
   reviewBody: {
-    flex: 1,
     gap: 4,
   },
   reviewHead: {

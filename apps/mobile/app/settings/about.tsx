@@ -4,12 +4,13 @@
  * 上架合规必需页，内容必须能对上 legal/privacy-policy.html 的口径：
  *  - 数据存在中国大陆的家庭自托管服务器上，HTTPS 传输，不出境、不售卖、不共享给广告商；
  *  - 不接入广告或第三方归因 SDK，不做跨 App / 跨网站追踪；
- *  - 注销入口在 App 内完成（我的 → 账号管理），30 天冷静期可撤回。
+ *  - 注销入口在 App 内完成（我的 - 账号管理），30 天冷静期可撤回。
  * 摘要写在这里，完整条文在 legal/ 下的静态页（部署后由 store-copy.json 的 URL 指向）。
  */
 import { useState } from 'react';
 import Constants from 'expo-constants';
-import { Alert, Image, Linking, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ChevronRight } from 'lucide-react-native';
 
 import { BottomSheet, Button, Card, StackScaffold, TagBadge } from '../../src/components';
 import { BRAND, LEGAL_COPY } from '../../src/content/onboarding';
@@ -22,7 +23,7 @@ const PRIVACY_SUMMARY = [
   '我们收集的东西很少：邮箱、昵称、头像（可选）、你创建的菜品与点单记录、推送 Token。',
   '数据存在中国大陆境内的家庭自托管服务器上，全程 HTTPS，不出境、不售卖、不共享给广告商。',
   '不接入广告 SDK 或第三方归因 SDK，不做跨 App / 跨网站追踪，因此不需要 ATT 授权弹窗。',
-  '你可以在「我的 → 账号管理」里随时注销账号：30 天冷静期内可撤回，到期后个人信息匿名化清理。',
+  '你可以在「我的」里的「账号管理」随时注销账号：30 天冷静期内可撤回，到期后个人信息匿名化清理。',
   '家庭历史订单在注销后保留但不再关联到你——它是全家的用餐记录，整条删除会让家人的买菜清单出现缺口。',
 ];
 
@@ -104,7 +105,7 @@ export default function AboutScreen() {
         <Text style={styles.sectionTitle}>注销与删除</Text>
         <Text style={[typography.body, styles.body]}>
           注销入口在 App 内完成，不需要联系客服、不需要登录网页：
-          「我的 → 账号管理 → 注销账号」。提交后有 30 天冷静期，随时可以撤回。
+          进入「我的」页面，点「账号管理」，再点「注销账号」。提交后有 30 天冷静期，随时可以撤回。
         </Text>
         {user?.deleteRequestedAt ? (
           <Text style={[typography.caption, styles.warn]}>
@@ -152,15 +153,18 @@ export default function AboutScreen() {
 
 function Row({ label, hint, onPress }: { label: string; hint?: string; onPress: () => void }) {
   return (
-    <Text
+    <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
-      style={styles.rowLabel}
+      style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
     >
-      {label}
-      <Text style={styles.rowHint}>{hint ? `　${hint}　` : '　'}›</Text>
-    </Text>
+      <Text style={styles.rowLabel}>{label}</Text>
+      <View style={styles.rowRight}>
+        {hint ? <Text style={styles.rowHint}>{hint}</Text> : null}
+        <ChevronRight size={16} strokeWidth={1.75} color={colors.inkMuted} />
+      </View>
+    </Pressable>
   );
 }
 
@@ -171,9 +175,11 @@ const styles = StyleSheet.create({
     paddingVertical: space.lg,
   },
   logo: {
-    width: 88,
-    height: 88,
-    borderRadius: radius.lg,
+    width: 84,
+    height: 84,
+    borderRadius: radius.md,
+    borderWidth: hairline,
+    borderColor: colors.line,
     marginBottom: space.xxs,
   },
   brandName: {
@@ -197,13 +203,26 @@ const styles = StyleSheet.create({
   listCard: {
     overflow: 'hidden',
   },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    minHeight: 52,
+  },
+  rowPressed: {
+    backgroundColor: colors.bgSunken,
+  },
   rowLabel: {
     fontFamily: fonts.body,
     fontSize: 15,
     color: colors.ink,
-    paddingHorizontal: space.md,
-    paddingVertical: space.md,
-    minHeight: 52,
+  },
+  rowRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   rowHint: {
     fontFamily: fonts.body,

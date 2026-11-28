@@ -90,8 +90,6 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: space.sm,
     borderRadius: radius.md,
-    borderWidth: hairline,
-    borderColor: colors.line,
     backgroundColor: colors.bgSunken,
     padding: space.sm,
   },
@@ -113,12 +111,10 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   categoryPill: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: radius.pill,
+    borderRadius: radius.xs,
     backgroundColor: colors.bgCard,
-    borderWidth: hairline,
-    borderColor: colors.line,
   },
   categoryText: {
     fontFamily: fonts.body,
@@ -130,6 +126,7 @@ const styles = StyleSheet.create({
     fontFamily: fonts.num,
     fontSize: 11,
     color: colors.inkMuted,
+    fontVariant: ['tabular-nums'],
   },
   notes: {
     color: colors.inkSoft,

@@ -21,7 +21,7 @@
       "package": "com.eatzy.app",
       "adaptiveIcon": {
         "foregroundImage": "./assets/brand-logo.png",
-        "backgroundColor": "#F6F0E2"
+        "backgroundColor": "#F4EFE4"
       },
       "permissions": [
         "android.permission.CAMERA",
@@ -38,7 +38,7 @@
         {
           "image": "./assets/brand-logo.png",
           "resizeMode": "contain",
-          "backgroundColor": "#F6F0E2"
+          "backgroundColor": "#F4EFE4"
         }
       ],
       "expo-apple-authentication",

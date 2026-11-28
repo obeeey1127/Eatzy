@@ -13,6 +13,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Check, Dices, Minus, Plus, Sparkles } from 'lucide-react-native';
 import {
   BLINDBOX_PRESETS,
   BLINDBOX_PRESET_LABELS,
@@ -27,7 +28,7 @@ import {
 
 import { resolveBlindboxPreset, rollBlindbox, type BlindboxPlan } from '../services/mock-data';
 import { selectChefMenu, useAppStore } from '../store/useAppStore';
-import { colors, fonts, hairline, motion, radius, space, typography } from '../theme/tokens';
+import { colors, fonts, hairline, motion, radius, space, touch, typography } from '../theme/tokens';
 import { Button } from './Button';
 import { TagBadge } from './TagBadge';
 
@@ -171,7 +172,7 @@ export function BlindboxContent({
       <View style={styles.emptyWrap}>
         <View style={styles.emptyBox}>
           <Text style={styles.emptyTitle}>
-            {slotLabel ? `${slotLabel}拿手菜太少了，盲盒不够摇 🎲` : '拿手菜太少了，盲盒不够摇 🎲'}
+            {slotLabel ? `${slotLabel}拿手菜太少了，盲盒不够摇` : '拿手菜太少了，盲盒不够摇'}
           </Text>
           <Text style={[typography.body, styles.emptyBody]}>
             现在只有 {cookableCount} 道{slotLabel}拿手菜。先给这一餐添两道，摇出来的搭配才像一桌饭。
@@ -193,19 +194,20 @@ export function BlindboxContent({
 
   /**
    * v2.3：名额已满。不硬摇一桌放不进去的菜，直接说清楚出路：
-   * 「✨ 许愿」不占名额，是这种时候唯一该被引导的动作。
+   * 「许愿」不占名额，是这种时候唯一该被引导的动作。
    */
   if (quotaExhausted) {
     return (
       <View style={styles.emptyWrap}>
         <View style={styles.emptyBox}>
-          <Text style={styles.emptyTitle}>本餐已满，可点 ✨ 许愿</Text>
+          <Text style={styles.emptyTitle}>本餐已满，可以留个心愿菜</Text>
           <Text style={[typography.body, styles.emptyBody]}>
             本餐正式的菜品名额已经用完。心愿菜不占名额——想吃就许一个。
           </Text>
         </View>
         <Button
-          label="去许愿 ✨"
+          label="去许愿"
+          leftIcon={<Sparkles size={16} strokeWidth={1.75} color={colors.onCinnabar} />}
           size="lg"
           fullWidth
           onPress={() => {
@@ -229,7 +231,7 @@ export function BlindboxContent({
           <Text style={[typography.body, styles.rowLabel]}>套餐</Text>
           <Text style={[typography.caption, styles.presetHint]}>
             {preset === 'AUTO'
-              ? `按人数配 → ${BLINDBOX_PRESET_LABELS[effectivePreset]}`
+              ? `按人数配：${BLINDBOX_PRESET_LABELS[effectivePreset]}`
               : BLINDBOX_PRESET_LABELS[effectivePreset]}
           </Text>
         </View>
@@ -272,20 +274,18 @@ export function BlindboxContent({
             accessibilityRole="button"
             accessibilityLabel="减少人数"
             onPress={() => setHeadcount((value) => Math.max(1, value - 1))}
-            hitSlop={8}
             style={styles.stepButton}
           >
-            <Text style={styles.stepText}>−</Text>
+            <Minus size={16} strokeWidth={1.8} color={colors.inkSoft} />
           </Pressable>
           <Text style={styles.stepValue}>{headcount}</Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="增加人数"
             onPress={() => setHeadcount((value) => Math.min(8, value + 1))}
-            hitSlop={8}
             style={styles.stepButton}
           >
-            <Text style={styles.stepText}>＋</Text>
+            <Plus size={16} strokeWidth={1.8} color={colors.inkSoft} />
           </Pressable>
         </View>
       </View>
@@ -312,9 +312,9 @@ export function BlindboxContent({
         </View>
       </View>
       <Text style={[typography.caption, styles.preferenceHint]}>
-        {PREFERENCES.find((item) => item.key === preference)?.hint ?? ''} · 从 {cookableCount}{' '}
+        {PREFERENCES.find((item) => item.key === preference)?.hint ?? ''}，从 {cookableCount}{' '}
         道拿手菜里摇
-        {excludeIds.length > 0 ? ` · 已避开家人点过的 ${excludeIds.length} 道` : ''}
+        {excludeIds.length > 0 ? `（已避开家人点过的 ${excludeIds.length} 道）` : ''}
       </Text>
 
       <Animated.View
@@ -353,7 +353,8 @@ export function BlindboxContent({
       {/* 动作区留在内容体里：它读的是本组件内部的 plan 状态 */}
       <View style={styles.actions}>
         <Button
-          label="就这样，加进购物车 ✓"
+          label="就这样，加进购物车"
+          leftIcon={<Check size={16} strokeWidth={2} color={colors.onCinnabar} />}
           size="lg"
           fullWidth
           disabled={pickedDishes.length === 0}
@@ -365,7 +366,14 @@ export function BlindboxContent({
           }}
         />
         <View style={styles.footerRow}>
-          <Button label="换一批 🎲" variant="secondary" size="md" onPress={roll} style={styles.footerButton} />
+          <Button
+            label="换一批"
+            leftIcon={<Dices size={16} strokeWidth={1.75} color={colors.ink} />}
+            variant="secondary"
+            size="md"
+            onPress={roll}
+            style={styles.footerButton}
+          />
           <Button label="摇一摇" variant="ghost" size="md" onPress={roll} style={styles.footerButton} />
         </View>
       </View>
@@ -379,7 +387,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: space.sm,
-    minHeight: 44,
+    minHeight: touch.min,
   },
   rowLabel: {
     color: colors.inkSoft,
@@ -390,19 +398,14 @@ const styles = StyleSheet.create({
     gap: space.sm,
   },
   stepButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: touch.min,
+    height: touch.min,
+    borderRadius: radius.pill,
     borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgSunken,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  stepText: {
-    fontFamily: fonts.num,
-    fontSize: 16,
-    color: colors.inkSoft,
   },
   stepValue: {
     fontFamily: fonts.num,
@@ -410,6 +413,7 @@ const styles = StyleSheet.create({
     color: colors.ink,
     minWidth: 22,
     textAlign: 'center',
+    fontVariant: ['tabular-nums'],
   },
   presetBlock: {
     gap: 6,
@@ -432,16 +436,13 @@ const styles = StyleSheet.create({
   chip: {
     paddingHorizontal: space.sm,
     paddingVertical: 7,
-    borderRadius: radius.pill,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgSunken,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    minHeight: 34,
+    minHeight: touch.min,
     justifyContent: 'center',
   },
   chipActive: {
     backgroundColor: colors.cinnabar,
-    borderColor: colors.cinnabar,
   },
   chipText: {
     fontFamily: fonts.body,
@@ -458,8 +459,6 @@ const styles = StyleSheet.create({
   resultCard: {
     backgroundColor: colors.bgSunken,
     borderRadius: radius.md,
-    borderWidth: hairline,
-    borderColor: colors.line,
     padding: space.md,
     gap: space.xs,
     minHeight: 132,
@@ -493,6 +492,7 @@ const styles = StyleSheet.create({
     fontFamily: fonts.num,
     fontSize: 11,
     color: colors.inkMuted,
+    fontVariant: ['tabular-nums'],
   },
   emptyWrap: {
     gap: space.xs,

@@ -10,6 +10,7 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Minus, Plus, UtensilsCrossed } from 'lucide-react-native';
 import {
   ERROR_CODES,
   MEAL_SLOT_LIMITS,
@@ -312,7 +313,7 @@ export function MealSlotSettingsSheet({
       visible={visible}
       onClose={onClose}
       title="餐次计划"
-      subtitle={`${slotLabel} · 外出吃还是在家吃，提前跟家里说一声`}
+      subtitle={`${slotLabel}，外出吃还是在家吃，提前跟家里说一声`}
       footer={
         <>
           <Button
@@ -356,7 +357,7 @@ export function MealSlotSettingsSheet({
               pressed && guestEditable ? styles.stepperPressed : null,
             ]}
           >
-            <Text style={styles.stepperText}>−</Text>
+            <Minus size={18} strokeWidth={1.8} color={colors.ink} />
           </Pressable>
           <View style={styles.stepperValue}>
             <Text style={styles.stepperNumber}>{guestCount}</Text>
@@ -375,7 +376,7 @@ export function MealSlotSettingsSheet({
               pressed && guestEditable ? styles.stepperPressed : null,
             ]}
           >
-            <Text style={styles.stepperText}>＋</Text>
+            <Plus size={18} strokeWidth={1.8} color={colors.ink} />
           </Pressable>
         </View>
         <Text style={[typography.caption, styles.hint]}>
@@ -443,7 +444,8 @@ export function MealSlotSettingsSheet({
             {todayHasActiveOrder ? '有餐次正在拼单，会先问你一句。' : ''}
           </Text>
           <Button
-            label={`🍜 ${dayWord}全天外出`}
+            label={`${dayWord}全天外出`}
+            leftIcon={<UtensilsCrossed size={16} strokeWidth={1.75} color={colors.ink} />}
             variant="secondary"
             size="md"
             fullWidth
@@ -457,8 +459,9 @@ export function MealSlotSettingsSheet({
       ) : (
         <View style={styles.block}>
           <Text style={[typography.caption, styles.hint]}>
-            本餐已标记外出{setting.dineOutSetByName ? ` · ${setting.dineOutSetByName}设定的` : ''}
-            {setting.venueName ? ` · ${setting.venueName}` : ''}。撤销后本餐恢复可点菜，原订单不会自动恢复。
+            本餐已标记外出
+            {setting.dineOutSetByName ? `（${setting.dineOutSetByName}设定）` : ''}
+            {setting.venueName ? `，地点：${setting.venueName}` : ''}。撤销后本餐恢复可点菜，原订单不会自动恢复。
           </Text>
         </View>
       )}
@@ -515,13 +518,6 @@ const styles = StyleSheet.create({
   stepperDisabled: {
     opacity: 0.4,
   },
-  stepperText: {
-    fontFamily: fonts.body,
-    fontSize: 20,
-    lineHeight: 24,
-    fontWeight: '700',
-    color: colors.ink,
-  },
   stepperValue: {
     flexDirection: 'row',
     alignItems: 'baseline',
@@ -535,6 +531,7 @@ const styles = StyleSheet.create({
     lineHeight: 28,
     fontWeight: '700',
     color: colors.ink,
+    fontVariant: ['tabular-nums'],
   },
   stepperUnit: {
     color: colors.inkSoft,
@@ -558,7 +555,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.sm,
     minHeight: 48,

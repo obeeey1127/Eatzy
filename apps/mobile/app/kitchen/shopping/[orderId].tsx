@@ -20,6 +20,20 @@ import {
   View,
 } from 'react-native';
 import {
+  Beef,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clipboard,
+  Droplets,
+  Flame,
+  Leaf,
+  MoreHorizontal,
+  Plus,
+  Share2,
+  ShoppingBag,
+} from 'lucide-react-native';
+import {
   INGREDIENT_CATEGORY_LABELS,
   formatErrandCarryText,
   type IngredientCategory,
@@ -41,13 +55,17 @@ import {
   selectShoppingSyncPending,
   useAppStore,
 } from '../../../src/store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../../../src/theme/tokens';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../../../src/theme/tokens';
 
-const CATEGORY_EMOJI: Record<IngredientCategory, string> = {
-  MAIN: '🥩',
-  AUXILIARY: '🥬',
-  SEASONING: '🧂',
-};
+function renderCategoryIcon(category: IngredientCategory, color: string) {
+  if (category === 'MAIN') {
+    return <Beef size={15} strokeWidth={1.75} color={color} />;
+  }
+  if (category === 'AUXILIARY') {
+    return <Leaf size={15} strokeWidth={1.75} color={color} />;
+  }
+  return <Droplets size={15} strokeWidth={1.75} color={color} />;
+}
 
 /**
  * 撤销窗口取 5 秒而不是 0.5 秒：
@@ -154,8 +172,8 @@ export default function ShoppingListScreen() {
       return '';
     }
     const header = order
-      ? `🛒 ${familyName} · ${mealSlotLabel(order.mealDate, order.mealType)}买菜清单`
-      : `🛒 ${familyName} 买菜清单`;
+      ? `${familyName} · ${mealSlotLabel(order.mealDate, order.mealType)}买菜清单`
+      : `${familyName} 买菜清单`;
     const metaParts: string[] = [];
     if (order?.dinersCount) metaParts.push(`${order.dinersCount}人`);
     if (order?.expectedServeTime) metaParts.push(`${order.expectedServeTime}开饭`);
@@ -173,10 +191,10 @@ export default function ShoppingListScreen() {
         continue;
       }
       lines.push('');
-      lines.push(`${CATEGORY_EMOJI[group.category]} ${INGREDIENT_CATEGORY_LABELS[group.category]}`);
+      lines.push(`【${INGREDIENT_CATEGORY_LABELS[group.category]}】`);
       for (const item of picked) {
         const sources = Array.from(new Set(item.sources.map((source) => source.dishName)));
-        const mark = item.isBought ? '☑' : '□';
+        const mark = item.isBought ? '[已买]' : '[待买]';
         const name = item.displayName ?? item.nameNormalized;
         const srcText = sources.length > 0 ? `（${sources.join('、')}）` : '';
         lines.push(`${mark} ${name} ${item.displayText}${srcText}`);
@@ -188,9 +206,9 @@ export default function ShoppingListScreen() {
       const pantryPicked = list.pantryItems.filter((item) => includeBought || !item.isBought);
       if (pantryPicked.length > 0) {
         lines.push('');
-        lines.push('🧂 常备调料');
+        lines.push('【常备调料】');
         for (const item of pantryPicked) {
-          const mark = item.isBought ? '☑' : '□';
+          const mark = item.isBought ? '[已买]' : '[待买]';
           lines.push(`${mark} ${item.displayName ?? item.nameNormalized} ${item.displayText}`);
           itemTotal += 1;
         }
@@ -199,13 +217,13 @@ export default function ShoppingListScreen() {
 
     if (itemTotal === 0) {
       lines.push('');
-      lines.push('当前勾选条件下的食材已经全部买齐啦 🎉');
+      lines.push('当前勾选条件下的食材已经全部买齐啦');
     } else {
       lines.push('');
       // 微信里「待买」比「共 N 项」更像一句人话，收尾时对方不需要再问一句
       lines.push(includeBought ? `合计 ${itemTotal} 项（含已买）` : `合计 ${itemTotal} 项待买`);
       if (includePantry) {
-        lines.push('（带 🧂 的是家里还着的常备调料，顺手看看缺不缺）');
+        lines.push('（常备调料是家里常规备货，顺手看看缺不缺）');
       }
     }
     return lines.join('\n');
@@ -399,13 +417,17 @@ export default function ShoppingListScreen() {
               onPress={() => {
                 void flushShoppingSyncQueue();
               }}
-              style={styles.syncPill}
+              style={styles.syncBadge}
             >
-              <Text style={styles.syncPillText}>待同步 {syncPending}</Text>
+              <Text style={styles.syncBadgeText}>待同步 {syncPending}</Text>
             </Pressable>
           ) : null}
           {buyItems.length > 0 && !allBought ? (
-            <Pressable onPress={() => markAllShoppingBought(orderId)} hitSlop={8}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => markAllShoppingBought(orderId)}
+              style={styles.markAllBtn}
+            >
               <Text style={styles.markAll}>全部已买</Text>
             </Pressable>
           ) : null}
@@ -420,8 +442,17 @@ export default function ShoppingListScreen() {
             <Button
               label={
                 errandItems.length > 0
-                  ? `📋 ${errandActionLabel}（${errandItems.length} 项）`
+                  ? `${errandActionLabel}（${errandItems.length} 项）`
                   : '还没选食材'
+              }
+              leftIcon={
+                errandItems.length > 0 ? (
+                  Platform.OS === 'web' ? (
+                    <Clipboard size={17} strokeWidth={1.75} color={colors.onCinnabar} />
+                  ) : (
+                    <Share2 size={17} strokeWidth={1.75} color={colors.onCinnabar} />
+                  )
+                ) : undefined
               }
               size="lg"
               fullWidth
@@ -441,25 +472,26 @@ export default function ShoppingListScreen() {
             */}
             <Button
               label={
-                allBought
-                  ? '进入厨房开始做菜 🔥'
-                  : `直接去厨房做菜 🔥（未勾 ${remainingCount} 项）`
+                allBought ? '进入厨房开始做菜' : `直接去厨房做菜（未勾 ${remainingCount} 项）`
               }
+              leftIcon={<Flame size={17} strokeWidth={1.75} color={colors.onCinnabar} />}
               size="lg"
               fullWidth
               onPress={() => router.replace({ pathname: '/kitchen/cook/[orderId]', params: { orderId } })}
             />
-            {/* v1.5 需求 #2 + #3：全页只保留唯一「发给家人买」入口，次级动作收进「更多 ⋯」保证按钮文字完整 */}
+            {/* v1.5 需求 #2 + #3：全页只保留唯一「发给家人买」入口，次级动作收进「更多」保证按钮文字完整 */}
             <View style={styles.footerRow}>
               <Button
                 label="发给家人买"
+                leftIcon={<Share2 size={16} strokeWidth={1.75} color={colors.ink} />}
                 variant="secondary"
                 size="md"
                 onPress={() => setShareOpen(true)}
                 style={styles.footerButton}
               />
               <Button
-                label="更多 ⋯"
+                label="更多"
+                leftIcon={<MoreHorizontal size={16} strokeWidth={1.75} color={colors.ink} />}
                 variant="secondary"
                 size="md"
                 onPress={() => setMoreOpen(true)}
@@ -491,14 +523,17 @@ export default function ShoppingListScreen() {
 
           {buyItems.length === 0 ? (
             <Card tone="moss" padding={space.md} style={styles.groupCard}>
-              <Text style={styles.groupTitle}>✓ 今日无需额外采购</Text>
+              <View style={styles.groupTitleRow}>
+                <Check size={16} strokeWidth={2} color={colors.moss} />
+                <Text style={styles.groupTitle}>今日无需额外采购</Text>
+              </View>
               <Text style={[typography.caption, styles.pantryHint]}>
                 所需配料都在下方「家里已有常备调料」里；如果某样缺了，展开点「缺了，必买」即可移回采购单。
               </Text>
             </Card>
           ) : null}
 
-          {/* v2.4 顺路带菜入口：未买食材区上方一颗低调胶囊，不抢「全部已买」的位置 */}
+          {/* v2.4 顺路带菜入口：未买食材区上方一颗低调方角按钮，不抢「全部已买」的位置 */}
           {buyItems.length > 0 ? (
             <View style={styles.errandRow}>
               <Pressable
@@ -513,15 +548,20 @@ export default function ShoppingListScreen() {
                   setErrandMode(true);
                   setErrandIds([]);
                 }}
-                style={[styles.errandPill, errandMode ? styles.errandPillActive : null]}
+                style={[styles.errandChip, errandMode ? styles.errandChipActive : null]}
               >
+                {errandMode ? (
+                  <Check size={15} strokeWidth={2} color={colors.cinnabar} />
+                ) : (
+                  <ShoppingBag size={15} strokeWidth={1.75} color={colors.inkSoft} />
+                )}
                 <Text
                   style={[
-                    styles.errandPillText,
-                    errandMode ? styles.errandPillTextActive : null,
+                    styles.errandChipText,
+                    errandMode ? styles.errandChipTextActive : null,
                   ]}
                 >
-                  {errandMode ? `✓ 顺路带菜 · 已选 ${errandIds.length}` : '🛍 顺路带菜'}
+                  {errandMode ? `顺路带菜 · 已选 ${errandIds.length}` : '顺路带菜'}
                 </Text>
               </Pressable>
               {errandMode ? (
@@ -535,18 +575,22 @@ export default function ShoppingListScreen() {
           {list.groups.map((group) => (
             <Card key={group.category} padding={space.md} style={styles.groupCard}>
               <View style={styles.groupHeader}>
-                <Text style={styles.groupTitle}>
-                  {CATEGORY_EMOJI[group.category]} {INGREDIENT_CATEGORY_LABELS[group.category]}
-                </Text>
+                <View style={styles.groupTitleRow}>
+                  {renderCategoryIcon(group.category, colors.inkSoft)}
+                  <Text style={styles.groupTitle}>
+                    {INGREDIENT_CATEGORY_LABELS[group.category]}
+                  </Text>
+                </View>
                 <Text style={[typography.caption, styles.groupCount]}>
                   {group.items.filter((item) => item.isBought).length}/{group.items.length}
                 </Text>
               </View>
 
-              {group.items.map((item) => (
+              {group.items.map((item, idx) => (
                 <ShoppingRow
                   key={item.id}
                   item={item}
+                  isLast={idx === group.items.length - 1}
                   // 顺路带菜只对「还没买」的条目有意义：已买的不需要再让别人带
                   selectMode={errandMode && !item.isBought}
                   selected={errandIds.includes(item.id)}
@@ -567,20 +611,28 @@ export default function ShoppingListScreen() {
                 accessibilityState={{ expanded: pantryOpen }}
                 style={styles.pantryHeader}
               >
-                <Text style={styles.groupTitle}>
-                  🧂 家里已有常备调料（{list.pantryItems.length}）
-                </Text>
-                <Text style={styles.pantryChevron}>{pantryOpen ? '▴' : '▾'}</Text>
+                <View style={styles.groupTitleRow}>
+                  <Droplets size={15} strokeWidth={1.75} color={colors.inkSoft} />
+                  <Text style={styles.groupTitle}>
+                    家里已有常备调料（{list.pantryItems.length}）
+                  </Text>
+                </View>
+                {pantryOpen ? (
+                  <ChevronUp size={18} strokeWidth={1.75} color={colors.inkMuted} />
+                ) : (
+                  <ChevronDown size={18} strokeWidth={1.75} color={colors.inkMuted} />
+                )}
               </Pressable>
               <Text style={[typography.caption, styles.pantryHint]}>
-                默认不计入待买；某样家里缺了点「缺了必买」立刻挪回上方清单。
+                默认不计入待买；某样家里缺了点「缺了，必买」立刻挪回上方清单。
               </Text>
               {pantryOpen ? (
                 <Animated.View style={{ opacity: pantryOpacity }}>
-                  {list.pantryItems.map((item) => (
+                  {list.pantryItems.map((item, idx) => (
                     <ShoppingRow
                       key={item.id}
                       item={item}
+                      isLast={idx === list.pantryItems.length - 1}
                       onToggle={() => handleToggle(item)}
                       pantryActionLabel="缺了，必买"
                       onTogglePantry={() => toggleShoppingItemPantry(orderId, item.id)}
@@ -599,7 +651,7 @@ export default function ShoppingListScreen() {
           <Text style={styles.undoText} numberOfLines={1}>
             「{undo.name}」已标记为{undo.restoreTo ? '未买' : '已买'}
           </Text>
-          <Pressable onPress={handleUndo} hitSlop={8}>
+          <Pressable onPress={handleUndo} style={styles.undoActionBtn}>
             <Text style={styles.undoAction}>撤销</Text>
           </Pressable>
         </View>
@@ -655,8 +707,9 @@ export default function ShoppingListScreen() {
                 onPress={() => setManualCategory(category)}
                 style={[styles.chip, active ? styles.chipActive : null]}
               >
+                {renderCategoryIcon(category, active ? colors.onCinnabar : colors.inkSoft)}
                 <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
-                  {CATEGORY_EMOJI[category]} {INGREDIENT_CATEGORY_LABELS[category]}
+                  {INGREDIENT_CATEGORY_LABELS[category]}
                 </Text>
               </Pressable>
             );
@@ -672,7 +725,14 @@ export default function ShoppingListScreen() {
         footer={
           <>
             <Button
-              label={Platform.OS === 'web' ? '📋 一键复制清单' : '📤 分享给微信 / 家人'}
+              label={Platform.OS === 'web' ? '一键复制清单' : '分享给微信 / 家人'}
+              leftIcon={
+                Platform.OS === 'web' ? (
+                  <Clipboard size={17} strokeWidth={1.75} color={colors.onCinnabar} />
+                ) : (
+                  <Share2 size={17} strokeWidth={1.75} color={colors.onCinnabar} />
+                )
+              }
               size="lg"
               fullWidth
               onPress={() => {
@@ -690,8 +750,11 @@ export default function ShoppingListScreen() {
             onPress={() => setIncludeBought((value) => !value)}
             style={[styles.chip, includeBought ? styles.chipActive : null]}
           >
+            {includeBought ? (
+              <Check size={14} strokeWidth={2} color={colors.onCinnabar} />
+            ) : null}
             <Text style={[styles.chipText, includeBought ? styles.chipTextActive : null]}>
-              {includeBought ? '✓ 包含已买项' : '包含已买项'}
+              包含已买项
             </Text>
           </Pressable>
           <Pressable
@@ -700,8 +763,11 @@ export default function ShoppingListScreen() {
             onPress={() => setIncludePantry((value) => !value)}
             style={[styles.chip, includePantry ? styles.chipActive : null]}
           >
+            {includePantry ? (
+              <Check size={14} strokeWidth={2} color={colors.onCinnabar} />
+            ) : null}
             <Text style={[styles.chipText, includePantry ? styles.chipTextActive : null]}>
-              {includePantry ? '✓ 包含常备调料' : '包含常备调料'}
+              包含常备调料
             </Text>
           </Pressable>
         </View>
@@ -721,7 +787,8 @@ export default function ShoppingListScreen() {
         }
       >
         <Button
-          label="＋ 手动增补食材"
+          label="手动增补食材"
+          leftIcon={<Plus size={16} strokeWidth={1.75} color={colors.ink} />}
           variant="secondary"
           size="md"
           fullWidth
@@ -731,7 +798,8 @@ export default function ShoppingListScreen() {
           }}
         />
         <Button
-          label="直接进厨房做菜 🔥"
+          label="直接进厨房做菜"
+          leftIcon={<Flame size={16} strokeWidth={1.75} color={colors.ink} />}
           variant="secondary"
           size="md"
           fullWidth
@@ -747,6 +815,7 @@ export default function ShoppingListScreen() {
 
 function ShoppingRow({
   item,
+  isLast = false,
   onToggle,
   pantryActionLabel,
   onTogglePantry,
@@ -755,6 +824,7 @@ function ShoppingRow({
   onSelect,
 }: {
   item: ShoppingListItem;
+  isLast?: boolean;
   onToggle: () => void;
   pantryActionLabel?: string;
   onTogglePantry?: () => void;
@@ -764,11 +834,12 @@ function ShoppingRow({
   onSelect?: () => void;
 }) {
   const sources = Array.from(new Set(item.sources.map((source) => source.dishName)));
+  const checked = selectMode ? selected : item.isBought;
   return (
-    <View style={styles.row}>
+    <View style={[styles.row, isLast ? styles.rowLast : null]}>
       <Pressable
         accessibilityRole="checkbox"
-        accessibilityState={selectMode ? { checked: selected } : { checked: item.isBought }}
+        accessibilityState={{ checked }}
         accessibilityLabel={
           selectMode
             ? `${item.displayName ?? item.nameNormalized} ${item.displayText}，${selected ? '已选入顺路带菜' : '未选入顺路带菜'}`
@@ -780,7 +851,6 @@ function ShoppingRow({
         <View
           style={[
             styles.checkbox,
-            selectMode ? styles.checkboxSelect : null,
             selectMode
               ? selected
                 ? styles.checkboxSelected
@@ -790,13 +860,7 @@ function ShoppingRow({
                 : null,
           ]}
         >
-          {selectMode ? (
-            selected ? (
-              <Text style={styles.checkMark}>✓</Text>
-            ) : null
-          ) : item.isBought ? (
-            <Text style={styles.checkMark}>✓</Text>
-          ) : null}
+          {checked ? <Check size={15} strokeWidth={2.2} color={colors.onCinnabar} /> : null}
         </View>
         <View style={styles.rowMain}>
           <View style={styles.rowTitleLine}>
@@ -820,10 +884,9 @@ function ShoppingRow({
           accessibilityRole="button"
           accessibilityLabel={`${item.displayName ?? item.nameNormalized} ${pantryActionLabel}`}
           onPress={onTogglePantry}
-          hitSlop={6}
-          style={styles.pantryPill}
+          style={({ pressed }) => [styles.pantryActionBtn, pressed ? styles.rowPressed : null]}
         >
-          <Text style={styles.pantryPillText}>{pantryActionLabel}</Text>
+          <Text style={styles.pantryActionText}>{pantryActionLabel}</Text>
         </Pressable>
       ) : null}
     </View>
@@ -837,21 +900,32 @@ const styles = StyleSheet.create({
     gap: space.xs,
   },
   // v2.4 待同步徽标：极简小字，队列为空时完全不渲染
-  syncPill: {
+  syncBadge: {
     paddingHorizontal: 10,
-    borderRadius: radius.pill,
+    borderRadius: radius.sm,
     backgroundColor: colors.amberWash,
     borderWidth: hairline,
-    borderColor: colors.amber,
+    borderColor: colors.amberLine,
     // P2-7：真实的 44pt 热区，不靠 hitSlop——headerRight 有固定高度，hitSlop 会被裁掉
-    minHeight: 44,
+    minHeight: touch.min,
     justifyContent: 'center',
   },
-  syncPillText: {
+  syncBadgeText: {
     fontFamily: fonts.body,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     color: colors.amber,
+  },
+  markAllBtn: {
+    minHeight: touch.min,
+    paddingHorizontal: space.xs,
+    justifyContent: 'center',
+  },
+  markAll: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.moss,
   },
   errandRow: {
     flexDirection: 'row',
@@ -859,27 +933,30 @@ const styles = StyleSheet.create({
     gap: space.xs,
     flexWrap: 'wrap',
   },
-  // v2.4 顺路带菜胶囊：44pt 真实热区
-  errandPill: {
-    minHeight: 44,
+  // v2.4 顺路带菜开关：44pt 真实热区，端方圆角
+  errandChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: touch.min,
     paddingHorizontal: space.md,
-    borderRadius: radius.pill,
+    borderRadius: radius.sm,
     borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgCard,
     justifyContent: 'center',
   },
-  errandPillActive: {
+  errandChipActive: {
     backgroundColor: colors.cinnabarWash,
-    borderColor: colors.cinnabar,
+    borderColor: colors.cinnabarLine,
   },
-  errandPillText: {
+  errandChipText: {
     fontFamily: fonts.body,
     fontSize: 13,
     fontWeight: '600',
     color: colors.inkSoft,
   },
-  errandPillTextActive: {
+  errandChipTextActive: {
     color: colors.cinnabar,
   },
   errandHint: {
@@ -888,19 +965,6 @@ const styles = StyleSheet.create({
   },
   errandPreview: {
     color: colors.inkSoft,
-  },
-  checkboxSelect: {
-    borderRadius: radius.pill,
-  },
-  checkboxSelected: {
-    backgroundColor: colors.cinnabar,
-    borderColor: colors.cinnabar,
-  },
-  markAll: {
-    fontFamily: fonts.body,
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.moss,
   },
   groupCard: {
     gap: space.xxs,
@@ -914,6 +978,11 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.line,
     paddingBottom: space.xs,
   },
+  groupTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   groupTitle: {
     fontFamily: fonts.brand,
     fontSize: 16,
@@ -922,7 +991,9 @@ const styles = StyleSheet.create({
     color: colors.ink,
   },
   groupCount: {
+    fontFamily: fonts.num,
     color: colors.inkMuted,
+    fontVariant: ['tabular-nums'],
   },
   row: {
     flexDirection: 'row',
@@ -932,31 +1003,33 @@ const styles = StyleSheet.create({
     borderBottomWidth: hairline,
     borderBottomColor: colors.line,
   },
+  rowLast: {
+    borderBottomWidth: 0,
+  },
   rowTapArea: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.sm,
+    minHeight: touch.min,
     paddingVertical: 6,
   },
-  pantryPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
+  pantryActionBtn: {
+    minHeight: touch.min,
+    paddingHorizontal: 10,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgSunken,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  pantryPillText: {
+  pantryActionText: {
     fontFamily: fonts.body,
-    fontSize: 11,
+    fontSize: 12,
     color: colors.inkSoft,
   },
   shareBox: {
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
-    borderWidth: hairline,
-    borderColor: colors.line,
+    borderRadius: radius.sm,
     padding: space.sm,
   },
   sharePreview: {
@@ -969,10 +1042,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bgSunken,
   },
   checkbox: {
-    width: 26,
-    height: 26,
-    borderRadius: 7,
-    borderWidth: 1.6,
+    width: 24,
+    height: 24,
+    borderRadius: radius.xs + 2,
+    borderWidth: 1.5,
     borderColor: colors.inkMuted,
     backgroundColor: colors.bgCard,
     alignItems: 'center',
@@ -982,12 +1055,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.moss,
     borderColor: colors.moss,
   },
-  checkMark: {
-    fontFamily: fonts.num,
-    fontSize: 14,
-    lineHeight: 18,
-    fontWeight: '700',
-    color: colors.bgCard,
+  checkboxSelected: {
+    backgroundColor: colors.cinnabar,
+    borderColor: colors.cinnabar,
   },
   rowMain: {
     flex: 1,
@@ -1016,6 +1086,7 @@ const styles = StyleSheet.create({
     color: colors.inkSoft,
     maxWidth: 120,
     textAlign: 'right',
+    fontVariant: ['tabular-nums'],
   },
   rowDone: {
     textDecorationLine: 'line-through',
@@ -1025,12 +1096,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 40,
-  },
-  pantryChevron: {
-    fontFamily: fonts.num,
-    fontSize: 14,
-    color: colors.inkMuted,
+    minHeight: touch.min,
   },
   pantryHint: {
     color: colors.inkMuted,
@@ -1042,9 +1108,10 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: space.sm,
     backgroundColor: colors.ink,
-    borderRadius: radius.pill,
-    paddingHorizontal: space.md,
-    paddingVertical: space.sm,
+    borderRadius: radius.control,
+    paddingLeft: space.md,
+    paddingRight: space.xs,
+    minHeight: 48,
   },
   undoText: {
     flex: 1,
@@ -1052,11 +1119,17 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: colors.bgCard,
   },
+  undoActionBtn: {
+    minHeight: touch.min,
+    paddingHorizontal: space.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   undoAction: {
     fontFamily: fonts.body,
     fontSize: 14,
     fontWeight: '700',
-    color: colors.amber,
+    color: colors.amberWash,
   },
   footerRow: {
     flexDirection: 'row',
@@ -1074,7 +1147,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.sm,
     minHeight: 48,
@@ -1086,13 +1159,16 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     paddingHorizontal: space.sm,
     paddingVertical: 8,
-    borderRadius: radius.pill,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgSunken,
     borderWidth: hairline,
     borderColor: colors.line,
-    minHeight: 36,
+    minHeight: touch.min,
     justifyContent: 'center',
   },
   chipActive: {

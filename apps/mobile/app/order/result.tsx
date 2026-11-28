@@ -10,6 +10,7 @@
 import { useMemo } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
+import { AlertTriangle, Check } from 'lucide-react-native';
 
 import { Button, Card, OrderWishes, StackScaffold, TagBadge } from '../../src/components';
 import { mealSlotLabel } from '../../src/services/mock-data';
@@ -72,10 +73,12 @@ export default function OrderResultScreen() {
       }
     >
       <View style={styles.hero}>
-        <View style={[styles.heroBadge, isRejected ? styles.heroBadgeWarn : null]}>
-          <Text style={[styles.heroGlyph, isRejected ? styles.heroGlyphWarn : null]}>
-            {isRejected ? '!' : '✓'}
-          </Text>
+        <View style={[styles.heroSeal, isRejected ? styles.heroSealWarn : null]}>
+          {isRejected ? (
+            <AlertTriangle size={28} strokeWidth={1.75} color={colors.cinnabar} />
+          ) : (
+            <Check size={28} strokeWidth={2} color={colors.moss} />
+          )}
         </View>
         <Text style={styles.heroTitle}>
           {isRejected ? '有两道菜大厨没做' : '已经送到大厨那儿了'}
@@ -178,29 +181,19 @@ const styles = StyleSheet.create({
     gap: space.xs,
     paddingVertical: space.lg,
   },
-  heroBadge: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+  heroSeal: {
+    width: 60,
+    height: 60,
+    borderRadius: radius.md,
     backgroundColor: colors.mossWash,
     borderWidth: hairline,
-    borderColor: colors.moss,
+    borderColor: colors.mossLine,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  heroBadgeWarn: {
+  heroSealWarn: {
     backgroundColor: colors.cinnabarWash,
-    borderColor: colors.cinnabar,
-  },
-  heroGlyph: {
-    fontFamily: fonts.num,
-    fontSize: 30,
-    lineHeight: 34,
-    fontWeight: '700',
-    color: colors.moss,
-  },
-  heroGlyphWarn: {
-    color: colors.cinnabar,
+    borderColor: colors.cinnabarLine,
   },
   heroTitle: {
     fontFamily: fonts.brand,
@@ -258,7 +251,7 @@ const styles = StyleSheet.create({
   rejectRow: {
     gap: 2,
     borderTopWidth: hairline,
-    borderTopColor: colors.line,
+    borderTopColor: colors.cinnabarLine,
     paddingTop: space.xs,
   },
   rejectRowHead: {

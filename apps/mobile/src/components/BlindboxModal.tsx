@@ -34,7 +34,7 @@ export function BlindboxModal({
     <BottomSheet
       visible={visible}
       onClose={onClose}
-      title="🎲 今晚吃什么？"
+      title="今晚吃什么？"
       subtitle="按人数和口味摇一桌菜，不满意就换一批"
     >
       <BlindboxContent

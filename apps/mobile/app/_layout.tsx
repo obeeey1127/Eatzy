@@ -1,17 +1,84 @@
 import { useEffect } from 'react';
-import { Stack } from 'expo-router';
+import { router, Stack, type ErrorBoundaryProps } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { AppState, StyleSheet, View } from 'react-native';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { AlertTriangle } from 'lucide-react-native';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { HandoverBanner, OfflineBanner, ToastHost } from '../src/components';
 import { useAppStore } from '../src/store/useAppStore';
-import { colors } from '../src/theme/tokens';
+import { colors, fonts, hairline, radius, space, touch } from '../src/theme/tokens';
 
 // Expo Router 58 通过 unstable_settings 指定冷启动首屏落在 index 跳转闸门
 export const unstable_settings = {
   initialRouteName: 'index',
 };
+
+/**
+ * 根级 React 错误兜底（Expo Router 规范导出）。
+ * 不依赖任何业务 store（避免 store 自身异常时二次崩溃），并自带独立 SafeAreaProvider。
+ */
+export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  const detail = error?.message?.trim();
+
+  const handleGoHome = () => {
+    try {
+      router.replace('/');
+    } catch {
+      // 路由栈异常时仍由 finally 触发 retry() 清除错误态并重新挂载
+    } finally {
+      void retry();
+    }
+  };
+
+  return (
+    <SafeAreaProvider>
+      <StatusBar style="dark" />
+      <SafeAreaView style={styles.errorRoot} edges={['top', 'bottom']}>
+        <View style={styles.errorCard}>
+          <View style={styles.errorSeal}>
+            <AlertTriangle size={22} strokeWidth={1.85} color={colors.cinnabar} />
+          </View>
+          <Text style={styles.errorTitle}>页面刚才走神了</Text>
+          <Text style={styles.errorBody}>
+            本地菜谱与家庭数据不会丢失，可以重新加载当前页面，或先返回首页继续使用。
+          </Text>
+          {detail ? (
+            <View style={styles.errorDetailBox}>
+              <Text style={styles.errorDetailText} numberOfLines={4}>
+                {detail}
+              </Text>
+            </View>
+          ) : null}
+          <View style={styles.errorActions}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                void retry();
+              }}
+              style={({ pressed }) => [
+                styles.errorPrimaryBtn,
+                pressed && styles.errorBtnPressed,
+              ]}
+            >
+              <Text style={styles.errorPrimaryText}>重新加载</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={handleGoHome}
+              style={({ pressed }) => [
+                styles.errorSecondaryBtn,
+                pressed && styles.errorBtnPressed,
+              ]}
+            >
+              <Text style={styles.errorSecondaryText}>返回首页</Text>
+            </Pressable>
+          </View>
+        </View>
+      </SafeAreaView>
+    </SafeAreaProvider>
+  );
+}
 
 export default function RootLayout() {
   const bootstrap = useAppStore((state) => state.bootstrap);
@@ -91,5 +158,102 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.bg,
+  },
+  errorRoot: {
+    flex: 1,
+    backgroundColor: colors.bg,
+    justifyContent: 'center',
+    paddingHorizontal: space.lg,
+  },
+  errorCard: {
+    backgroundColor: colors.bgCard,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    borderRadius: radius.md,
+    padding: space.lg,
+    gap: space.sm,
+    alignItems: 'center',
+  },
+  errorSeal: {
+    width: 48,
+    height: 48,
+    borderRadius: radius.control,
+    backgroundColor: colors.cinnabarWash,
+    borderWidth: hairline,
+    borderColor: colors.cinnabarLine,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  errorTitle: {
+    fontFamily: fonts.brand,
+    fontSize: 20,
+    lineHeight: 28,
+    fontWeight: '700',
+    color: colors.ink,
+    textAlign: 'center',
+  },
+  errorBody: {
+    fontFamily: fonts.body,
+    fontSize: 14,
+    lineHeight: 21,
+    color: colors.inkSoft,
+    textAlign: 'center',
+  },
+  errorDetailBox: {
+    width: '100%',
+    backgroundColor: colors.bgSunken,
+    borderRadius: radius.control,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    marginTop: 4,
+  },
+  errorDetailText: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.inkMuted,
+  },
+  errorActions: {
+    width: '100%',
+    gap: space.xs,
+    marginTop: space.sm,
+  },
+  errorPrimaryBtn: {
+    minHeight: touch.min,
+    borderRadius: radius.control,
+    backgroundColor: colors.cinnabar,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: space.md,
+  },
+  errorPrimaryText: {
+    fontFamily: fonts.body,
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: '600',
+    color: colors.onCinnabar,
+  },
+  errorSecondaryBtn: {
+    minHeight: touch.min,
+    borderRadius: radius.control,
+    backgroundColor: colors.bgCard,
+    borderWidth: hairline,
+    borderColor: colors.lineStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: space.md,
+  },
+  errorSecondaryText: {
+    fontFamily: fonts.body,
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: '500',
+    color: colors.ink,
+  },
+  errorBtnPressed: {
+    opacity: 0.82,
   },
 });

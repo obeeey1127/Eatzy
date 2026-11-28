@@ -1,6 +1,7 @@
 /**
- * 状态标签 —— 角标是新中式页面里唯一的「颜色信号」，
- * 因此色义必须严格一致：墨黑=常态/拿手菜，赭黄=心愿单/待办，苔绿=成功，朱砂=需注意。
+ * 方印角标（v3.0 印章体系）：
+ * 取消圆润大药丸与高饱和重描边，改为 4pt 微润方印：
+ * 极淡底色承载高对比度文字，仅朱砂印记保留一笔极细印框，辨识度清晰而克制。
  */
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import {
@@ -24,18 +25,18 @@ interface ToneTokens {
 }
 
 const TONES: Record<BadgeTone, ToneTokens> = {
-  ink: { background: colors.bgSunken, border: colors.ink, text: colors.ink },
-  cinnabar: { background: colors.cinnabarWash, border: colors.cinnabar, text: colors.cinnabar },
-  amber: { background: colors.amberWash, border: colors.amber, text: colors.amber },
-  moss: { background: colors.mossWash, border: colors.moss, text: colors.moss },
-  muted: { background: colors.bgSunken, border: colors.line, text: colors.inkMuted },
+  ink: { background: colors.bgSunken, border: 'transparent', text: colors.ink },
+  cinnabar: { background: colors.cinnabarWash, border: colors.cinnabarLine, text: colors.cinnabar },
+  amber: { background: colors.amberWash, border: 'transparent', text: colors.amber },
+  moss: { background: colors.mossWash, border: 'transparent', text: colors.moss },
+  muted: { background: colors.bgSunken, border: 'transparent', text: colors.inkMuted },
 };
 
 export interface TagBadgeProps {
   label: string;
   tone?: BadgeTone;
   size?: BadgeSize;
-  /** 实底样式（如朱砂 tiny 计数徽标） */
+  /** 实底印章样式（如朱砂实心印记） */
   solid?: boolean;
   style?: StyleProp<ViewStyle>;
 }
@@ -59,7 +60,7 @@ export function TagBadge({ label, tone = 'ink', size = 'sm', solid = false, styl
         style={[
           styles.label,
           size === 'md' ? styles.labelMd : styles.labelSm,
-          { color: solid ? colors.bgCard : tokens.text },
+          { color: solid ? colors.onCinnabar : tokens.text },
         ]}
       >
         {label}
@@ -104,16 +105,16 @@ export function ItemStatusTag({ status }: { status: ItemStatus }) {
 
 const styles = StyleSheet.create({
   base: {
-    borderRadius: radius.pill,
+    borderRadius: radius.xs,
     borderWidth: hairline,
     alignSelf: 'flex-start',
   },
   sm: {
-    paddingHorizontal: space.xs,
+    paddingHorizontal: 7,
     paddingVertical: 2,
   },
   md: {
-    paddingHorizontal: space.sm,
+    paddingHorizontal: space.xs + 2,
     paddingVertical: 4,
   },
   label: {

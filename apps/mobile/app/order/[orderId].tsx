@@ -14,6 +14,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
+import { Flame, ShoppingCart } from 'lucide-react-native';
 import { MEAL_TYPE_LABELS, type OrderStatus } from '@eatzy/shared';
 
 import {
@@ -33,7 +34,7 @@ import {
   selectOrderById,
   useAppStore,
 } from '../../src/store/useAppStore';
-import { colors, fonts, hairline, space, typography } from '../../src/theme/tokens';
+import { colors, fonts, space, typography } from '../../src/theme/tokens';
 
 const PROGRESS_STEPS: { status: OrderStatus; label: string; hint: string }[] = [
   { status: 'OPEN', label: '拼单中', hint: '家人可以继续点' },
@@ -205,10 +206,9 @@ export default function OrderDetailScreen() {
           <View style={styles.footerStack}>
             <Button
               label={
-                pendingItemCount > 0 || pendingWishCount > 0
-                  ? '🔥 全部同意并开火'
-                  : '🔥 直接开火'
+                pendingItemCount > 0 || pendingWishCount > 0 ? '全部同意并开火' : '直接开火'
               }
+              leftIcon={<Flame size={17} strokeWidth={1.75} color={colors.onCinnabar} />}
               size="lg"
               fullWidth
               loading={fireBusy}
@@ -220,7 +220,8 @@ export default function OrderDetailScreen() {
           </View>
         ) : order.status === 'APPROVED' ? (
           <Button
-            label="🛒 看买菜清单"
+            label="看买菜清单"
+            leftIcon={<ShoppingCart size={17} strokeWidth={1.75} color={colors.ink} />}
             variant="secondary"
             size="lg"
             fullWidth
@@ -234,7 +235,7 @@ export default function OrderDetailScreen() {
         ) : undefined
       }
     >
-      {/* 状态进度条：四步固定，当前步朱砂实心，已过的步骤苔绿 */}
+      {/* 状态进度条：四步固定，当前步朱砂方印，已过的步骤苔绿 */}
       <Card padding={space.md} style={styles.progressCard}>
         <View style={styles.progressTrack}>
           {PROGRESS_STEPS.map((step, index) => {
@@ -245,9 +246,9 @@ export default function OrderDetailScreen() {
                 <View style={styles.progressRow}>
                   <View
                     style={[
-                      styles.progressDot,
-                      done ? styles.progressDotDone : null,
-                      active ? styles.progressDotActive : null,
+                      styles.progressNode,
+                      done ? styles.progressNodeDone : null,
+                      active ? styles.progressNodeActive : null,
                     ]}
                   />
                   {index < PROGRESS_STEPS.length - 1 ? (
@@ -286,14 +287,14 @@ export default function OrderDetailScreen() {
           order.status === 'CANCELLED' ||
           isMealSlotEnded(order.mealDate, order.mealType, [order]).ended
         }
-        onGoKitchen={(orderId) =>
-          router.push({ pathname: '/kitchen/cook/[orderId]', params: { orderId } })
+        onGoKitchen={(nextOrderId) =>
+          router.push({ pathname: '/kitchen/cook/[orderId]', params: { orderId: nextOrderId } })
         }
       />
 
-      {/* 大厨的取消入口：卡片内完结，不用再退回厨房看板找按钮 */}
+      {/* 大厨的取消入口：直接渲染危险按钮，避免卡片套按钮 */}
       {myRole === 'CHEF' && isActive ? (
-        <Card tone="wash" padding={space.md} style={styles.dangerCard}>
+        <View style={styles.dangerWrap}>
           <Button
             label="取消这单"
             variant="danger"
@@ -303,7 +304,7 @@ export default function OrderDetailScreen() {
             disabled={cancelBusy || fireBusy}
             onPress={handleCancelOrder}
           />
-        </Card>
+        </View>
       ) : null}
     </StackScaffold>
   );
@@ -331,19 +332,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     height: 14,
   },
-  progressDot: {
+  progressNode: {
     width: 10,
     height: 10,
-    borderRadius: 5,
-    borderWidth: 1.4,
-    borderColor: colors.line,
+    borderRadius: 2,
+    borderWidth: 1.5,
+    borderColor: colors.lineStrong,
     backgroundColor: colors.bgCard,
   },
-  progressDotDone: {
+  progressNodeDone: {
     backgroundColor: colors.moss,
     borderColor: colors.moss,
   },
-  progressDotActive: {
+  progressNodeActive: {
     backgroundColor: colors.cinnabar,
     borderColor: colors.cinnabar,
   },
@@ -351,7 +352,7 @@ const styles = StyleSheet.create({
     flex: 1,
     height: 2,
     backgroundColor: colors.line,
-    marginHorizontal: 2,
+    marginHorizontal: 3,
   },
   progressBarDone: {
     backgroundColor: colors.moss,
@@ -377,9 +378,7 @@ const styles = StyleSheet.create({
   cancelled: {
     color: colors.cinnabar,
   },
-  dangerCard: {
-    gap: space.xs,
-    borderWidth: hairline,
-    borderColor: colors.cinnabar,
+  dangerWrap: {
+    marginTop: space.xs,
   },
 });

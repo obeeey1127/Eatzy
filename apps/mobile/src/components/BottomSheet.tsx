@@ -242,14 +242,15 @@ const styles = StyleSheet.create({
   subtitle: {
     color: colors.inkMuted,
   },
-  /** 圆形图标关闭按钮：36pt 触控区（配 hitSlop 实际更大），比「收起 ▾」更接近系统习惯 */
   closeButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 44,
+    height: 44,
+    marginTop: -6,
+    marginRight: -6,
+    borderRadius: radius.sm,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.bgSunken,
+    backgroundColor: 'transparent',
     flexShrink: 0,
   },
   content: {

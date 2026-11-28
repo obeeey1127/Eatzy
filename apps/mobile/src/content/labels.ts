@@ -17,7 +17,7 @@ export function buildInviteShareText(params: {
 }): string {
   const expiresDate = params.expiresAt.slice(0, 10);
   return [
-    `来「${params.familyName}」点今晚的菜吧 🍚`,
+    `来「${params.familyName}」点今晚的菜吧`,
     `在易吃 App 里输入邀请码：${params.code}`,
     `（8 位，${expiresDate} 前有效）`,
     '进去之后就能看家里的菜单、点单、写口味备注。',

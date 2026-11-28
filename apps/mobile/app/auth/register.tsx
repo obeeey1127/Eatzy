@@ -5,6 +5,7 @@
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import {
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -14,11 +15,12 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { ChevronLeft, Eye, EyeOff } from 'lucide-react-native';
 import { RegisterRequestSchema } from '@eatzy/shared';
 
 import { Button, ConsentRow, FormField } from '../../src/components';
 import { useAppStore } from '../../src/store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../../src/theme/tokens';
 
 export default function RegisterScreen() {
   const router = useRouter();
@@ -103,17 +105,25 @@ export default function RegisterScreen() {
             accessibilityRole="button"
             accessibilityLabel="返回登录"
             onPress={() => router.back()}
-            hitSlop={8}
-            style={styles.back}
+            style={({ pressed }) => [styles.back, pressed ? styles.backPressed : null]}
           >
-            <Text style={styles.backText}>← 返回</Text>
+            <ChevronLeft size={20} strokeWidth={1.75} color={colors.ink} />
+            <Text style={styles.backText}>返回</Text>
           </Pressable>
 
-          <View style={styles.header}>
-            <Text style={[typography.display, styles.title]}>建个账号</Text>
-            <Text style={[typography.body, styles.subtitle]}>
-              一个账号能进多个家庭；昵称就是家人在 App 里看到的名字。
-            </Text>
+          <View style={styles.brandBlock}>
+            <Image
+              source={require('../../assets/brand-logo.jpeg')}
+              style={styles.sealLogo}
+              resizeMode="cover"
+              accessibilityLabel="易吃品牌标志"
+            />
+            <View style={styles.header}>
+              <Text style={[typography.display, styles.title]}>建个账号</Text>
+              <Text style={[typography.body, styles.subtitle]}>
+                一个账号能进多个家庭；昵称就是家人在 App 里看到的名字。
+              </Text>
+            </View>
           </View>
 
           <View style={styles.form}>
@@ -163,9 +173,13 @@ export default function RegisterScreen() {
                   accessibilityRole="button"
                   accessibilityLabel={showPassword ? '隐藏密码' : '显示密码'}
                   onPress={() => setShowPassword((value) => !value)}
-                  hitSlop={8}
+                  style={styles.eyeButton}
                 >
-                  <Text style={styles.inlineAction}>{showPassword ? '隐藏' : '显示'}</Text>
+                  {showPassword ? (
+                    <EyeOff size={18} strokeWidth={1.75} color={colors.inkSoft} />
+                  ) : (
+                    <Eye size={18} strokeWidth={1.75} color={colors.inkSoft} />
+                  )}
                 </Pressable>
               }
             />
@@ -203,11 +217,12 @@ export default function RegisterScreen() {
               }}
             />
 
+            <View style={styles.formDivider} />
+
             <Pressable
               accessibilityRole="link"
               onPress={() => router.replace('/auth/login')}
-              hitSlop={8}
-              style={styles.footerLink}
+              style={({ pressed }) => [styles.footerLink, pressed ? styles.backPressed : null]}
             >
               <Text style={styles.linkText}>已经有账号？去登录</Text>
             </Pressable>
@@ -228,20 +243,43 @@ const styles = StyleSheet.create({
   },
   content: {
     paddingHorizontal: space.xl,
-    paddingTop: space.sm,
+    paddingTop: space.xs,
     paddingBottom: space.xxl,
-    gap: space.lg,
+    gap: space.md,
   },
   back: {
     alignSelf: 'flex-start',
-    paddingVertical: space.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    minHeight: touch.min,
+    marginLeft: -space.xs,
+    paddingHorizontal: space.xs,
+    borderRadius: radius.sm,
+  },
+  backPressed: {
+    backgroundColor: colors.bgSunken,
   },
   backText: {
     fontFamily: fonts.body,
-    fontSize: 14,
-    color: colors.inkMuted,
+    fontSize: 15,
+    color: colors.inkSoft,
+  },
+  brandBlock: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: space.md,
+  },
+  sealLogo: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.sm,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    marginTop: 4,
   },
   header: {
+    flex: 1,
     gap: space.xxs,
   },
   title: {
@@ -254,15 +292,17 @@ const styles = StyleSheet.create({
   form: {
     gap: space.md,
     backgroundColor: colors.bgCard,
-    borderRadius: radius.lg,
+    borderRadius: radius.md,
     borderWidth: hairline,
     borderColor: colors.line,
     padding: space.lg,
   },
-  inlineAction: {
-    fontFamily: fonts.body,
-    fontSize: 13,
-    color: colors.cinnabar,
+  eyeButton: {
+    minWidth: touch.min,
+    minHeight: touch.min,
+    marginRight: -space.xs,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   formError: {
     fontFamily: fonts.body,
@@ -270,13 +310,21 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     color: colors.cinnabar,
   },
+  formDivider: {
+    height: hairline,
+    backgroundColor: colors.line,
+  },
   footerLink: {
     alignSelf: 'center',
-    paddingVertical: space.xxs,
+    minHeight: touch.min,
+    paddingHorizontal: space.sm,
+    borderRadius: radius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   linkText: {
     fontFamily: fonts.body,
-    fontSize: 13,
+    fontSize: 14,
     color: colors.inkSoft,
   },
 });

@@ -1,22 +1,15 @@
 /**
- * v2.0 多人综合开饭时间条（三餐卡片 / 厨房看板 / 订单详情共用）。
- *
- * 只说两件事：**建议几点开饭**、**每人的期望各是几点**。
- * 刻意叫「建议」而不是「开饭时间」——大厨仍是最终决策者，算法只做参谋。
- *
- * 折叠态就是一行：`⏰ 建议 19:00 开饭 · 3 人已定`；
- * 展开后横向小胶囊：`我 19:00 · 小明 18:30 · 老婆 18:00`。
- * 晚到留份名单始终可见（这是最容易被忽略、也最容易引发矛盾的一条信息）。
- *
- * T-042 减噪：没人定过时间时**整条不渲染**——「⏰ 还没人定开饭时间」只是占位噪声，
- * 用户实测不想让这种固定提示一直挂在每张卡片上。
+ * 多人综合开饭时间条（v3.0 一体化纸井版）：
+ *  - 只有 1 人定时间时，同行直接显示「建议 HH:mm 开饭 · XX 已定」，不再在下方孤零零展开一颗独立红框芯片；
+ *  - >=2 人定时间时才可点击展开，且展开后的成员明细收纳在同一块 bgSunken 纸井内部（1px 发丝线分隔）；
+ *  - 支持 `embedded` 嵌入模式，可与 MealAttendancePanel 共用同一块餐前备忘纸井。
  */
 import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import type { ServeTimePlan } from '@eatzy/shared';
-import { ChevronDown, ChevronUp } from 'lucide-react-native';
+import { ChevronDown, ChevronUp, Clock } from 'lucide-react-native';
 
-import { colors, fonts, hairline, radius, space } from '../theme/tokens';
+import { colors, fonts, hairline, radius, space, touch } from '../theme/tokens';
 
 export interface ServeTimePlanBarProps {
   /** 服务端 / Mock 算出的综合计划；缺省时退化为「还没人定」 */
@@ -25,8 +18,10 @@ export interface ServeTimePlanBarProps {
   fallbackServeTime?: string | null;
   /** 我自己的 userId：用于把「我」这个字打在正确的人身上 */
   currentUserId?: string | null;
-  /** 默认展开每人明细（厨房看板用；三餐卡片保持折叠） */
+  /** 默认展开每人明细（仅在 >=2 人已定时生效，避免单人重复展示） */
   defaultExpanded?: boolean;
+  /** 嵌入到外层共享纸井时去掉自身圆角与背景 */
+  embedded?: boolean;
   style?: StyleProp<ViewStyle>;
 }
 
@@ -35,6 +30,7 @@ export function ServeTimePlanBar({
   fallbackServeTime,
   currentUserId,
   defaultExpanded = false,
+  embedded = false,
   style,
 }: ServeTimePlanBarProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -42,84 +38,95 @@ export function ServeTimePlanBar({
   const participants = plan?.participants ?? [];
   const lateArrivals = plan?.lateArrivals ?? [];
   const suggested = plan?.suggestedServeTime ?? fallbackServeTime ?? null;
-  const hasDetail = participants.length > 0;
+  const canExpand = participants.length >= 2;
   const split = plan?.alignment === 'SPLIT' && !lateArrivals.length;
 
-  // 一条信息都没有就整条不渲染：常驻的「还没人定开饭时间」只是噪声；
-  // 晚到留份单独豁免，确保异常数据下也不会吞掉晚到提醒（T-043 P3-6）
-  if (!suggested && !hasDetail && lateArrivals.length === 0) {
+  if (!suggested && participants.length === 0 && lateArrivals.length === 0) {
     return null;
   }
 
-  const summary = suggested
-    ? `⏰ 建议 ${suggested} 开饭${
-        participants.length > 0 ? ` · ${participants.length} 人已定` : ''
-      }`
-    : '⏰ 还没人定开饭时间';
+  const singleParticipant = participants.length === 1 ? participants[0] : null;
+  const singleActorLabel = singleParticipant
+    ? currentUserId != null && singleParticipant.userId === currentUserId
+      ? '我已定'
+      : `${singleParticipant.nickname}已定`
+    : null;
+
+  const summary = suggested ? `建议 ${suggested} 开饭` : '还没人定开饭时间';
+  const showDetailPanel = canExpand && expanded;
 
   return (
-    <View style={[styles.root, style]}>
+    <View style={[styles.root, embedded ? styles.rootEmbedded : styles.rootStandalone, style]}>
       <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        accessibilityLabel={`${summary}${hasDetail ? '，点开看每人期望' : ''}`}
-        disabled={!hasDetail}
+        accessibilityRole={canExpand ? 'button' : 'text'}
+        accessibilityState={canExpand ? { expanded } : undefined}
+        accessibilityLabel={`${summary}${
+          singleActorLabel ? `，${singleActorLabel}` : participants.length > 1 ? `，${participants.length} 人已定，点开看每人期望` : ''
+        }`}
+        disabled={!canExpand}
         onPress={() => setExpanded((prev) => !prev)}
-        style={({ pressed }) => [styles.bar, pressed && hasDetail ? styles.pressed : null]}
+        style={({ pressed }) => [
+          styles.bar,
+          pressed && canExpand ? styles.pressed : null,
+        ]}
       >
+        <Clock size={15} strokeWidth={1.8} color={colors.inkSoft} style={styles.clockIcon} />
         <Text style={styles.main} numberOfLines={1}>
           {summary}
         </Text>
-        {hasDetail ? (
-          <View
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-          >
-            {expanded ? (
-              <ChevronUp size={14} strokeWidth={2.6} color={colors.cinnabar} />
-            ) : (
-              <ChevronDown size={14} strokeWidth={2.6} color={colors.cinnabar} />
-            )}
+        {singleActorLabel ? (
+          <Text style={styles.metaText} numberOfLines={1}>
+            {singleActorLabel}
+          </Text>
+        ) : canExpand ? (
+          <View style={styles.expandRight}>
+            <Text style={styles.metaText}>{participants.length} 人已定</Text>
+            <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+              {expanded ? (
+                <ChevronUp size={14} strokeWidth={2} color={colors.inkMuted} />
+              ) : (
+                <ChevronDown size={14} strokeWidth={2} color={colors.inkMuted} />
+              )}
+            </View>
           </View>
         ) : null}
       </Pressable>
 
-      {expanded && hasDetail ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chipRow}
-        >
+      {showDetailPanel ? (
+        <View style={styles.detailPanel}>
           {participants.map((participant) => {
             const isMe = currentUserId != null && participant.userId === currentUserId;
             return (
-              <View
-                key={participant.userId}
-                style={[styles.chip, isMe ? styles.chipMe : null]}
-              >
-                <Text style={[styles.chipText, isMe ? styles.chipTextMe : null]}>
-                  {isMe ? '我' : participant.nickname} {participant.expectedServeTime}
+              <View key={participant.userId} style={styles.detailRow}>
+                <Text style={[styles.detailName, isMe ? styles.detailNameMe : null]} numberOfLines={1}>
+                  {isMe ? '我' : participant.nickname}
+                </Text>
+                <Text style={[styles.detailTime, isMe ? styles.detailTimeMe : null]}>
+                  {participant.expectedServeTime}
                 </Text>
               </View>
             );
           })}
-        </ScrollView>
+        </View>
       ) : null}
 
-      {/* 晚到留份：温和标注，不评判谁晚归——只是把事实摆在桌面上 */}
       {lateArrivals.length > 0 ? (
-        <Text style={styles.late} numberOfLines={2}>
-          晚到留一份：
-          {lateArrivals
-            .map((item) => `${item.nickname} ${item.expectedServeTime}`)
-            .join('、')}
-        </Text>
+        <View style={styles.extraRow}>
+          <Text style={styles.late} numberOfLines={2}>
+            晚到留一份：
+            {lateArrivals
+              .map((item) => `${item.nickname} ${item.expectedServeTime}`)
+              .join('、')}
+          </Text>
+        </View>
       ) : null}
 
       {split ? (
-        <Text style={styles.hint} numberOfLines={1}>
-          大家期望差得有点多，可以先商量一个中间时间
-        </Text>
+        <View style={styles.extraRow}>
+          <Text style={styles.hint} numberOfLines={1}>
+            大家期望差得有点多，可以先商量一个中间时间
+          </Text>
+        </View>
       ) : null}
     </View>
   );
@@ -127,67 +134,99 @@ export function ServeTimePlanBar({
 
 const styles = StyleSheet.create({
   root: {
-    gap: 4,
+    overflow: 'hidden',
+  },
+  rootStandalone: {
+    borderRadius: radius.sm,
+    backgroundColor: colors.bgSunken,
+  },
+  rootEmbedded: {
+    backgroundColor: 'transparent',
   },
   bar: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.xs,
-    minHeight: 34,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    borderRadius: radius.pill,
-    backgroundColor: colors.bgSunken,
+    minHeight: touch.min,
+    paddingHorizontal: space.sm,
+    paddingVertical: 8,
   },
   pressed: {
-    backgroundColor: colors.cinnabarWash,
+    backgroundColor: colors.bgPressed,
+  },
+  clockIcon: {
+    flexShrink: 0,
   },
   main: {
     flex: 1,
     fontFamily: fonts.body,
     fontSize: 13,
-    lineHeight: 18,
-    fontWeight: '700',
+    lineHeight: 19,
+    fontWeight: '600',
     color: colors.ink,
   },
-  chipRow: {
-    gap: 6,
-    paddingVertical: 2,
-    paddingRight: space.xs,
+  expandRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
-  chip: {
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
-    backgroundColor: colors.bgCard,
-  },
-  chipMe: {
-    borderColor: colors.cinnabar,
-    backgroundColor: colors.cinnabarWash,
-  },
-  chipText: {
-    fontFamily: fonts.num,
+  metaText: {
+    fontFamily: fonts.body,
     fontSize: 12,
+    lineHeight: 17,
+    color: colors.inkMuted,
+  },
+  detailPanel: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: space.sm,
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingHorizontal: space.sm,
+    paddingVertical: 8,
+  },
+  detailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  detailName: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    lineHeight: 17,
     color: colors.inkSoft,
   },
-  chipTextMe: {
+  detailNameMe: {
+    color: colors.ink,
+    fontWeight: '600',
+  },
+  detailTime: {
+    fontFamily: fonts.num,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.inkMuted,
+    fontVariant: ['tabular-nums'],
+  },
+  detailTimeMe: {
     color: colors.cinnabar,
     fontWeight: '700',
+  },
+  extraRow: {
+    borderTopWidth: hairline,
+    borderTopColor: colors.line,
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
   },
   late: {
     fontFamily: fonts.body,
     fontSize: 12,
-    lineHeight: 16,
+    lineHeight: 17,
     color: colors.amber,
   },
   hint: {
     fontFamily: fonts.body,
     fontSize: 12,
-    lineHeight: 16,
+    lineHeight: 17,
     color: colors.inkMuted,
   },
 });

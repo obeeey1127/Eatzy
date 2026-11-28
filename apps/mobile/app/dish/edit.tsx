@@ -19,6 +19,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { CheckSquare, Plus, Square, X } from 'lucide-react-native';
 import {
   DISH_CATEGORIES,
   DISH_CATEGORY_LABELS,
@@ -38,14 +39,14 @@ import { isMockMode } from '../../src/services/api-client';
 import { pickCompressedImage } from '../../src/services/image-picker';
 import { uploadDishImageRemote } from '../../src/services/remote';
 import { selectDishDetail, useAppStore } from '../../src/store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../../src/theme/tokens';
 
 const UNIT_PRESETS = ['g', '斤', '个', '勺', 'ml', '适量', '少许'];
 const FUZZY_UNITS = ['适量', '少许'];
 const MAX_EDGE = 1600;
 
 /**
- * v2.2 适用餐次：只给 3 选 1 胶囊。
+ * v2.2 适用餐次：只给 3 选 1 芯片。
  * 家庭场景不需要「星期几吃早餐」这种粒度，“早餐 / 午晚餐 / 通用”已能表达全部真实意图，
  * 少一个选项就少一次犹豫。
  */
@@ -56,7 +57,7 @@ const MEAL_TYPE_OPTIONS: { key: string; label: string; mealTypes: MealType[] }[]
 ];
 
 /**
- * 历史菜的餐次 → 当前选中哪颗胶囊（T-046 P2-5 精确匹配）：
+ * 历史菜的餐次 → 当前选中哪颗选项（T-046 P2-5 精确匹配）：
  *  - 仅 ['BREAKFAST'] → 早餐；
  *  - 仅含午/晚餐（不含早餐）→ 午/晚餐；
  *  - 同时含早餐与任一正餐（包括早+午 / 早+晚 / 三餐）→ 早午晚通用（不再把混合菜高亮成纯早餐）。
@@ -121,7 +122,7 @@ export default function DishEditScreen() {
   }>();
   const dishId = params.id ?? '';
   const isEditing = dishId.length > 0;
-  // v1.2：大厨从「家人心愿菜」点「＋ 收入菜库」进来时，菜名已经带在路由上
+  // v1.2：大厨从「家人心愿菜」点「收入菜库」进来时，菜名已经带在路由上
   const prefillName = typeof params.prefillName === 'string' ? params.prefillName.trim() : '';
   // v2.2：从厨房「早餐」餐次点「新建一道」时，适用餐次直接顶选早餐，少点一次
   const prefillMealType = params.prefillMealType === 'BREAKFAST' ? 'BREAKFAST' : null;
@@ -141,8 +142,8 @@ export default function DishEditScreen() {
   const [name, setName] = useState(isEditing ? '' : prefillName);
   const [category, setCategory] = useState<DishCategory>('MEAT');
   /**
-   * v2.2：存的是**完整数组**而不是胶囊 key。
-   * 这样历史存量菜如果是 ['LUNCH'] 这种不在胶囊上的组合，不改胶囊直接保存也不会被静默改成午/晚餐。
+   * v2.2：存的是**完整数组**而不是选项 key。
+   * 这样历史存量菜如果是 ['LUNCH'] 这种不在选项上的组合，不改选项直接保存也不会被静默改成午/晚餐。
    */
   const [mealTypes, setMealTypes] = useState<MealType[]>(
     prefillMealType === 'BREAKFAST' ? ['BREAKFAST'] : ['LUNCH', 'DINNER'],
@@ -296,7 +297,7 @@ export default function DishEditScreen() {
       name: name.trim(),
       coverUrl,
       category,
-      // v2.2 适用餐次：直接透传当前胶囊选中的那一组（历史单餐次组合不改就保留原值）
+      // v2.2 适用餐次：直接透传当前选项选中的那一组（历史单餐次组合不改就保留原值）
       mealTypes,
       // v1.5 需求 #13：菜库只保存正式菜品，不再在菜库维护「心愿单」状态
       status: 'CAN_COOK' as DishStatus,
@@ -568,7 +569,7 @@ export default function DishEditScreen() {
         ) : null}
 
         {ingredients.map((row, index) => (
-          <View key={row.key} style={styles.ingredientCard}>
+          <View key={row.key} style={styles.ingredientWell}>
             <View style={styles.ingredientHead}>
               <Text style={styles.ingredientIndex}>第 {index + 1} 行</Text>
               <Pressable
@@ -579,9 +580,9 @@ export default function DishEditScreen() {
                     rows.length === 1 ? [emptyIngredient()] : rows.filter((r) => r.key !== row.key),
                   )
                 }
-                hitSlop={8}
+                style={styles.removeBtn}
               >
-                <Text style={styles.removeText}>✕</Text>
+                <X size={16} strokeWidth={1.75} color={colors.cinnabar} />
               </Pressable>
             </View>
 
@@ -591,7 +592,7 @@ export default function DishEditScreen() {
               placeholder="食材名，比如：猪排骨"
               placeholderTextColor={colors.inkMuted}
               maxLength={40}
-              style={styles.input}
+              style={styles.wellInput}
             />
 
             <View style={styles.amountRow}>
@@ -609,7 +610,7 @@ export default function DishEditScreen() {
                   placeholderTextColor={colors.inkMuted}
                   keyboardType="decimal-pad"
                   maxLength={7}
-                  style={[styles.input, styles.amountInput]}
+                  style={[styles.wellInput, styles.amountInput]}
                 />
               )}
               <TextInput
@@ -618,7 +619,7 @@ export default function DishEditScreen() {
                 placeholder="单位"
                 placeholderTextColor={colors.inkMuted}
                 maxLength={6}
-                style={[styles.input, styles.unitInput]}
+                style={[styles.wellInput, styles.unitInput]}
               />
             </View>
 
@@ -631,7 +632,7 @@ export default function DishEditScreen() {
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
                     onPress={() => patchIngredient(row.key, { unit })}
-                    style={[styles.chip, active ? styles.chipActive : null]}
+                    style={[styles.wellChip, active ? styles.chipActive : null]}
                   >
                     <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
                       {unit}
@@ -650,7 +651,7 @@ export default function DishEditScreen() {
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
                     onPress={() => patchIngredient(row.key, { category: item })}
-                    style={[styles.chip, active ? styles.chipActive : null]}
+                    style={[styles.wellChip, active ? styles.chipActive : null]}
                   >
                     <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
                       {INGREDIENT_CATEGORY_LABELS[item]}
@@ -664,12 +665,17 @@ export default function DishEditScreen() {
                 onPress={() =>
                   patchIngredient(row.key, { isPantryStaple: !row.isPantryStaple })
                 }
-                style={[styles.chip, row.isPantryStaple ? styles.chipPantry : null]}
+                style={[styles.wellChip, styles.pantryToggle, row.isPantryStaple ? styles.chipPantry : null]}
               >
+                {row.isPantryStaple ? (
+                  <CheckSquare size={14} strokeWidth={1.75} color={colors.onCinnabar} />
+                ) : (
+                  <Square size={14} strokeWidth={1.75} color={colors.inkSoft} />
+                )}
                 <Text
                   style={[styles.chipText, row.isPantryStaple ? styles.chipTextActive : null]}
                 >
-                  {row.isPantryStaple ? '☑' : '☐'} 常备调料
+                  常备调料
                 </Text>
               </Pressable>
             </View>
@@ -677,7 +683,8 @@ export default function DishEditScreen() {
         ))}
 
         <Button
-          label="＋ 添加配料"
+          label="添加配料"
+          leftIcon={<Plus size={16} strokeWidth={1.75} color={colors.ink} />}
           variant="secondary"
           size="md"
           fullWidth
@@ -710,16 +717,16 @@ export default function DishEditScreen() {
         </View>
 
         {links.map((row) => (
-          <View key={row.key} style={styles.ingredientCard}>
+          <View key={row.key} style={styles.ingredientWell}>
             <View style={styles.ingredientHead}>
               <TagBadge label={EXTERNAL_LINK_PLATFORM_LABELS[row.platform]} tone="ink" />
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="删除这条链接"
                 onPress={() => setLinks((rows) => rows.filter((r) => r.key !== row.key))}
-                hitSlop={8}
+                style={styles.removeBtn}
               >
-                <Text style={styles.removeText}>✕</Text>
+                <X size={16} strokeWidth={1.75} color={colors.cinnabar} />
               </Pressable>
             </View>
 
@@ -732,7 +739,7 @@ export default function DishEditScreen() {
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
                     onPress={() => patchLink(row.key, { platform })}
-                    style={[styles.chip, active ? styles.chipActive : null]}
+                    style={[styles.wellChip, active ? styles.chipActive : null]}
                   >
                     <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
                       {EXTERNAL_LINK_PLATFORM_LABELS[platform]}
@@ -748,7 +755,7 @@ export default function DishEditScreen() {
               placeholder="链接标题，比如：老饭骨 · 红烧排骨"
               placeholderTextColor={colors.inkMuted}
               maxLength={80}
-              style={styles.input}
+              style={styles.wellInput}
             />
             <TextInput
               value={row.url}
@@ -759,7 +766,7 @@ export default function DishEditScreen() {
               keyboardType="url"
               maxLength={300}
               style={[
-                styles.input,
+                styles.wellInput,
                 row.url.trim().length > 0 && !isValidUrl(row.url) ? styles.inputError : null,
               ]}
             />
@@ -770,7 +777,8 @@ export default function DishEditScreen() {
         ))}
 
         <Button
-          label="＋ 添加教学链接"
+          label="添加教学链接"
+          leftIcon={<Plus size={16} strokeWidth={1.75} color={colors.ink} />}
           variant="secondary"
           size="md"
           fullWidth
@@ -826,7 +834,7 @@ const styles = StyleSheet.create({
   coverBox: {
     width: 104,
     height: 104,
-    borderRadius: radius.md,
+    borderRadius: radius.sm,
     overflow: 'hidden',
     backgroundColor: colors.bgSunken,
     borderWidth: hairline,
@@ -857,13 +865,25 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.sm,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.xs,
-    minHeight: 44,
+    minHeight: touch.min,
+  },
+  wellInput: {
+    fontFamily: fonts.body,
+    fontSize: 15,
+    color: colors.ink,
+    backgroundColor: colors.bgCard,
+    borderWidth: hairline,
+    borderColor: colors.lineStrong,
+    borderRadius: radius.control,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    minHeight: touch.min,
   },
   inputError: {
-    borderWidth: 1,
+    borderWidth: hairline,
     borderColor: colors.cinnabar,
     backgroundColor: colors.cinnabarWash,
   },
@@ -879,13 +899,28 @@ const styles = StyleSheet.create({
   },
   chip: {
     paddingHorizontal: space.sm,
-    paddingVertical: 7,
-    borderRadius: radius.pill,
+    paddingVertical: 8,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgSunken,
     borderWidth: hairline,
     borderColor: colors.line,
-    minHeight: 34,
+    minHeight: touch.min,
     justifyContent: 'center',
+  },
+  wellChip: {
+    paddingHorizontal: space.sm,
+    paddingVertical: 8,
+    borderRadius: radius.sm,
+    backgroundColor: colors.bgCard,
+    borderWidth: hairline,
+    borderColor: colors.line,
+    minHeight: touch.min,
+    justifyContent: 'center',
+  },
+  pantryToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   chipActive: {
     backgroundColor: colors.cinnabar,
@@ -904,13 +939,11 @@ const styles = StyleSheet.create({
     color: colors.onCinnabar,
     fontWeight: '600',
   },
-  ingredientCard: {
-    gap: 6,
-    borderWidth: hairline,
-    borderColor: colors.line,
+  ingredientWell: {
+    gap: 8,
     borderRadius: radius.sm,
     padding: space.sm,
-    backgroundColor: colors.bgCard,
+    backgroundColor: colors.bgSunken,
     marginTop: space.xxs,
   },
   ingredientHead: {
@@ -921,14 +954,17 @@ const styles = StyleSheet.create({
   ingredientIndex: {
     fontFamily: fonts.body,
     fontSize: 12,
+    fontWeight: '600',
     color: colors.inkMuted,
     letterSpacing: 0.5,
   },
-  removeText: {
-    fontFamily: fonts.body,
-    fontSize: 15,
-    color: colors.cinnabar,
-    paddingHorizontal: 4,
+  removeBtn: {
+    minWidth: touch.min,
+    minHeight: touch.min,
+    marginRight: -space.xs,
+    marginVertical: -space.xs,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   amountRow: {
     flexDirection: 'row',
@@ -943,11 +979,11 @@ const styles = StyleSheet.create({
   },
   fuzzyBox: {
     flex: 1,
-    minHeight: 44,
+    minHeight: touch.min,
     justifyContent: 'center',
     paddingHorizontal: space.sm,
-    borderRadius: radius.sm,
-    backgroundColor: colors.bgSunken,
+    borderRadius: radius.control,
+    backgroundColor: colors.bgCard,
   },
   fuzzyText: {
     color: colors.inkMuted,

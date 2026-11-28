@@ -1,12 +1,10 @@
 /**
- * v1.2 「✨ 家人心愿菜」暖色区块。
- *
- * 食客许愿的菜不在菜库里，但那是这一餐最真实的期待，所以在厨房看板 / 订单详情 /
- * 我的订单三处都要显眼。大厨视角多出三颗按钮：
- *  「记下了」(ACCEPTED) / 「下次吧」(DECLINED) / 「＋ 收入菜库」(带着菜名跳新建菜品页)。
+ * 家人心愿菜区块（v3.0 赭黄淡染纸井）：
+ * 淘汰 ✨ emoji 与硬编码 rgba 边框，改用 lucide Sparkles + 无外框淡染纸井 + 左侧 3px 秋香竖标。
  */
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { WISH_STATUS_LABELS, type OrderWish, type WishStatus } from '@eatzy/shared';
+import { Plus, Sparkles } from 'lucide-react-native';
 
 import { colors, fonts, hairline, radius, space, typography } from '../theme/tokens';
 import { Button } from './Button';
@@ -20,13 +18,9 @@ const WISH_TONE: Record<WishStatus, BadgeTone> = {
 
 export interface OrderWishesProps {
   wishes: OrderWish[];
-  /** 传了才渲染操作按钮（只有大厨厨房页传） */
   onReply?: (wish: OrderWish, status: 'ACCEPTED' | 'DECLINED') => void;
-  /** 「＋ 收入菜库」：把心愿菜名带进新建菜品页 */
   onAddToDishBook?: (wish: OrderWish) => void;
-  /** 正在提交的那条心愿 id，用于禁用按钮 */
   busyWishId?: string | null;
-  /** 只显示未回复的心愿（厨房看板的待办视角） */
   pendingOnly?: boolean;
   style?: StyleProp<ViewStyle>;
 }
@@ -46,7 +40,11 @@ export function OrderWishes({
 
   return (
     <View style={[styles.root, style]}>
-      <Text style={styles.title}>✨ 家人心愿菜</Text>
+      <View style={styles.accentRule} />
+      <View style={styles.titleRow}>
+        <Sparkles size={14} strokeWidth={1.85} color={colors.amber} />
+        <Text style={styles.title}>家人心愿菜</Text>
+      </View>
       {list.map((wish) => {
         const busy = busyWishId === wish.id;
         return (
@@ -58,8 +56,7 @@ export function OrderWishes({
               <TagBadge label={WISH_STATUS_LABELS[wish.status]} tone={WISH_TONE[wish.status]} />
             </View>
             <Text style={[typography.caption, styles.meta]}>
-              {wish.requesterName} 许愿
-              {wish.remark ? ` · ${wish.remark}` : ''}
+              {wish.requesterName} 许愿{wish.remark ? `：${wish.remark}` : ''}
             </Text>
             {wish.replyNote ? (
               <Text style={[typography.caption, styles.replyNote]}>
@@ -84,9 +81,10 @@ export function OrderWishes({
                 />
                 {onAddToDishBook ? (
                   <Button
-                    label="＋ 收入菜库"
+                    label="收入菜库"
                     variant="ghost"
                     size="sm"
+                    leftIcon={<Plus size={14} strokeWidth={2} color={colors.cinnabar} />}
                     onPress={() => onAddToDishBook(wish)}
                   />
                 ) : null}
@@ -101,29 +99,44 @@ export function OrderWishes({
 
 const styles = StyleSheet.create({
   root: {
-    gap: 6,
+    gap: 8,
     backgroundColor: colors.amberWash,
-    borderRadius: radius.md,
-    borderWidth: hairline,
-    borderColor: colors.amber,
-    padding: space.sm,
+    borderRadius: radius.sm,
+    paddingVertical: space.sm,
+    paddingRight: space.sm,
+    paddingLeft: 14,
+    overflow: 'hidden',
+  },
+  accentRule: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 3,
+    backgroundColor: colors.amber,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
   },
   title: {
     fontFamily: fonts.brand,
-    fontSize: 14,
+    fontSize: 15,
     lineHeight: 20,
     fontWeight: '700',
     color: colors.ink,
   },
   row: {
-    gap: 3,
+    gap: 4,
     borderTopWidth: hairline,
-    borderTopColor: 'rgba(201, 138, 45, 0.28)',
-    paddingTop: 6,
+    borderTopColor: colors.amberLine,
+    paddingTop: 8,
   },
   rowHeader: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
     gap: space.xs,
   },
   dishName: {
@@ -144,7 +157,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: space.xs,
     flexWrap: 'wrap',
-    marginTop: 2,
+    marginTop: 4,
   },
 });
 

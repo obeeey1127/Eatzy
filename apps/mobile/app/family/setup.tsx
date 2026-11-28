@@ -17,7 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Button, EatzyIllustration, FormField } from '../../src/components';
 import { selectMyRole, useAppStore } from '../../src/store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../../src/theme/tokens';
 
 type Mode = 'create' | 'join';
 
@@ -162,7 +162,7 @@ export default function FamilySetupScreen() {
                   maxLength={8}
                   autoCapitalize="characters"
                   editable={!busy}
-                  hint="大厨在「我的 → 邀请家人」里能看到，30 天内有效"
+                  hint="大厨在「我的」里的「邀请家人」中能看到，30 天内有效"
                   inputStyle={styles.codeInput}
                   returnKeyType="done"
                   onSubmitEditing={() => {
@@ -234,16 +234,16 @@ const styles = StyleSheet.create({
   tabs: {
     flexDirection: 'row',
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.pill,
+    borderRadius: radius.control,
     padding: 4,
     gap: 4,
   },
   tab: {
     flex: 1,
-    minHeight: 44,
+    minHeight: touch.min,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: radius.pill,
+    borderRadius: radius.sm,
   },
   tabActive: {
     backgroundColor: colors.bgCard,
@@ -262,7 +262,7 @@ const styles = StyleSheet.create({
   card: {
     gap: space.md,
     backgroundColor: colors.bgCard,
-    borderRadius: radius.lg,
+    borderRadius: radius.md,
     borderWidth: hairline,
     borderColor: colors.line,
     padding: space.lg,

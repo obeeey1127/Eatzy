@@ -4,18 +4,16 @@
  * 说明：本期未接 expo-clipboard（Wave 2 不加新依赖），分享走系统面板——
  * iOS/Android 的分享面板里都有「拷贝」，等 M2 接 clipboard 再补一键复制。
  */
-import { useRouter } from 'expo-router';
 import { useMemo } from 'react';
-import { Alert, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Alert, Share, StyleSheet, Text, View } from 'react-native';
+import { RotateCcw, Share2 } from 'lucide-react-native';
 
-import { Button, Card, EatzyIllustration } from '../../src/components';
+import { Button, Card, EatzyIllustration, StackScaffold } from '../../src/components';
 import { buildInviteShareText, daysUntil } from '../../src/content/labels';
 import { selectActiveFamily, selectActiveInvite, useAppStore } from '../../src/store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+import { colors, fonts, radius, space, typography } from '../../src/theme/tokens';
 
 export default function FamilyInviteScreen() {
-  const router = useRouter();
   const family = useAppStore(selectActiveFamily);
   const invite = useAppStore(selectActiveInvite);
   const activeFamilyId = useAppStore((state) => state.activeFamilyId);
@@ -69,105 +67,66 @@ export default function FamilyInviteScreen() {
   }
 
   return (
-    <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
-      <View style={styles.header}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="返回"
-          onPress={() => router.back()}
-          hitSlop={8}
-          style={styles.back}
-        >
-          <Text style={styles.backText}>←</Text>
-        </Pressable>
-        <Text style={[typography.h1, styles.title]}>邀请家人</Text>
+    <StackScaffold title="邀请家人" subtitle={family ? `${family.name} · ${memberCount} 口人` : undefined}>
+      <View style={styles.hero}>
+        <EatzyIllustration name="blindbox-hero" width={150} />
+        <Text style={[typography.body, styles.heroText]}>
+          把这一串发给家人，他们在「输入邀请码加入」里填进就能看家里的菜单。
+        </Text>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={styles.hero}>
-          <EatzyIllustration name="blindbox-hero" width={150} />
-          <Text style={[typography.body, styles.heroText]}>
-            把这一串发给家人，他们在「输入邀请码加入」里填进就能看家里的菜单。
+      <Card padding={space.lg} style={styles.codeCard}>
+        <Text style={[typography.caption, styles.codeLabel]}>8 位邀请码</Text>
+        <View style={styles.codeBox}>
+          {code.split('').map((char, index) => (
+            <View key={`${char}-${index}`} style={styles.codeCell}>
+              <Text style={styles.codeChar}>{char}</Text>
+            </View>
+          ))}
+        </View>
+        <View style={styles.codeMeta}>
+          <Text style={[typography.caption, styles.codeMetaText]}>
+            {family?.name ?? '这个家'} · {memberCount} 口人
+          </Text>
+          <Text style={[typography.caption, styles.codeMetaText]}>
+            {remainingDays > 0 ? `${remainingDays} 天后过期` : '已过期，重置一下'}
           </Text>
         </View>
+      </Card>
 
-        <Card padding={space.lg} style={styles.codeCard}>
-          <Text style={[typography.caption, styles.codeLabel]}>8 位邀请码</Text>
-          <View style={styles.codeBox}>
-            {code.split('').map((char, index) => (
-              <View key={`${char}-${index}`} style={styles.codeCell}>
-                <Text style={styles.codeChar}>{char}</Text>
-              </View>
-            ))}
-          </View>
-          <View style={styles.codeMeta}>
-            <Text style={[typography.caption, styles.codeMetaText]}>
-              {family?.name ?? '这个家'} · {memberCount} 口人
-            </Text>
-            <Text style={[typography.caption, styles.codeMetaText]}>
-              {remainingDays > 0 ? `${remainingDays} 天后过期` : '已过期，重置一下'}
-            </Text>
-          </View>
-        </Card>
+      <Button
+        label="分享邀请文案"
+        leftIcon={<Share2 size={17} strokeWidth={1.75} color={colors.onCinnabar} />}
+        size="lg"
+        fullWidth
+        onPress={() => void handleShare()}
+      />
+      <Button
+        label="重置邀请码"
+        leftIcon={<RotateCcw size={16} strokeWidth={1.75} color={colors.ink} />}
+        variant="secondary"
+        size="md"
+        fullWidth
+        onPress={confirmRegenerate}
+      />
 
-        <Button label="分享邀请文案" size="lg" fullWidth onPress={() => void handleShare()} />
-        <Button
-          label="重置邀请码"
-          variant="secondary"
-          size="md"
-          fullWidth
-          onPress={confirmRegenerate}
-        />
-
-        <Card padding={space.md} tone="sunken" style={styles.noteCard}>
-          <Text style={[typography.caption, styles.noteTitle]}>关于邀请码</Text>
-          <Text style={[typography.caption, styles.noteBody]}>
-            · 有效期 30 天，可重复使用，最多 20 次；{'\n'}
-            · 重置后旧码立刻失效，已加入的家人不受影响；{'\n'}
-            · 新人加入默认是食客，想进厨房要把 TA 升级成大厨。
-          </Text>
-        </Card>
-      </ScrollView>
-    </SafeAreaView>
+      <Card padding={space.md} tone="sunken" style={styles.noteCard}>
+        <Text style={[typography.caption, styles.noteTitle]}>关于邀请码</Text>
+        <Text style={[typography.caption, styles.noteBody]}>
+          · 有效期 30 天，可重复使用，最多 20 次；{'\n'}
+          · 重置后旧码立刻失效，已加入的家人不受影响；{'\n'}
+          · 新人加入默认是食客，想进厨房要把 TA 升级成大厨。
+        </Text>
+      </Card>
+    </StackScaffold>
   );
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: colors.bg,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.sm,
-    paddingHorizontal: space.lg,
-    paddingVertical: space.sm,
-  },
-  back: {
-    width: 32,
-    height: 32,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  backText: {
-    fontFamily: fonts.body,
-    fontSize: 20,
-    color: colors.inkSoft,
-  },
-  title: {
-    fontFamily: fonts.brand,
-    letterSpacing: 1,
-  },
-  content: {
-    paddingHorizontal: space.lg,
-    paddingBottom: space.xxl,
-    gap: space.sm,
-  },
   hero: {
     alignItems: 'center',
     gap: space.xs,
-    paddingVertical: space.sm,
+    paddingVertical: space.xs,
   },
   heroText: {
     textAlign: 'center',
@@ -183,14 +142,12 @@ const styles = StyleSheet.create({
   codeBox: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    gap: 4,
+    gap: 5,
   },
   codeCell: {
     flex: 1,
     aspectRatio: 0.86,
     borderRadius: radius.sm,
-    borderWidth: hairline,
-    borderColor: colors.line,
     backgroundColor: colors.bgSunken,
     alignItems: 'center',
     justifyContent: 'center',

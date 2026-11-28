@@ -13,7 +13,7 @@ import { isMockMode } from '../../src/services/api-client';
 import { pickCompressedImage } from '../../src/services/image-picker';
 import { resolveImageUrl, uploadAvatarRemote } from '../../src/services/remote';
 import { useAppStore } from '../../src/store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../../src/theme/tokens';
 
 export default function ProfileSettingsScreen() {
   const user = useAppStore((state) => state.user);
@@ -217,7 +217,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.sm,
     minHeight: 48,
@@ -236,7 +236,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: space.sm,
-    minHeight: 44,
+    minHeight: touch.min,
   },
   readonlyValue: {
     flex: 1,

@@ -1,8 +1,8 @@
 /**
- * 表单输入行：米白卡片里的一条「手写体感的输入位」。
- * 错误文案内联显示（§7 不合规不放全屏阻断）；右侧可挂「显示密码 / 清除」等附件。
+ * 表单输入行（v3.0 宣纸手账输入框）：
+ * 端方圆角（radius.control）+ 焦点墨线反馈 + 1lh 稳定错误/说明位，不抖动布局。
  */
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   StyleSheet,
   Text,
@@ -61,10 +61,19 @@ export function FormField({
   style,
   inputStyle,
 }: FormFieldProps) {
+  const [focused, setFocused] = useState(false);
+
   return (
     <View style={[styles.root, style]}>
-      <Text style={[typography.caption, styles.label]}>{label}</Text>
-      <View style={[styles.inputWrap, error ? styles.inputWrapError : null]}>
+      <Text style={styles.label}>{label}</Text>
+      <View
+        style={[
+          styles.inputWrap,
+          focused ? styles.inputWrapFocused : null,
+          error ? styles.inputWrapError : null,
+          !editable ? styles.inputWrapDisabled : null,
+        ]}
+      >
         <TextInput
           value={value}
           onChangeText={onChangeText}
@@ -81,6 +90,8 @@ export function FormField({
           numberOfLines={numberOfLines}
           returnKeyType={returnKeyType}
           onSubmitEditing={onSubmitEditing}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           style={[styles.input, multiline ? styles.inputMultiline : null, inputStyle]}
         />
         {right}
@@ -99,8 +110,11 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   label: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '600',
     color: colors.inkSoft,
-    letterSpacing: 0.5,
   },
   inputWrap: {
     flexDirection: 'row',
@@ -108,14 +122,21 @@ const styles = StyleSheet.create({
     gap: space.xs,
     backgroundColor: colors.bgCard,
     borderWidth: hairline,
-    borderColor: colors.line,
-    borderRadius: radius.md,
+    borderColor: colors.lineStrong,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
-    minHeight: 48,
+    minHeight: 46,
+  },
+  inputWrapFocused: {
+    borderColor: colors.ink,
   },
   inputWrapError: {
     borderColor: colors.cinnabar,
     backgroundColor: colors.cinnabarWash,
+  },
+  inputWrapDisabled: {
+    backgroundColor: colors.bgSunken,
+    opacity: 0.7,
   },
   input: {
     flex: 1,
@@ -132,7 +153,7 @@ const styles = StyleSheet.create({
   error: {
     fontFamily: fonts.body,
     fontSize: 12,
-    lineHeight: 17,
+    lineHeight: 18,
     color: colors.cinnabar,
   },
   hint: {

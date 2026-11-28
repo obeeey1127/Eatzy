@@ -10,6 +10,7 @@
 import { useMemo, useState } from 'react';
 import { useRouter } from 'expo-router';
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { CheckSquare, ChevronRight, Square } from 'lucide-react-native';
 
 import { BottomSheet, Button, Card, StackScaffold, TagBadge } from '../../src/components';
 import {
@@ -18,7 +19,7 @@ import {
   selectActiveMembersStable,
   useAppStore,
 } from '../../src/store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../../src/theme/tokens';
 
 type Step = 'overview' | 'confirm';
 
@@ -185,7 +186,7 @@ export default function AccountSettingsScreen() {
                   {myMember?.role === 'CHEF' ? ' · 你是大厨' : ''}
                 </Text>
               </View>
-              <Text style={styles.chevron}>›</Text>
+              <ChevronRight size={17} strokeWidth={1.75} color={colors.inkMuted} />
             </Pressable>
           </Card>
 
@@ -236,12 +237,14 @@ export default function AccountSettingsScreen() {
               accessibilityRole="checkbox"
               accessibilityState={{ checked: acknowledged }}
               onPress={() => setAcknowledged((prev) => !prev)}
-              style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingVertical: space.xs }}
+              style={styles.ackRow}
             >
-              <Text style={{ fontSize: 16, color: acknowledged ? colors.cinnabar : colors.inkMuted }}>
-                {acknowledged ? '☑' : '☐'}
-              </Text>
-              <Text style={[typography.caption, { flex: 1, color: colors.inkSoft }]}>
+              {acknowledged ? (
+                <CheckSquare size={18} strokeWidth={1.75} color={colors.cinnabar} />
+              ) : (
+                <Square size={18} strokeWidth={1.75} color={colors.inkMuted} />
+              )}
+              <Text style={[typography.caption, styles.ackText]}>
                 我已阅读并知晓注销影响，确认进入 30 天冷静期
               </Text>
             </Pressable>
@@ -356,11 +359,6 @@ const styles = StyleSheet.create({
   rowHint: {
     color: colors.inkMuted,
   },
-  chevron: {
-    fontFamily: fonts.body,
-    fontSize: 18,
-    color: colors.inkMuted,
-  },
   divider: {
     height: hairline,
     backgroundColor: colors.line,
@@ -425,10 +423,21 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: colors.ink,
     backgroundColor: colors.bgSunken,
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     paddingHorizontal: space.sm,
     paddingVertical: space.sm,
     minHeight: 48,
+  },
+  ackRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    minHeight: touch.min,
+    paddingVertical: space.xs,
+  },
+  ackText: {
+    flex: 1,
+    color: colors.inkSoft,
   },
   sheetBody: {
     color: colors.inkSoft,

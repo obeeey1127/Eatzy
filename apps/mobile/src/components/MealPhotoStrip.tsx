@@ -21,6 +21,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
+import { Camera, UtensilsCrossed } from 'lucide-react-native';
 import { MEAL_SLOT_LIMITS, type MealPhoto, type MealType } from '@eatzy/shared';
 
 import { useTodayCalendarDate } from '../hooks/useTodayCalendarDate';
@@ -79,7 +80,7 @@ export function MealPhotoImage({
   if (failed) {
     return (
       <View style={[styles.fallback, style as StyleProp<ViewStyle>]}>
-        <Text style={styles.fallbackText}>🍽</Text>
+        <UtensilsCrossed size={18} strokeWidth={1.75} color={colors.inkMuted} />
         <Text style={styles.fallbackCaption} numberOfLines={1}>
           {placeholderLabel}
         </Text>
@@ -179,7 +180,8 @@ export function MealPhotoStrip({
           onPress={onRequestUpload}
           style={({ pressed }) => [styles.pill, pressed ? styles.pillPressed : null]}
         >
-          <Text style={styles.pillText}>📷 拍一张</Text>
+          <Camera size={15} strokeWidth={1.75} color={colors.inkSoft} />
+          <Text style={styles.pillText}>拍一张</Text>
         </Pressable>
       ) : null}
     </View>
@@ -212,8 +214,6 @@ const styles = StyleSheet.create({
     height: THUMB_SIZE,
     borderRadius: radius.sm,
     overflow: 'hidden',
-    borderWidth: hairline,
-    borderColor: colors.line,
     backgroundColor: colors.bgSunken,
   },
   thumbPressed: {
@@ -224,23 +224,22 @@ const styles = StyleSheet.create({
     height: '100%',
   },
   /**
-   * 「拍一张」胶囊：真实 44pt 热区（不靠 hitSlop——父卡片有 padding，
+   * 「拍一张」按钮：真实 44pt 热区（不靠 hitSlop——父卡片有 padding，
    * 外扩的命中区会被裁掉，这正是文档 §5.2 点名的那条）。
    */
   pill: {
     minHeight: touch.min,
-    // 内容只有一行文字时也给足够横向空间，图标不会被挤成两行
     minWidth: 96,
+    flexDirection: 'row',
+    gap: 6,
     paddingHorizontal: space.sm,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
+    borderRadius: radius.control,
     backgroundColor: colors.bgSunken,
     alignItems: 'center',
     justifyContent: 'center',
   },
   pillPressed: {
-    backgroundColor: colors.cinnabarWash,
+    backgroundColor: colors.bgPressed,
   },
   pillText: {
     fontFamily: fonts.body,
@@ -255,11 +254,8 @@ const styles = StyleSheet.create({
   fallback: {
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 2,
+    gap: 4,
     backgroundColor: colors.bgSunken,
-  },
-  fallbackText: {
-    fontSize: 18,
   },
   fallbackCaption: {
     fontFamily: fonts.body,

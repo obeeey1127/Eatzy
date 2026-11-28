@@ -25,7 +25,7 @@ import {
   useAppStore,
 } from '../store/useAppStore';
 import { useTodayCalendarDate } from '../hooks/useTodayCalendarDate';
-import { colors, fonts, hairline, radius, space, typography } from '../theme/tokens';
+import { colors, fonts, radius, space, touch, typography } from '../theme/tokens';
 import { BottomSheet } from './BottomSheet';
 import { Button } from './Button';
 
@@ -213,7 +213,7 @@ export function ReorderSheet({ visible, onClose, sourceOrder }: ReorderSheetProp
     for (const dish of plan.picks) {
       addToCart(dish);
     }
-    showToast(`${describeReorderResult(plan, dishLimit)} · 点底部按钮就能提交`, 'success');
+    showToast(`${describeReorderResult(plan, dishLimit)}，点底部按钮就能提交`, 'success');
     /**
      * v2.4 P1-5（docs/07 §4.6 第 5 步）：跳过去之后要**直接把菜单浮层打开**，
      * 让用户在预选好的那一屏上确认，而不是只切好餐次等他再点一次底部按钮。
@@ -288,9 +288,12 @@ export function ReorderSheet({ visible, onClose, sourceOrder }: ReorderSheetProp
 
       {/* 预览：带入哪些、跳过哪些，先把话说清楚再让人按按钮 */}
       <View style={styles.preview}>
-        <Text style={styles.previewTitle}>
-          {targetLabel} · 可点 {existingActiveDishCount}/{dishLimit} 道
-        </Text>
+        <View style={styles.previewHeader}>
+          <Text style={styles.previewTitle}>{targetLabel}</Text>
+          <Text style={styles.previewQuota}>
+            可点 {existingActiveDishCount}/{dishLimit} 道
+          </Text>
+        </View>
         {plan && plan.picks.length > 0 ? (
           <Text style={[typography.caption, styles.previewLine]}>
             会带入：{plan.picks.map((dish) => dish.name).join('、')}
@@ -329,18 +332,15 @@ const styles = StyleSheet.create({
     gap: space.xs,
   },
   slotChip: {
-    minHeight: 44,
+    minHeight: touch.min,
     paddingHorizontal: space.sm,
-    borderRadius: radius.pill,
-    borderWidth: hairline,
-    borderColor: colors.line,
+    borderRadius: radius.sm,
     backgroundColor: colors.bgSunken,
     alignItems: 'center',
     justifyContent: 'center',
   },
   slotChipActive: {
     backgroundColor: colors.cinnabar,
-    borderColor: colors.cinnabar,
   },
   slotChipPressed: {
     opacity: 0.85,
@@ -360,11 +360,24 @@ const styles = StyleSheet.create({
     padding: space.sm,
     gap: 4,
   },
+  previewHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
+  },
   previewTitle: {
     fontFamily: fonts.body,
     fontSize: 14,
     fontWeight: '700',
     color: colors.ink,
+  },
+  previewQuota: {
+    fontFamily: fonts.num,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.inkSoft,
+    fontVariant: ['tabular-nums'],
   },
   previewLine: {
     color: colors.inkSoft,

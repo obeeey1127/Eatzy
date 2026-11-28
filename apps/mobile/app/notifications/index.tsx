@@ -12,15 +12,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Bell, ChevronRight } from 'lucide-react-native';
 import {
   NOTIFICATION_TYPE_LABELS,
   type Notification,
   type NotificationType,
 } from '@eatzy/shared';
 
-import { Button, EmptyState, StackScaffold } from '../../src/components';
+import { Button, EmptyState, StackScaffold, TagBadge } from '../../src/components';
 import { useAppStore } from '../../src/store/useAppStore';
-import { colors, fonts, hairline, radius, space, typography } from '../../src/theme/tokens';
+import { colors, fonts, hairline, radius, space, touch, typography } from '../../src/theme/tokens';
 
 /** 通知类型 → 角标色义（与 TagBadge 的色义一致：朱砂=需注意、苔绿=好消息） */
 const TYPE_TONES: Record<NotificationType, 'ink' | 'cinnabar' | 'amber' | 'moss' | 'muted'> = {
@@ -212,7 +213,10 @@ export default function NotificationsScreen() {
         <View style={styles.summary}>
           {/* P2-5：只做未读摘要，不再放第二颗「全部已读」——
               右上角已经有一颗，两颗并存会让用户以为它们作用不同 */}
-          <Text style={styles.summaryText}>● {unread} 条未读</Text>
+          <View style={styles.summaryLead}>
+            <Bell size={14} strokeWidth={1.75} color={colors.cinnabar} />
+            <Text style={styles.summaryText}>{unread} 条未读</Text>
+          </View>
           <Text style={styles.summaryAction}>点开即已读</Text>
         </View>
       ) : null}
@@ -246,7 +250,7 @@ export default function NotificationsScreen() {
                   ]}
                 >
                   <View style={styles.rowHead}>
-                    {unreadItem ? <View style={styles.dot} /> : null}
+                    {unreadItem ? <TagBadge label="未读" tone="cinnabar" /> : null}
                     <Text
                       style={[styles.typeTag, { color: TONE_COLORS[tone] ?? colors.inkSoft }]}
                       numberOfLines={1}
@@ -292,9 +296,10 @@ export default function NotificationsScreen() {
       <Pressable
         accessibilityRole="button"
         onPress={() => router.push('/settings/notifications')}
-        style={({ pressed }) => [styles.settingsLink, pressed ? styles.rowPressed : null]}
+        style={({ pressed }) => [styles.settingsLink, pressed ? styles.settingsLinkPressed : null]}
       >
-        <Text style={styles.settingsLinkText}>推送权限与保活设置 →</Text>
+        <Text style={styles.settingsLinkText}>推送权限与保活设置</Text>
+        <ChevronRight size={16} strokeWidth={1.75} color={colors.inkMuted} />
       </Pressable>
     </StackScaffold>
   );
@@ -305,12 +310,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: space.sm,
-    paddingVertical: 8,
-    borderRadius: radius.md,
+    paddingHorizontal: space.md,
+    paddingVertical: space.xs + 2,
+    borderRadius: radius.sm,
     borderWidth: hairline,
-    borderColor: colors.cinnabar,
+    borderColor: colors.cinnabarLine,
     backgroundColor: colors.cinnabarWash,
+  },
+  summaryLead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   summaryText: {
     fontFamily: fonts.body,
@@ -325,7 +335,7 @@ const styles = StyleSheet.create({
     color: colors.cinnabar,
   },
   group: {
-    gap: 6,
+    gap: 8,
   },
   groupLabel: {
     fontFamily: fonts.body,
@@ -336,54 +346,50 @@ const styles = StyleSheet.create({
     paddingTop: space.xs,
   },
   row: {
-    gap: 3,
-    padding: space.sm,
+    gap: 4,
+    padding: space.md,
     borderRadius: radius.md,
     borderWidth: hairline,
     borderColor: colors.line,
     backgroundColor: colors.bgCard,
+    minHeight: touch.min,
   },
   rowUnread: {
-    borderColor: colors.cinnabar,
+    borderColor: colors.cinnabarLine,
     backgroundColor: colors.cinnabarWash,
   },
   rowPressed: {
-    opacity: 0.85,
+    backgroundColor: colors.bgPressed,
   },
   rowHead: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
-  dot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: colors.cinnabar,
-  },
   typeTag: {
     fontFamily: fonts.body,
-    fontSize: 11,
-    lineHeight: 15,
-    fontWeight: '700',
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '600',
   },
   time: {
     fontFamily: fonts.num,
     fontSize: 11,
     color: colors.inkMuted,
     marginLeft: 'auto',
+    fontVariant: ['tabular-nums'],
   },
   title: {
     fontFamily: fonts.brand,
-    fontSize: 15,
-    lineHeight: 21,
+    fontSize: 16,
+    lineHeight: 22,
     fontWeight: '700',
     color: colors.ink,
   },
   body: {
     fontFamily: fonts.body,
     fontSize: 13,
-    lineHeight: 18,
+    lineHeight: 19,
     color: colors.inkSoft,
   },
   family: {
@@ -393,15 +399,21 @@ const styles = StyleSheet.create({
     color: colors.inkMuted,
   },
   settingsLink: {
+    flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: space.sm,
+    justifyContent: 'space-between',
+    minHeight: 48,
+    paddingHorizontal: space.md,
     borderRadius: radius.md,
-    borderWidth: hairline,
-    borderColor: colors.line,
     backgroundColor: colors.bgSunken,
+  },
+  settingsLinkPressed: {
+    backgroundColor: colors.bgPressed,
   },
   settingsLinkText: {
     ...typography.caption,
+    fontSize: 13,
+    fontWeight: '600',
     color: colors.inkSoft,
   },
 });

@@ -12,6 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
+import { RotateCcw } from 'lucide-react-native';
 import {
   AUTO_REVIEW_DAYS,
   MEAL_TYPES,
@@ -238,7 +239,7 @@ export default function HistoryScreen() {
           title={
             date === today ? '今天还没有做完的餐次' : `${date} 没有做完的餐次`
           }
-          actionLabel="‹ 看前一天"
+          actionLabel="看前一天"
           onAction={() => setDate(addDaysToCalendarDate(date, -1))}
           illustrationWidth={140}
         />
@@ -392,7 +393,8 @@ export default function HistoryScreen() {
                   */}
                   {order.status === 'COMPLETED' && !isChef && items.length > 0 ? (
                     <Button
-                      label="🍚 照这顿点"
+                      label="照这顿点"
+                      leftIcon={<RotateCcw size={14} strokeWidth={1.9} color={colors.ink} />}
                       variant="secondary"
                       size="sm"
                       fullWidth
@@ -409,7 +411,7 @@ export default function HistoryScreen() {
                     >
                       {myUnrated > 0
                         ? `还有 ${myUnrated} 道菜待评价 · 剩 ${daysLeft} 天默认好评`
-                        : '我点的菜已全部评价 ✓'}
+                        : '我点的菜已全部评价'}
                     </Text>
                   ) : null}
                 </>

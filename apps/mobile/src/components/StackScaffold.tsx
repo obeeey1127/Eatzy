@@ -1,9 +1,6 @@
 /**
- * 栈页公共骨架（所有 P4~P8 的二级页面共用）。
- *
- * 和 TabScaffold 的分工：Tab 页要家庭胶囊 + 角色标识，二级页不要；
- * 二级页只要「返回 + 标题 + 内容 + 可选底部行动条」，所以单独抽一个，
- * 免得 8 个页面各写一套 header 边距。
+ * 栈页公共骨架（v3.0 端方手账页眉）：
+ * 统一使用 lucide ChevronLeft + 真实 44×44 触控热区，告别纯文本 `←` 与小圆药丸返回钮。
  */
 import type { ReactNode } from 'react';
 import { useRouter } from 'expo-router';
@@ -18,8 +15,9 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { ChevronLeft } from 'lucide-react-native';
 
-import { colors, hairline, radius, space, typography } from '../theme/tokens';
+import { colors, hairline, radius, space, touch, typography } from '../theme/tokens';
 
 export interface StackScaffoldProps {
   title: string;
@@ -64,10 +62,9 @@ export function StackScaffold({
             accessibilityRole="button"
             accessibilityLabel="返回"
             onPress={onBack ?? (() => router.back())}
-            hitSlop={10}
-            style={styles.back}
+            style={({ pressed }) => [styles.back, pressed ? styles.backPressed : null]}
           >
-            <Text style={styles.backText}>←</Text>
+            <ChevronLeft size={20} strokeWidth={1.9} color={colors.ink} />
           </Pressable>
         )}
         <View style={styles.headerText}>
@@ -131,36 +128,32 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.line,
   },
   back: {
-    width: 36,
-    height: 36,
-    borderRadius: radius.pill,
+    width: touch.min,
+    height: touch.min,
+    marginLeft: -space.xs,
+    borderRadius: radius.sm,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.bgCard,
-    borderWidth: hairline,
-    borderColor: colors.line,
   },
-  backText: {
-    fontFamily: typography.h2.fontFamily,
-    fontSize: 18,
-    lineHeight: 22,
-    color: colors.ink,
+  backPressed: {
+    backgroundColor: colors.bgSunken,
   },
   headerText: {
     flex: 1,
-    gap: 1,
+    gap: 2,
   },
   title: {
-    letterSpacing: 0.5,
+    fontSize: 20,
+    lineHeight: 26,
   },
   subtitle: {
     color: colors.inkMuted,
   },
   content: {
     paddingHorizontal: space.lg,
-    paddingTop: space.sm,
+    paddingTop: space.md,
     paddingBottom: space.xxl,
-    gap: space.sm,
+    gap: space.md,
   },
   contentFlush: {
     paddingHorizontal: 0,
@@ -171,11 +164,11 @@ const styles = StyleSheet.create({
   },
   footer: {
     paddingHorizontal: space.lg,
-    paddingTop: space.xs,
-    paddingBottom: space.xs,
+    paddingTop: space.sm,
+    paddingBottom: space.sm,
     borderTopWidth: hairline,
     borderTopColor: colors.line,
-    backgroundColor: colors.bg,
+    backgroundColor: colors.bgCard,
     gap: space.xs,
   },
 });
